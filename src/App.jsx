@@ -2,6 +2,7 @@ import { publishAgentChange } from "./utils/agentChanges";
 import { beforeChange, flushWorkspace, useSaveStatus } from "./utils/useAutoSaveResource";
 import { hasEditingFocus } from "./utils/editorKeys";
 import { backgroundJson, monitorGame, pollVisible, subscribeProject } from "./utils/localConnections";
+import { initialAssetUrl } from "./utils/assetUrl";
 import { TabActivity } from "./utils/tabActivity";
 import { useStableHandlers } from "./utils/useStableHandlers";
 import { memo, Suspense, useCallback, useEffect, useRef, useState } from "react";
@@ -162,7 +163,9 @@ export default function App() {
   async function setActiveTab(next) {
     if (await beforeChange() && activeTab !== next) activateTab(next);
   }
-  const [serverUrl, setServerUrl] = useState(() => localStorage.getItem("gm_asset_serverUrl") || "http://localhost:4000");
+  const [serverUrl, setServerUrl] = useState(() =>
+    initialAssetUrl(localStorage.getItem("gm_asset_serverUrl"), import.meta.env.VITE_ASSET_SERVER_URL)
+  );
   const [apiKey, setApiKey] = useState(() => localStorage.getItem("gm_asset_apiKey") || "");
   const [showSettings, setShowSettings] = useState(false);
   const [online, setOnline] = useState(false);

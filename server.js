@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import { localPort } from "./project/localConfig.js";
+import { assetServerUrl, localPort } from "./project/localConfig.js";
 import dotenv from "dotenv";
 import express from "express";
 import cors from "cors";
@@ -593,13 +593,12 @@ function stripTrailingCommas(text) {
 }
 
 async function fetchAssetLibraries(names = null) {
-  const serverUrl = String(process.env.ASSET_SERVER_URL || "http://localhost:4000").replace(/\/$/, "");
   const apiKey = process.env.API_KEY || "";
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 5000);
   try {
     if (names) {
-      const response = await fetch(`${serverUrl}/api/libraries/bundle`, {
+      const response = await fetch(`${assetServerUrl}/api/libraries/bundle`, {
         method: "POST",
         headers: { "Content-Type": "application/json", "x-api-key": apiKey },
         body: JSON.stringify({ names }),
@@ -608,7 +607,7 @@ async function fetchAssetLibraries(names = null) {
       if (!response.ok) throw new Error(`Library bundle request failed (${response.status})`);
       return await response.json();
     }
-    const response = await fetch(`${serverUrl}/api/libraries`, {
+    const response = await fetch(`${assetServerUrl}/api/libraries`, {
       headers: { "x-api-key": apiKey },
       signal: controller.signal
     });
@@ -1688,9 +1687,8 @@ app.post("/local/ai/jobs", async (req, res) => {
       env: process.env
     });
 
-    const serverUrl = String(process.env.ASSET_SERVER_URL || "http://localhost:4000").replace(/\/+$/, "");
     const apiKey = String(process.env.API_KEY || "");
-    const response = await fetch(`${serverUrl}/api/jobs`, {
+    const response = await fetch(`${assetServerUrl}/api/jobs`, {
       method: "POST",
       signal: AbortSignal.timeout(60_000),
       headers: {
@@ -1749,9 +1747,8 @@ app.get("/local/ai/jobs/:jobId", async (req, res) => {
   try {
     const jobId = String(req.params.jobId || "").trim();
     if (!jobId) return res.status(400).json({ ok: false, error: "jobId is required" });
-    const serverUrl = String(process.env.ASSET_SERVER_URL || "http://localhost:4000").replace(/\/+$/, "");
     const apiKey = String(process.env.API_KEY || "");
-    const response = await fetch(`${serverUrl}/api/jobs/${encodeURIComponent(jobId)}`, {
+    const response = await fetch(`${assetServerUrl}/api/jobs/${encodeURIComponent(jobId)}`, {
       signal: AbortSignal.timeout(60_000),
       headers: { "x-api-key": apiKey }
     });
@@ -13223,7 +13220,6 @@ app.post("/api/local/command", async (req, res) => {
     : "low";
   const attachedPaths = Array.isArray(req.body?.attachedPaths) ? req.body.attachedPaths : [];
   const chatHistory = Array.isArray(req.body?.chatHistory) ? req.body.chatHistory.slice(-4) : [];
-  const serverUrl = String(process.env.ASSET_SERVER_URL || "http://localhost:4000").replace(/\/$/, "");
   const apiKey = process.env.API_KEY || "";
 
   async function sendCommand(paths) {
@@ -13258,7 +13254,7 @@ app.post("/api/local/command", async (req, res) => {
       naming: manager.projectMap?.naming?.prefixes ? { prefixes: manager.projectMap.naming.prefixes } : {},
       projectContext
     };
-    const response = await fetch(`${serverUrl}/api/agent/command`, {
+    const response = await fetch(`${assetServerUrl}/api/agent/command`, {
       method: "POST",
       headers: { "Content-Type": "application/json", "x-api-key": apiKey },
       body: JSON.stringify({
