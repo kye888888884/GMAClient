@@ -1,0 +1,91 @@
+.m3 {
+  --border:#414346; --surface:#28292b; --muted:#a8abb1;
+  position:relative; height:100%; min-width:0; display:flex; flex-direction:column;
+  font-size:12px; line-height:1.45; background:#1c1e20; color:#e2e4e7;
+}
+.m3 small,.m3-muted {color:var(--muted);font-size:11px}
+.m3 h3,.m3 summary {font-size:12px;font-weight:600}
+.m3 h3 small,.m3 summary small {margin-left:5px;font-weight:400}
+.m3 .m3-green {color:#7bdca7}
+.m3-line {display:flex;align-items:center;gap:5px;min-width:0}
+.m3-stack {display:flex;flex-direction:column;gap:9px;min-width:0}
+.m3 .m3-grow {flex:1;min-width:0;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.m3 button,.m3-input {
+  padding:5px 8px;min-height:29px;min-width:0;border:1px solid #48494b;
+  border-radius:4px;line-height:16px;background:#343639;color:inherit;font-size:12px;
+}
+.m3 button {display:inline-flex;align-items:center;justify-content:center;gap:5px;cursor:pointer}
+.m3 button svg,.m3-warning svg {width:14px;height:14px;flex-shrink:0}
+.m3 button:hover:not(:disabled) {background:#414447;color:white}
+.m3 button:disabled {opacity:.46;cursor:default}
+.m3 button[aria-pressed=true],.m3 [aria-current=true] {background:#254636;border-color:#43825a;color:#a3eac0}
+.m3 .m3-primary {background:#257945;border-color:#39955f;color:#fff;font-weight:600}
+.m3 .m3-primary:hover:not(:disabled) {background:#2d9056}
+.m3-input {background:#191b1d;width:100%;color-scheme:dark}
+.m3 :focus-visible {outline:1px solid #50b77a;outline-offset:1px}
+.m3 .m3-field {display:grid;gap:3px;color:#bfc2c5;min-width:0;font-size:11px}
+.m3-field .m3-input {color:#eee}
+.m3-check {display:inline-flex;align-items:center;gap:6px;cursor:pointer;accent-color:#35995d}
+.m3-top,.m3-tools,.m3 footer {padding:7px 9px;background:var(--surface);flex-wrap:wrap}
+.m3-top {border-bottom:1px solid var(--border);gap:7px}
+.m3-top strong {font-size:13px}
+.m3-scroll {min-height:0;overflow:auto;flex:1}
+.m3-layout {display:flex;height:100%;min-height:335px}
+.m3-side {background:var(--surface);flex:none;min-width:0;overflow:auto}
+.m3-section {border-bottom:1px solid var(--border);padding:12px}
+.m3 summary {cursor:pointer}
+.m3 details .m3-stack {margin-top:10px}
+.m3-list,.m3-parts {display:grid;gap:3px;grid-template-columns:minmax(0,1fr)}
+.m3-parts {max-height:145px;overflow:auto}
+.m3-list .m3-line,.m3-parts .m3-line {border:1px solid transparent;border-radius:4px;padding:1px 4px;gap:2px}
+.m3-list button,.m3-parts button {background:none;border:0;padding:4px;white-space:nowrap}
+.m3-list .m3-grow,.m3-parts .m3-grow {display:block}
+.m3-list .m3-grow span,.m3-list small {display:block;overflow:hidden;text-overflow:ellipsis}
+.m3-list small {font-size:10px}
+.m3-center {flex:1;min-width:0;display:flex;flex-direction:column}
+.m3-tools {background:#242629;border-bottom:1px solid var(--border)}
+.m3-tools button {font-size:11px}
+.m3-tools .m3-primary {margin-left:auto}
+.m3-segment {display:inline-flex}
+.m3-segment button {border-radius:0;padding-inline:7px}
+.m3-segment button:first-child {border-radius:4px 0 0 4px}
+.m3-segment button:last-child {border-radius:0 4px 4px 0}
+.m3-segment button+button {margin-left:-1px}
+.m3-segment button[aria-pressed=true] {z-index:1}
+.m3-segment button small {font:10px monospace;color:inherit;opacity:.75}
+.m3-context,.m3-hud {position:absolute;pointer-events:none;left:12px;top:10px;right:12px;z-index:1}
+.m3-context {font-size:11px;display:flex;flex-wrap:wrap;gap:4px 12px;color:#c5ccd1;text-shadow:0 1px 3px #000}
+.m3-context strong {color:#ffba63}
+.m3-hud:not(:empty) {z-index:2;top:6px;left:8px;right:8px;padding:6px 9px;background:#15181bed;color:#ffc77b;border-left:2px solid #ff9900;font:12px monospace;white-space:pre-wrap}
+.m3-hud:not(:empty)::after {content:"    X/Y/Z 축 · Shift 평면 · Enter 확정 · Esc 취소";font:11px sans-serif;color:#dee2e5}
+.m3-hud[data-mode=e]:not(:empty)::after {content:"    N 법선/자유 · X/Y/Z 축 · Shift 평면 · Enter 확정 · Esc 취소"}
+.m3-hud:is([data-mode=i],[data-mode=b]):not(:empty)::after {content:"    Enter 확정 · Esc 취소"}
+.m3-canvas:has(.m3-hud:not(:empty)) + .m3-context {display:none}
+.m3-canvas canvas:focus {outline:none}
+.m3-stage {flex:1;position:relative;min-height:0;background:radial-gradient(ellipse at 50% 40%,#2c3035,#17191d)}
+.m3-canvas,.m3-canvas canvas {position:absolute;inset:0;width:100%;height:100%;display:block}
+.m3-canvas p,.m3-axes {position:absolute;z-index:1;pointer-events:none;left:12px}
+.m3-axes {bottom:10px;word-spacing:5px;font-family:monospace}
+.m3-canvas p {top:12px;color:#ffbc98}
+.m3-empty {position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);display:grid;justify-items:center;gap:8px;text-align:center;width:min(90%,340px);padding:22px 12px;background:#232628ef;border:1px solid var(--border);border-radius:6px}
+.m3-empty strong {font-size:14px}
+.m3-empty button {margin-top:5px}
+.m3 footer {display:flex;justify-content:space-between;font-size:11px;color:#bbb;gap:3px}
+.m3-add {flex-wrap:wrap}
+.m3-add button {flex:auto;font-size:11px;padding-inline:4px}
+.m3-fields {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+.m3-slot {border:1px solid var(--border);padding:10px;border-radius:4px;background:#222426}
+.m3-slot .m3-field {max-width:68px;flex:1}
+.m3-slot .m3-check {align-self:end;min-height:29px;font-size:11px}
+.m3-slot img {object-fit:contain;image-rendering:pixelated;max-height:32px}
+.m3-warning {background:#443623;color:#ffcf91;padding:7px;border-radius:3px;font-size:11px}
+.m3-warning span {display:flex;gap:6px}
+.m3-warning button {margin-top:6px;font-size:11px;width:100%;background:#51422d;border-color:#83653e}
+.m3-success,.m3-error {padding:6px 12px;overflow-wrap:anywhere}
+.m3-success {background:#23392c;color:#9fe5bc}
+.m3-error {color:#ffb2a6;background:#462723}
+.m3-drop {position:absolute;inset:4px;z-index:20;pointer-events:none;display:grid;place-items:center;border:2px dashed #61c786;background:#183423ec;font-size:16px}
+.m3 dialog {margin:auto;padding:20px;min-width:min(350px,90vw);max-width:450px;background:var(--surface);border:1px solid #555;color:#eee;border-radius:6px}
+.m3 dialog::backdrop {background:#0008}
+.m3 dialog form {gap:15px}
+.m3 dialog h3 {font-size:15px}

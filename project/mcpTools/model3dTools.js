@@ -1,0 +1,227 @@
+import fs from "node:fs";
+import { z } from "zod";
+import { Vector3 } from "three";
+import { modelName } from "../models3d/model.js";
+import { templates } from "../models3d/templates.js";
+import { buildMeshes, compileMeshes, editable, newPart } from "../../src/components/models3d/geometry.js";
+import { decodeGmvb, encodeGmvb, GMVB_STRIDE } from "../../src/shared/gmvbCodec.js";
+import { identifier, tool } from "./registry.js";
+import { dataOf, num, optional, uint } from "./resources.js";
+import { projectFile } from "./transaction.js";
+import { describePart, operate, orientedMesh } from "./model3dMesh.js";
+
+const name = z.string().min(1).max(80);
+const partName = z.string().min(1).max(100);
+const slot = uint.max(65535);
+const vec = z.array(num).length(3);
+const ids = z.array(uint).min(1).max(1024);
+const common = { ...optional("x y z rotX rotY rotZ"), texRepeat:z.boolean().optional(), texSize:num.positive().optional(),
+  minT:num.nonnegative().optional(),materialSlot:slot.optional() };
+const part = z.strictObject({name:partName,type:z.enum(["Box","Plane","Ramp","Cylinder"]),
+  ...common,...optional("width height depth",num.positive()),segments:uint.min(3).max(256).optional()});
+const bevel = {width:num.positive(),segments:uint.min(1).max(8).optional()};
+const operation = z.discriminatedUnion("type",[
+  z.strictObject({type:z.literal("extrude_faces"),faceIndices:ids,distance:num,
+    axis:z.union([z.enum(["X","Y","Z","-X","-Y","-Z"]),vec]).optional()}),
+  z.strictObject({type:z.literal("inset_faces"),faceIndices:ids,thickness:num.positive()}),
+  z.strictObject({type:z.literal("bevel_edges"),edgeIndices:ids,...bevel}),
+  z.strictObject({type:z.literal("bevel_faces"),faceIndices:ids,...bevel}),
+  z.strictObject({type:z.literal("transform_vertices"),vertexIndices:ids,op:z.enum(["translate","rotate","scale"]),x:num,y:num,z:num})
+]);
+const modelPath = name => "_gm_client/.gm_3d_models/" + modelName(name) + ".json";
+const binaryPath = name => "datafiles/gma_3d/" + modelName(name) + ".gmvb";
+const writes = ({name}) => [modelPath(name),binaryPath(name)];
+const list = ctx => ctx.crud("GET /local/models3d",undefined,{}, {bounds:"1"}).then(r=>r.models);
+const runtime = ctx => ctx.crud("GET /local/models3d/runtime-status");
+
+async function load(ctx,name,create=false) {
+  const file = projectFile(ctx,modelPath(name));
+  if (create && !fs.existsSync(file)) return {name,mode:"block",files:[],parts:[],materials:{},transform:{}};
+  return editable(await ctx.crud("GET /local/models3d/:name",name));
+}
+
+function getPart(model,name) {
+  const parts = model.parts.filter(p => p.name === name);
+  if (parts.length !== 1) throw new Error("파츠 이름이 없거나 중복됩니다. " + name);
+  return parts[0];
+}
+
+async function save(ctx,model) {
+  const {name} = model;
+  editable(model);
+  if (fs.existsSync(projectFile(ctx,modelPath(name)))) await ctx.crud("PUT /local/models3d/:name",name,model);
+  else await ctx.crud("POST /local/models3d",name,model);
+}
+
+function blockOnly(model) {
+  if (model.mode !== "block") throw new Error("블록 모델의 파츠만 직접 편집할 수 있습니다.");
+}
+
+function compileBlocks(model) {
+  blockOnly(model);
+  const meshes = buildMeshes(model);
+  try {
+    if (!meshes.length) throw new Error("컴파일할 파츠가 없습니다.");
+    return compileMeshes(meshes,model.materials);
+  } finally { for (const {geometry} of meshes) geometry.dispose(); }
+}
+
+function inspect(data,limit=5000) {
+  const {bounds,submeshes} = decodeGmvb(data);
+  const a = new Vector3(), b = new Vector3(), c = new Vector3();
+  let vertexCount = 0;
+  for (const mesh of submeshes) {
+    vertexCount += mesh.vertexCount;
+    const bytes = mesh.vertexData;
+    const view = new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
+    const vertex = (v,i) => v.set(view.getFloat32(i,true),view.getFloat32(i+4,true),view.getFloat32(i+8,true));
+    for (let i=0;i<bytes.length;i+=3*GMVB_STRIDE) {
+      vertex(a,i);
+      vertex(b,i+GMVB_STRIDE).sub(a);
+      vertex(c,i+2*GMVB_STRIDE).sub(a);
+      if (!b.cross(c).lengthSq()) throw new Error(mesh.name + "에 면적이 0인 삼각형이 있습니다.");
+    }
+  }
+  const triangleCount = vertexCount/3;
+  return {bounds,vertexCount,triangleCount,submeshes:submeshes.map(({vertexData,...info})=>info),
+    budget:{triangleLimit:limit,withinBudget:triangleCount<=limit,scope:"요청별 저폴리 목표 (엔진 제한과 별개)"}};
+}
+
+function mappedSprite(ctx,value) {
+  const data = dataOf(ctx,"sprites",identifier.parse(value.spriteName));
+  if ((value.subimg ?? 0) >= (data.frames?.length ?? 0)) throw new Error("스프라이트 프레임 번호를 확인하세요. " + value.spriteName);
+  return data;
+}
+
+function textureWarnings(ctx,submeshes) {
+  const warnings = new Set();
+  for (const value of submeshes) {
+    if (!value.spriteName) continue;
+    if (!mappedSprite(ctx,value).For3D && value.texRepeat) warnings.add(value.spriteName + " · Separate Texture Page가 꺼져 있습니다.");
+  }
+  return [...warnings];
+}
+
+function existingBinary(ctx,name) {
+  const file = projectFile(ctx,binaryPath(name));
+  if (!fs.existsSync(file)) throw new Error("먼저 3D Models에서 임포트 원본을 컴파일하세요.");
+  return fs.readFileSync(file);
+}
+
+async function compile(ctx,model,limit) {
+  const {name} = model;
+  let buffer;
+  if (model.mode === "import") {
+    // Keep the editor-imported vertex bytes. Never regenerate them without the original loader.
+    const row = (await list(ctx)).find(item => item.name === name);
+    if (row?.state !== "built") throw new Error("임포트 설정을 먼저 3D Models에서 컴파일하세요.");
+    const decoded = decodeGmvb(existingBinary(ctx,name));
+    decoded.submeshes.forEach((sm,i) => {
+      const entry = model.materials["mesh"+i];
+      if (entry) Object.assign(sm,{spriteName:entry.spriteName??"",subimg:entry.subimg??0,texRepeat:!!entry.texRepeat});
+    });
+    buffer = encodeGmvb(decoded);
+  } else buffer = compileBlocks(model);
+  const report = inspect(buffer,limit);
+  const warnings = textureWarnings(ctx,report.submeshes);
+  if (!report.budget.withinBudget) warnings.push("삼각형 목표 수를 초과했습니다.");
+  await save(ctx,model);
+  await ctx.crud("POST /local/models3d/:name/compile",name,Buffer.from(buffer));
+  const verified = inspect(existingBinary(ctx,name),limit);
+  ctx.refresh([modelPath(name),binaryPath(name)]);
+  return {name,path:binaryPath(name),...verified,warnings};
+}
+
+export const model3dTools = [
+  tool("model3d_ensure_runtime","두 GMA 스크립트, 프롭과 카메라 확인 및 안전한 설치·갱신. 사용자 수정은 보호.",{},
+    () => templates.map(t => t.dir),async ctx => {
+      const status = await runtime(ctx);
+      if (!status.resources.every(r => r.current)) await ctx.crud("POST /local/models3d/install-runtime",undefined,{includeCamera:true,overwrite:false});
+      return runtime(ctx);
+    }),
+  tool("model3d_list","편집 원본·빌드·등록 상태와 GM 바운딩 박스 목록.",{},null,list),
+  tool("model3d_get","파츠, 슬롯, 정점·삼각형 수와 GM 바운딩 박스. partName으로 공유 정점·면 중심·법선·모서리 조회. offset은 0부터.",{
+    name,partName:partName.optional(),offset:uint.optional()
+  },null,async (ctx,{name,partName,offset=0}) => {
+    const model = await load(ctx,name);
+    const stats = model.mode === "block" ? inspect(compileBlocks(model)) :
+      fs.existsSync(projectFile(ctx,binaryPath(name))) ? inspect(existingBinary(ctx,name)) : {state:"uncompiled"};
+    if (partName) {
+      const item = getPart(model,partName);
+      return {name,partName,...describePart(item,offset,128,true),...stats};
+    }
+    return {name,mode:model.mode,materials:model.materials,...stats,partCount:model.parts.length,
+      parts:model.parts.slice(offset,offset+100).map(({editableMesh,...p})=>({...p,editable:!!editableMesh}))};
+  }),
+  tool("model3d_create_block_model","GM 단위로 블록 파츠 생성. 중심 좌표 +X 오른쪽, -Y 위, -Z 앞. width=X height=Y depth=Z, 회전은 도. 기존 모델에는 append=true로 추가.",{
+    name,parts:z.array(part).min(1).max(500),append:z.boolean().optional()
+  },writes,async (ctx,{name,parts,append}) => {
+    const model = await load(ctx,name,true);
+    blockOnly(model);
+    if (model.parts.length && !append) throw new Error("기존 파츠가 있습니다. 추가하려면 append를 지정하세요.");
+    for (const p of parts) {
+      if (model.parts.some(v=>v.name===p.name)) throw new Error("중복된 파츠 이름입니다. " + p.name);
+      model.parts.push({...newPart(p.type,model.parts.length),...p});
+    }
+    const report = inspect(compileBlocks(model));
+    await save(ctx,model);
+    return {name,...report,partCount:model.parts.length,firstPart:describePart(getPart(model,parts[0].name),0,12)};
+  }),
+  tool("model3d_create_editable_mesh","GM 로컬 좌표로 삼각형·사각형 메시 파츠 생성 또는 추가. 면 인덱스는 0부터. 닫힌 메시는 외향 정렬, 열린 메시는 첫 면 기준.",{
+    name,partName,...common,vertices:z.array(vec).min(3).max(8192),
+    faces:z.array(z.strictObject({indices:z.array(uint).min(3).max(4),materialSlot:slot.optional()})).min(1).max(8192)
+  },writes,async (ctx,{name,partName,vertices,faces,...settings}) => {
+    const model = await load(ctx,name,true);
+    blockOnly(model);
+    if (model.parts.some(p=>p.name===partName)) throw new Error("중복된 파츠 이름입니다.");
+    const {mesh,flipped,openShells} = orientedMesh({vertices,faces:faces.map(f=>({materialSlot:settings.materialSlot??0,...f}))});
+    const size = [0,1,2].map(i => {
+      const values = vertices.map(v=>v[i]);
+      return Math.max(...values) - Math.min(...values) || 1;
+    });
+    const item = {...newPart("Box"),name:partName,width:size[0],height:size[1],depth:size[2],...settings,editableMesh:mesh};
+    model.parts.push(item);
+    inspect(compileBlocks(model));
+    await save(ctx,model);
+    return {name,partName,flipped,openShells,...describePart(item)};
+  }),
+  tool("model3d_mesh_ops","순차 편집. 각 연산 결과의 면·모서리 인덱스로 다음 연산. ny < -0.7 윗면, nz < -0.7 앞면. 기본 돌출은 평균 법선, 이동·회전(도)·배율은 GM 축, 피벗은 선택 중심.",{
+    name,partName,operations:z.array(operation).min(1).max(24)
+  },writes,async (ctx,{name,partName,operations}) => {
+    const model = await load(ctx,name);
+    blockOnly(model);
+    const reports = operate(getPart(model,partName),operations,ctx.signal);
+    inspect(compileBlocks(model));
+    await save(ctx,model);
+    return {name,partName,operations:reports};
+  }),
+  tool("model3d_assign_textures","슬롯 번호별 스프라이트와 프레임 매핑. 반복 시 Separate Texture Page 경고 또는 자동 활성화.",{
+    name,autoEnableSeparateTexturePage:z.boolean().optional(),mappings:z.array(z.strictObject({
+      materialSlot:slot,spriteName:identifier,subimg:slot.optional(),texRepeat:z.boolean().optional()
+    })).min(1).max(128)
+  },args => [...writes(args),...args.autoEnableSeparateTexturePage ? args.mappings.map(m=>`sprites/${m.spriteName}/${m.spriteName}.yy`) : []],
+  async (ctx,{name,mappings,autoEnableSeparateTexturePage}) => {
+    const model = await load(ctx,name);
+    const imported = model.mode === "import";
+    const slots = imported ? decodeGmvb(existingBinary(ctx,name)).submeshes.map((_,i)=>"mesh"+i) :
+      inspect(compileBlocks(model)).submeshes.map(sm=>"slot"+sm.name.slice(5));
+    for (const {materialSlot,spriteName,subimg=0,texRepeat} of mappings) {
+      const key = (imported ? "mesh" : "slot")+materialSlot;
+      if (!slots.includes(key)) throw new Error("존재하지 않는 슬롯입니다. " + key);
+      const users = model.parts.filter(p=>p.editableMesh ? p.editableMesh.faces.some(f=>f.materialSlot===materialSlot) : p.materialSlot===materialSlot);
+      const repeat = texRepeat ?? model.materials[key]?.texRepeat ?? users.some(p=>p.texRepeat);
+      if (!mappedSprite(ctx,{spriteName,subimg}).For3D && repeat && autoEnableSeparateTexturePage) {
+        await ctx.crud("PATCH /local/sprites/:name",spriteName,{For3D:true});
+      }
+      model.materials[key] = {spriteName,subimg,texRepeat:repeat};
+      if (texRepeat != null) for (const p of users) p.texRepeat = texRepeat;
+    }
+    if (imported) return compile(ctx,model);
+    const warnings = textureWarnings(ctx,inspect(compileBlocks(model)).submeshes);
+    await save(ctx,model);
+    return {name,materials:model.materials,warnings};
+  }),
+  tool("model3d_compile_and_inspect","편집 원본 저장, GMVB 컴파일과 Included Files 등록 후 디코딩 검사. triangleBudget은 프로젝트 목표값이며 기본 5000.",{
+    name,triangleBudget:uint.min(1).optional()
+  },writes,async (ctx,{name,triangleBudget}) => compile(ctx,await load(ctx,name),triangleBudget))
+];

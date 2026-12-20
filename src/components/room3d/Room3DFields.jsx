@@ -1,0 +1,76 @@
+import { Box, Camera } from "lucide-react";
+import { SequenceNumberInput as DeferredNumberInput } from "../SequencePropertyFields";
+import { PROP, CAMERA, valuesOf, isCamera } from "./instances";
+
+export function Palette3D({models, runtime, placement, choose, search}) {
+  const installed = name => runtime?.resources.find(r=>r.name===name)?.installed;
+  const ready = installed("scr_gma_3d") && installed(PROP);
+  const cameraReady = installed("scr_gma_3d") && installed(CAMERA);
+  const row = "flex w-full items-center gap-2 rounded border px-2 py-2 text-left text-[11px] disabled:opacity-45 hover:bg-[#38443e] ";
+  const style = selected => row+(selected?"border-[#53ad81] bg-[#284638] text-[#b6f5ca]":"border-[#454545] bg-[#333] text-[#ddd]");
+  return <div className="space-y-1">
+    {runtime && (!ready || !cameraReady) && <p className="rounded bg-[#483821] p-2 text-[10px] text-[#ffd499]">
+      3D Models 탭에서 {ready ? "카메라 오브젝트 포함을 선택해 업데이트하세요." : "런타임과 프롭을 설치하세요."}
+    </p>}
+    <button disabled={!cameraReady} className={style(placement?.camera)}
+      onClick={()=>choose(placement?.camera ? null : {camera:true})}><Camera size={14}/>+ Place 3D Camera</button>
+    <p className="py-1 text-[10px] text-[#aaa]">{placement ? "클릭으로 배치 · Esc 해제" : "컴파일된 모델"}</p>
+    {!models.size && <p className="text-[11px] text-[#ccc]">3D Models 탭에서 .gmvb를 컴파일하세요.</p>}
+    {[...models.values()].filter(m=>m.name.toLowerCase().includes(search.trim().toLowerCase())).map(m=>
+      <button key={m.name} className={style(placement?.model===m.name)} disabled={!ready}
+        onClick={()=>choose(placement?.model===m.name ? null : {model:m.name})}>
+        <Box size={14}/><span className="min-w-0 flex-1 truncate">{m.name}</span>
+        {(!m.registered || m.state==="stale") && <small className="text-amber-300">{!m.registered?"미등록":"변경됨"}</small>}
+      </button>)}
+  </div>;
+}
+
+export function SpatialInspector({instance,models,update,disabled,room,view,surfaceReady,colliderReady}) {
+  const camera = isCamera(instance);
+  const values = {...instance,...valuesOf(instance)};
+  const fields = camera ? ["x","y","z","yaw","pitch","fov","znear","zfar"] :
+    ["x","y","z","rotX","rotY","rotation","scaleX","scaleY","scaleZ"];
+  const names = {x:"X",y:"Y",z:"Z",rotX:"Rot X",rotY:"Rot Y",rotation:"Rot Z",scaleX:"Scale X",scaleY:"Scale Y",scaleZ:"Scale Z"};
+  const ranges = {pitch:[-89.99,89.99],fov:[1,179],znear:[0.001],zfar:[0.002]};
+  function frameRoom() {
+    const {Width:w,Height:h}=room;
+    const aspect=view?.visible && view.wview>0 && view.hview>0 ? view.wview/view.hview : w/h;
+    const halfFov=Math.max(1,Math.min(179,values.fov))*Math.PI/360;
+    const distance=Math.ceil(Math.max(values.znear+1,Math.max(h,w/aspect)*0.525/Math.tan(halfFov)));
+    update({x:w/2,y:h/2,z:-distance,yaw:180,pitch:0,zfar:Math.max(values.zfar,distance+1)});
+  }
+  return <fieldset className="space-y-1.5" disabled={disabled}>
+    <legend className="text-[11px] font-bold text-[#a5dfcd]">{camera?"3D Camera":"3D Transform & Model"}</legend>
+    {camera && <button type="button" className="secondary-button w-full !text-[11px]"
+      title="카메라를 룸 중앙 앞쪽(-Z)으로 이동해 전체 룸을 봅니다" onClick={frameRoom}>룸 정면 맞춤</button>}
+    {!camera && <label className="flex items-center gap-2">Model
+      <select className="field !h-7 min-w-0 flex-1" value={values.model} onChange={e=>update({model:e.target.value})}>
+        <option value="">없음</option>
+        {values.model && !models.has(values.model) && <option value={values.model}>{values.model} (미빌드)</option>}
+        {[...models.keys()].map(name=><option key={name}>{name}</option>)}
+      </select></label>}
+    {instance.objectId?.name===PROP && <label className="flex items-center gap-2">Collider
+      <select className="field !h-7 min-w-0 flex-1" disabled={!colliderReady}
+        value={values.collider} onChange={e=>update({collider:e.target.value})}>
+        <option value="none">None</option>
+        <option value="aabb">AABB</option>
+        <option value="mesh">Mesh</option>
+      </select></label>}
+    {instance.objectId?.name===PROP && !colliderReady &&
+      <p className="text-[10px] text-amber-300">3D Models에서 런타임을 v4로 업데이트하세요.</p>}
+    <div className="grid grid-cols-3 gap-1.5">
+      {fields.map(key=><label key={key} className="min-w-0 text-[10px] text-[#bbb]">{names[key]??key}
+        <DeferredNumberInput className="field mt-0.5 !h-7 !w-full !px-1" aria-label={names[key]??key}
+          value={values[key]} min={ranges[key]?.[0]} max={ranges[key]?.[1]} onCommit={v=>update({[key]:v})}/>
+      </label>)}
+    </div>
+    {camera && <div className="flex flex-wrap gap-x-3 gap-y-1 text-[10px]">
+      <label className="flex items-center gap-1"><input type="checkbox" checked={values.autoApply} disabled={values.useSurface}
+        onChange={e=>update({autoApply:e.target.checked})}/>autoApply</label>
+      <label className="flex items-center gap-1"><input type="checkbox" checked={values.useSurface} disabled={!surfaceReady}
+        onChange={e=>update({useSurface:e.target.checked})}/>useSurface</label>
+      {!surfaceReady ? <span className="text-amber-300">서피스는 3D Models에서 카메라 포함 v3 업데이트 후 사용할 수 있습니다.</span>
+        : values.useSurface && <span className="text-[#a5dfcd]">2D 뷰를 유지하고 별도 서피스에 렌더링합니다.</span>}
+    </div>}
+  </fieldset>;
+}

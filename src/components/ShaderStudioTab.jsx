@@ -1,0 +1,1043 @@
+import { resourceItems } from "../utils/resourceItems";
+import { DeferredInput } from "./DeferredInput";
+import { watchCanvasContext } from "../utils/canvasContext";
+import { useTabEffect } from "../utils/tabActivity";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Copy, Pause, Play, RotateCcw, Save, WandSparkles, X } from "lucide-react";
+import { GmShaderPreviewEngine } from "../utils/gmShaderPreview";
+import { convertShadertoyToGm } from "../utils/shadertoyToGm";
+import { GmGlslEditor } from "./GmGlslEditor";
+import GmShaderAiPanel from "./GmShaderAiPanel";
+import PanelResizeHandle from "./PanelResizeHandle";
+import { useCodeEditorSettings } from "../utils/codeEditorSettings";
+import { useAutoSaveResource } from "../utils/useAutoSaveResource";
+
+const VSH_PASSTHROUGH = `attribute vec3 in_Position;
+attribute vec4 in_Colour;
+attribute vec2 in_TextureCoord;
+
+varying vec2 v_vTexcoord;
+varying vec4 v_vColour;
+
+void main()
+{
+    gl_Position = gm_Matrices[MATRIX_WORLD_VIEW_PROJECTION] * vec4(in_Position, 1.0);
+    v_vColour = in_Colour;
+    v_vTexcoord = in_TextureCoord;
+}
+`;
+
+const PRESETS = {
+  passthrough: {
+    label: "기본 패스스루",
+    vsh: VSH_PASSTHROUGH,
+    fsh: `varying vec2 v_vTexcoord;
+varying vec4 v_vColour;
+
+void main()
+{
+    gl_FragColor = v_vColour * texture2D(gm_BaseTexture, v_vTexcoord);
+}
+`
+  },
+  flash: {
+    label: "피격 플래시 (u_flash, u_color)",
+    vsh: VSH_PASSTHROUGH,
+    fsh: `varying vec2 v_vTexcoord;
+varying vec4 v_vColour;
+
+uniform float u_flash;
+uniform vec4 u_color;
+
+void main()
+{
+    vec4 base = v_vColour * texture2D(gm_BaseTexture, v_vTexcoord);
+    gl_FragColor = mix(base, u_color * base.a, clamp(u_flash, 0.0, 1.0));
+}
+`
+  },
+  outline: {
+    label: "1px 외곽선 (u_texel, u_outlineColor)",
+    vsh: VSH_PASSTHROUGH,
+    fsh: `varying vec2 v_vTexcoord;
+varying vec4 v_vColour;
+
+uniform vec2 u_texel;
+uniform vec4 u_outlineColor;
+
+void main()
+{
+    vec4 base = v_vColour * texture2D(gm_BaseTexture, v_vTexcoord);
+    float a = base.a;
+    a = max(a, texture2D(gm_BaseTexture, v_vTexcoord + vec2(u_texel.x, 0.0)).a);
+    a = max(a, texture2D(gm_BaseTexture, v_vTexcoord - vec2(u_texel.x, 0.0)).a);
+    a = max(a, texture2D(gm_BaseTexture, v_vTexcoord + vec2(0.0, u_texel.y)).a);
+    a = max(a, texture2D(gm_BaseTexture, v_vTexcoord - vec2(0.0, u_texel.y)).a);
+    float edge = clamp(a - base.a, 0.0, 1.0);
+    gl_FragColor = mix(base, u_outlineColor * edge, edge);
+}
+`
+  },
+  wave: {
+    label: "물결 왜곡 (u_time, u_amp, u_freq)",
+    vsh: VSH_PASSTHROUGH,
+    fsh: `varying vec2 v_vTexcoord;
+varying vec4 v_vColour;
+
+uniform float u_time;
+uniform float u_amp;
+uniform float u_freq;
+
+void main()
+{
+    vec2 uv = v_vTexcoord;
+    uv.x += sin((uv.y * u_freq + u_time) * 6.283185) * u_amp;
+    gl_FragColor = v_vColour * texture2D(gm_BaseTexture, uv);
+}
+`
+  },
+  glitch: {
+    label: "색수차/글리치 (u_time, u_intensity)",
+    vsh: VSH_PASSTHROUGH,
+    fsh: `varying vec2 v_vTexcoord;
+varying vec4 v_vColour;
+
+uniform float u_time;
+uniform float u_intensity;
+
+void main()
+{
+    vec2 uv = v_vTexcoord;
+    float band = step(0.72, fract(uv.y * 18.0 + u_time * 0.8));
+    uv.x += (band * 0.018 - 0.009) * u_intensity;
+    vec4 base = texture2D(gm_BaseTexture, uv);
+    float r = texture2D(gm_BaseTexture, uv + vec2(0.012 * u_intensity, 0.0)).r;
+    float b = texture2D(gm_BaseTexture, uv - vec2(0.012 * u_intensity, 0.0)).b;
+    gl_FragColor = v_vColour * vec4(r, base.g, b, base.a);
+}
+`
+  },
+  tint: {
+    label: "흑백/색상화 (u_amount, u_tint)",
+    vsh: VSH_PASSTHROUGH,
+    fsh: `varying vec2 v_vTexcoord;
+varying vec4 v_vColour;
+
+uniform float u_amount;
+uniform vec4 u_tint;
+
+void main()
+{
+    vec4 base = v_vColour * texture2D(gm_BaseTexture, v_vTexcoord);
+    float gray = dot(base.rgb, vec3(0.299, 0.587, 0.114));
+    vec3 tinted = mix(vec3(gray), u_tint.rgb * gray, u_tint.a);
+    gl_FragColor = vec4(mix(base.rgb, tinted, clamp(u_amount, 0.0, 1.0)), base.a);
+}
+`
+  }
+};
+
+function defaultUniformValue(type) {
+  if (type === "float") return 0;
+  if (type === "int") return 0;
+  if (type === "vec2") return [0, 0];
+  if (type === "vec3") return [0, 0, 0];
+  return [1, 1, 1, 1];
+}
+
+function isColorUniform(uniform) {
+  return (uniform.type === "vec3" || uniform.type === "vec4") &&
+    /(col|color|tint|glow)/i.test(uniform.name);
+}
+
+function arrayNumber(value, index, fallback = 0) {
+  return Array.isArray(value) ? Number(value[index] ?? fallback) : fallback;
+}
+
+function rgbaToHex(value) {
+  const toByte = (entry) => Math.round(Math.max(0, Math.min(1, entry)) * 255).toString(16).padStart(2, "0");
+  return `#${toByte(arrayNumber(value, 0))}${toByte(arrayNumber(value, 1))}${toByte(arrayNumber(value, 2))}`;
+}
+
+function hexToRgb(hex) {
+  const normalized = /^#[0-9a-f]{6}$/i.test(hex) ? hex.slice(1) : "ffffff";
+  return [
+    Number.parseInt(normalized.slice(0, 2), 16) / 255,
+    Number.parseInt(normalized.slice(2, 4), 16) / 255,
+    Number.parseInt(normalized.slice(4, 6), 16) / 255
+  ];
+}
+
+function createBuiltInCanvas() {
+  const canvas = document.createElement("canvas");
+  canvas.width = 256;
+  canvas.height = 256;
+  const context = canvas.getContext("2d");
+  if (!context) return canvas;
+  const gradient = context.createLinearGradient(0, 0, 256, 256);
+  gradient.addColorStop(0, "#182033");
+  gradient.addColorStop(0.35, "#43A7A0");
+  gradient.addColorStop(0.7, "#F2C14E");
+  gradient.addColorStop(1, "#C65B87");
+  context.fillStyle = gradient;
+  context.fillRect(0, 0, 256, 256);
+  context.fillStyle = "rgba(255,255,255,.9)";
+  context.fillRect(28, 28, 200, 200);
+  context.fillStyle = "#23252B";
+  context.fillRect(48, 48, 160, 160);
+  context.fillStyle = "#E86A92";
+  context.beginPath();
+  context.arc(128, 128, 58, 0, Math.PI * 2);
+  context.fill();
+  context.fillStyle = "#78D4FF";
+  context.fillRect(112, 112, 32, 32);
+  return canvas;
+}
+
+const ASPECT_STORAGE_KEY = "gm_shader_preview_aspect";
+
+function readPreviewAspectSettings() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(ASPECT_STORAGE_KEY) || "null");
+    if (parsed && typeof parsed === "object") {
+      return {
+        preset: typeof parsed.preset === "string" ? parsed.preset : "800:608",
+        customW: Number.isFinite(Number(parsed.customW)) ? Math.min(4096, Math.max(16, Number(parsed.customW))) : 800,
+        customH: Number.isFinite(Number(parsed.customH)) ? Math.min(4096, Math.max(16, Number(parsed.customH))) : 608
+      };
+    }
+  } catch {}
+  return { preset: "800:608", customW: 800, customH: 608 };
+}
+
+function clampPreviewDimension(value, fallback) {
+  const number = Number(value);
+  return Number.isFinite(number) ? Math.min(4096, Math.max(16, Math.round(number))) : fallback;
+}
+
+export default function ShaderStudioTab({
+  pendingRef,
+  selected,
+  detail,
+  active = true,
+  onSaved,
+  showNotice,
+  aiPanelOpen,
+  onAiPanelOpenChange,
+  aiPanelWidth,
+  onAiPanelWidthChange
+}) {
+  const [canvasEl, setCanvasEl] = useState(null);
+  const engineRef = useRef(null);
+  const renderAnimationRef = useRef(0);
+  const requestPreview = useRef(/** @type {((force?: boolean) => void) | null} */ (null));
+  const [engineReady, setEngineReady] = useState(false);
+  const [vsh, setVsh] = useState("");
+  const [fsh, setFsh] = useState("");
+  const [originalVsh, setOriginalVsh] = useState("");
+  const [originalFsh, setOriginalFsh] = useState("");
+  const [activeCodeTab, setActiveCodeTab] = useState("fsh");
+  const [inlineSuggestState, setInlineSuggestState] = useState(null);
+  const [compileError, setCompileError] = useState(null);
+  const [uniformSpecs, setUniformSpecs] = useState([]);
+  const [uniformValues, setUniformValues] = useState({});
+  const uniformValuesRef = useRef({});
+  const [saving, setSaving] = useState(false);
+  const [filter, setFilter] = useState("nearest");
+  const [background, setBackground] = useState("checker");
+  const [timePlaying, setTimePlaying] = useState(true);
+  const elapsedRef = useRef(0);
+  const [elapsedText, setElapsedText] = useState("0.00");
+  const [spriteItems, setSpriteItems] = useState([]);
+  const [textureChoice, setTextureChoice] = useState("built-in");
+  const [spriteDetail, setSpriteDetail] = useState(null);
+  const [frameIndex, setFrameIndex] = useState(0);
+  const [spritePlaying, setSpritePlaying] = useState(true);
+  const [preset, setPreset] = useState("");
+  const [aspectPreset, setAspectPreset] = useState(() => readPreviewAspectSettings().preset);
+  const [customPreviewWidth, setCustomPreviewWidth] = useState(() => readPreviewAspectSettings().customW);
+  const [customPreviewHeight, setCustomPreviewHeight] = useState(() => readPreviewAspectSettings().customH);
+  const [previewStageEl, setPreviewStageEl] = useState(null);
+  const [previewDisplaySize, setPreviewDisplaySize] = useState({ width: 0, height: 0 });
+  const [previewRenderResolution, setPreviewRenderResolution] = useState({ width: 800, height: 608 });
+  const [convertOpen, setConvertOpen] = useState(false);
+  const [shadertoySource, setShadertoySource] = useState(`void mainImage(out vec4 fragColor, in vec2 fragCoord)
+{
+    vec2 uv = fragCoord / iResolution.xy;
+    vec3 col = 0.5 + 0.5 * cos(iTime + uv.xyx + vec3(0.0, 2.0, 4.0));
+    fragColor = vec4(col, 1.0);
+}`);
+  const [flipY, setFlipY] = useState(true);
+  const [multiplyVertexColor, setMultiplyVertexColor] = useState(true);
+  const [forceOpaqueAlpha, setForceOpaqueAlpha] = useState(false);
+  const [converted, setConverted] = useState(() => convertShadertoyToGm(shadertoySource, {
+    flipY: true,
+    multiplyVertexColor: true,
+    forceOpaqueAlpha: false
+  }));
+  const mouseClickRef = useRef([0, 0]);
+  const codeEditorRef = useRef(null);
+  const studioLayoutRef = useRef(null);
+  const codeEditorSettings = useCodeEditorSettings();
+
+  const shaderName = selected?.name || detail?.name || "";
+  const rawShaderType = detail?.shaderType;
+  const normalizedShaderType = rawShaderType == null ? null : Number(rawShaderType);
+  const isGlslEs = normalizedShaderType == null || normalizedShaderType === 1;
+  const isNonGlsl = normalizedShaderType != null && normalizedShaderType !== 1;
+  const dirty = vsh !== originalVsh || fsh !== originalFsh;
+  if (pendingRef) pendingRef.current = dirty || saving;
+  const targetResolution = useMemo(() => {
+    if (aspectPreset === "free") return null;
+    if (aspectPreset === "800:608") return { width: 800, height: 608 };
+    if (aspectPreset === "sprite") {
+      if (textureChoice !== "built-in" && spriteDetail?.width && spriteDetail?.height) {
+        return { width: Math.max(16, Math.round(spriteDetail.width)), height: Math.max(16, Math.round(spriteDetail.height)) };
+      }
+      return { width: 512, height: 512 };
+    }
+    if (aspectPreset === "1:1") return { width: 512, height: 512 };
+    if (aspectPreset === "16:9") return { width: 1280, height: 720 };
+    if (aspectPreset === "4:3") return { width: 640, height: 480 };
+    if (aspectPreset === "9:16") return { width: 360, height: 640 };
+    if (aspectPreset === "custom") return {
+      width: clampPreviewDimension(customPreviewWidth, 800),
+      height: clampPreviewDimension(customPreviewHeight, 608)
+    };
+    return { width: 800, height: 608 };
+  }, [aspectPreset, customPreviewWidth, customPreviewHeight, spriteDetail, textureChoice]);
+
+  useEffect(() => {
+    uniformValuesRef.current = uniformValues;
+    requestPreview.current?.();
+  }, [uniformValues]);
+
+  useEffect(() => {
+    if (!detail) return;
+    setVsh(detail.vsh || "");
+    setFsh(detail.fsh || "");
+    setOriginalVsh(detail.vsh || "");
+    setOriginalFsh(detail.fsh || "");
+    setCompileError(null);
+  }, [detail]);
+
+  useEffect(() => {
+    if (/\biChannel0\b/.test(shadertoySource)) setFlipY(false);
+    else setFlipY(true);
+  }, [shadertoySource]);
+
+  useEffect(() => {
+    setConverted(convertShadertoyToGm(shadertoySource, {
+      flipY,
+      multiplyVertexColor,
+      forceOpaqueAlpha
+    }));
+  }, [shadertoySource, flipY, multiplyVertexColor, forceOpaqueAlpha]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch("/local/sprites?limit=120", { cache: "no-store", signal: controller.signal })
+      .then((response) => response.json())
+      .then(data => { if (!controller.signal.aborted) setSpriteItems(resourceItems(data.items)); })
+      .catch(() => { if (!controller.signal.aborted) setSpriteItems([]); });
+    return () => controller.abort();
+  }, []);
+
+  const [contextVersion, setContextVersion] = useState(0);
+  useEffect(() => {
+    if (!canvasEl) return;
+    const context = watchCanvasContext(canvasEl, () => setContextVersion(n => n + 1), () => {
+      cancelAnimationFrame(renderAnimationRef.current);
+      renderAnimationRef.current = 0;
+      engineRef.current?.destroy();
+      engineRef.current = null;
+      setEngineReady(false);
+      setCompileError({ stage: "vsh", line: null, message: "GPU 연결 복구 대기 중" });
+    });
+    try {
+      const engine = new GmShaderPreviewEngine(canvasEl);
+      engineRef.current = engine;
+      engine.syncCanvasSize();
+      setEngineReady(true);
+    } catch (error) {
+      setCompileError({ stage: "vsh", line: null, message: error.message });
+    }
+    return () => {
+      context.dispose();
+      if (renderAnimationRef.current) cancelAnimationFrame(renderAnimationRef.current);
+      renderAnimationRef.current = 0;
+      engineRef.current?.destroy();
+      engineRef.current = null;
+      setEngineReady(false);
+    };
+  }, [canvasEl, contextVersion]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(ASPECT_STORAGE_KEY, JSON.stringify({
+        preset: aspectPreset,
+        customW: clampPreviewDimension(customPreviewWidth, 800),
+        customH: clampPreviewDimension(customPreviewHeight, 608)
+      }));
+    } catch {}
+  }, [aspectPreset, customPreviewWidth, customPreviewHeight]);
+
+  useTabEffect(() => {
+    if (!previewStageEl || typeof ResizeObserver === "undefined") return undefined;
+    let resizeFrame;
+    const updateSize = () => {
+      const availW = Math.max(1, previewStageEl.clientWidth);
+      const availH = Math.max(1, previewStageEl.clientHeight);
+      if (!targetResolution) {
+        setPreviewDisplaySize({ width: availW, height: availH });
+        window.cancelAnimationFrame(resizeFrame);
+        resizeFrame = window.requestAnimationFrame(() => {
+          if (!engineRef.current) return;
+          engineRef.current.setFixedRenderResolution(null, null);
+          setPreviewRenderResolution(engineRef.current.getRenderResolution());
+          requestPreview.current?.();
+        });
+        return;
+      }
+      const scale = Math.min(availW / targetResolution.width, availH / targetResolution.height);
+      setPreviewDisplaySize({
+        width: Math.max(1, Math.floor(targetResolution.width * scale)),
+        height: Math.max(1, Math.floor(targetResolution.height * scale))
+      });
+    };
+    updateSize();
+    const observer = new ResizeObserver(updateSize);
+    observer.observe(previewStageEl);
+    return () => { observer.disconnect(); window.cancelAnimationFrame(resizeFrame); };
+  }, [previewStageEl, targetResolution]);
+
+  useEffect(() => {
+    if (!engineReady || !engineRef.current) return;
+    engineRef.current.setFixedRenderResolution(
+      targetResolution?.width ?? null,
+      targetResolution?.height ?? null
+    );
+    setPreviewRenderResolution(engineRef.current.getRenderResolution());
+    requestPreview.current?.();
+  }, [engineReady, targetResolution]);
+
+  useTabEffect(() => {
+    const frame = window.requestAnimationFrame(() => {
+      window.dispatchEvent(new CustomEvent("gm-code-editor-resize"));
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [previewDisplaySize.width, previewDisplaySize.height]);
+
+  useTabEffect(() => {
+    if (!engineReady || isNonGlsl || !vsh || !fsh) return;
+    const timer = window.setTimeout(() => {
+      const engine = engineRef.current;
+      if (!engine) return;
+      const result = engine.recompile(vsh, fsh);
+      requestPreview.current?.();
+      if (result.success) {
+        setCompileError(null);
+        setUniformSpecs(result.uniforms);
+        setUniformValues((current) => {
+          const next = { ...current };
+          for (const uniform of result.uniforms) {
+            if (uniform.category !== "custom") continue;
+            if (!(uniform.name in next)) next[uniform.name] = defaultUniformValue(uniform.type);
+          }
+          return next;
+        });
+      } else {
+        setCompileError(result.error);
+        setUniformSpecs(result.uniforms);
+      }
+    }, 150);
+    return () => window.clearTimeout(timer);
+  }, [vsh, fsh, isGlslEs, isNonGlsl, engineReady]);
+
+  useEffect(() => {
+    if (engineReady) engineRef.current?.setFilter(filter);
+    requestPreview.current?.();
+  }, [filter, engineReady]);
+
+  useEffect(() => {
+    if (!engineReady || !engineRef.current) return;
+    if (textureChoice === "built-in") {
+      const image = createBuiltInCanvas();
+      engineRef.current.setTexture(image, 256, 256);
+      requestPreview.current?.();
+      setSpriteDetail(null);
+      return;
+    }
+    let cancelled = false;
+    setSpriteDetail(null);
+    fetch(`/local/sprites/${encodeURIComponent(textureChoice)}`, { cache: "no-store" })
+      .then((response) => response.json())
+      .then((data) => {
+        if (cancelled) return;
+        setSpriteDetail(data);
+        setFrameIndex(0);
+      })
+      .catch(() => { if (!cancelled) setSpriteDetail(null); });
+    return () => { cancelled = true; };
+  }, [textureChoice, engineReady]);
+
+  useEffect(() => {
+    if (!engineReady || !spriteDetail || textureChoice === "built-in") return;
+    let cancelled = false;
+    const count = Math.max(0, Number(spriteDetail.frameCount || spriteDetail.frameIds?.length || 0));
+    const index = count ? frameIndex % count : 0;
+    const image = new Image();
+    image.onload = () => {
+      if (cancelled) return;
+      engineRef.current?.setTexture(image, spriteDetail.width, spriteDetail.height);
+      requestPreview.current?.();
+    };
+    image.onerror = () => {
+      if (cancelled) return;
+      engineRef.current?.clearTexture();
+      requestPreview.current?.();
+    };
+    image.src = `/local/sprites/${encodeURIComponent(textureChoice)}/frame/${index}?mtime=${spriteDetail.mtime || 0}`;
+    return () => { cancelled = true; image.onload = image.onerror = null; };
+  }, [spriteDetail, frameIndex, textureChoice, engineReady]);
+
+  useTabEffect(() => {
+    if (!spriteDetail || textureChoice === "built-in" || !spritePlaying) return;
+    const count = Math.max(0, Number(spriteDetail.frameCount || spriteDetail.frameIds?.length || 0));
+    if (count < 2) return;
+    const fps = spriteDetail.playbackSpeedType === 1
+      ? 60 * Math.max(spriteDetail.playbackSpeed, 0.01)
+      : Math.max(spriteDetail.playbackSpeed, 1);
+    const timer = window.setInterval(() => setFrameIndex((current) => (current + 1) % count), 1000 / fps);
+    return () => window.clearInterval(timer);
+  }, [spriteDetail, textureChoice, spritePlaying]);
+
+  useTabEffect(() => {
+    if (!canvasEl || !engineReady) return;
+    let previous = performance.now();
+    let lastLabel = -Infinity;
+    const draw = (now) => {
+      renderAnimationRef.current = 0;
+      if (!engineRef.current) return;
+      const delta = Math.min(0.05, (now - previous) / 1000);
+      previous = now;
+      if (timePlaying) elapsedRef.current += delta;
+      engineRef.current?.render(uniformValuesRef.current, elapsedRef.current);
+      if (now - lastLabel >= 80) {
+        setElapsedText(elapsedRef.current.toFixed(2));
+        lastLabel = now;
+      }
+      if (timePlaying) renderAnimationRef.current = requestAnimationFrame(draw);
+    };
+    requestPreview.current = () => {
+      if (!renderAnimationRef.current) renderAnimationRef.current = requestAnimationFrame(draw);
+    };
+    requestPreview.current();
+    return () => {
+      requestPreview.current = null;
+      if (renderAnimationRef.current) cancelAnimationFrame(renderAnimationRef.current);
+      renderAnimationRef.current = 0;
+    };
+  }, [canvasEl, timePlaying, engineReady]);
+
+  const save = async ({ silent = false } = {}) => {
+    if (!shaderName || detail?.name !== shaderName) return false;
+    setSaving(true);
+    try {
+      const response = await fetch("/local/shaders/save", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: shaderName, vsh, fsh })
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "쉐이더 저장에 실패했습니다.");
+      setOriginalVsh(vsh);
+      setOriginalFsh(fsh);
+      onSaved?.(data);
+      if (!silent) showNotice?.(`"${shaderName}" 셰이더를 저장했습니다.`);
+    } catch (error) {
+      if (!silent) showNotice?.(error.message);
+      throw error;
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const shaderRevision = useMemo(() => [vsh, fsh], [vsh, fsh]);
+  const { status: autoSaveStatus, flush: flushCode } = useAutoSaveResource({
+    enabled: codeEditorSettings.autoSave,
+    intervalSec: codeEditorSettings.autoSaveIntervalSec,
+    active,
+    resourceKey: shaderName,
+    isDirty: dirty && detail?.name === shaderName,
+    revision: shaderRevision,
+    onError: showNotice,
+    save: () => save({ silent: true }),
+    keepaliveSave: () => {
+      if (!shaderName) return;
+      const payload = JSON.stringify({ name: shaderName, vsh, fsh });
+      const sent = navigator.sendBeacon?.(
+        "/local/shaders/save",
+        new Blob([payload], { type: "application/json" })
+      );
+      if (!sent) {
+        void fetch("/local/shaders/save", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: payload,
+          keepalive: true
+        }).catch(() => {});
+      }
+    }
+  });
+
+
+  const applyPreset = (key) => {
+    setPreset(key);
+    if (!key || !PRESETS[key]) return;
+    setVsh(PRESETS[key].vsh);
+    setFsh(PRESETS[key].fsh);
+  };
+
+  const setCustomValue = (name, value) => {
+    setUniformValues((current) => ({ ...current, [name]: value }));
+  };
+
+  const applyConvertedShader = () => {
+    setFsh(converted.fsh);
+    setPreset("");
+    setActiveCodeTab("fsh");
+    setConvertOpen(false);
+  };
+
+  const copyConvertedShader = async () => {
+    try {
+      await navigator.clipboard.writeText(converted.fsh);
+      showNotice?.("변환된 .fsh 코드를 클립보드에 복사했습니다.");
+    } catch {
+      showNotice?.("클립보드 복사에 실패했습니다.");
+    }
+  };
+
+  const loadShadertoySample = () => {
+    setShadertoySource(`void mainImage(out vec4 fragColor, in vec2 fragCoord)
+{
+    vec2 uv = fragCoord / iResolution.xy;
+    vec3 base = texture2D(iChannel0, uv).rgb;
+    float wave = sin((uv.y + iTime * 0.1) * 24.0);
+    fragColor = vec4(base + wave * 0.08, 1.0);
+}`);
+  };
+
+  const copyGml = async () => {
+    if (!shaderName) return;
+    const custom = uniformSpecs.filter((uniform) => uniform.category === "custom");
+    const lines = [
+      "/// Draw",
+      `shader_set(${shaderName});`
+    ];
+    for (const uniform of custom) {
+      const value = uniformValues[uniform.name] ?? defaultUniformValue(uniform.type);
+      lines.push(`var _${uniform.name} = shader_get_uniform(${shaderName}, "${uniform.name}");`);
+      if (uniform.type === "float" || uniform.type === "int") {
+        lines.push(`shader_set_uniform_f(_${uniform.name}, ${Number(value)});`);
+      } else if (uniform.type === "vec2") {
+        lines.push(`shader_set_uniform_f(_${uniform.name}, ${arrayNumber(value, 0)}, ${arrayNumber(value, 1)});`);
+      } else if (uniform.type === "vec3") {
+        lines.push(`shader_set_uniform_f(_${uniform.name}, ${arrayNumber(value, 0)}, ${arrayNumber(value, 1)}, ${arrayNumber(value, 2)});`);
+      } else {
+        lines.push(`shader_set_uniform_f(_${uniform.name}, ${arrayNumber(value, 0)}, ${arrayNumber(value, 1)}, ${arrayNumber(value, 2)}, ${arrayNumber(value, 3, 1)});`);
+      }
+    }
+    lines.push("draw_self();", "shader_reset();");
+    try {
+      await navigator.clipboard.writeText(lines.join("\n"));
+      showNotice?.("GML 사용법을 클립보드에 복사했습니다.");
+    } catch {
+      showNotice?.("클립보드 복사에 실패했습니다.");
+    }
+  };
+
+  const customUniforms = uniformSpecs.filter((uniform) => uniform.category === "custom");
+  const autoUniforms = uniformSpecs.filter((uniform) => uniform.category !== "custom");
+  const codeSource = activeCodeTab === "fsh" ? fsh : vsh;
+
+  const setCodeSource = (value) => {
+    if (activeCodeTab === "fsh") setFsh(value);
+    else setVsh(value);
+  };
+
+  const backgroundClass = background === "checker"
+    ? "preview-grid"
+    : background === "light"
+      ? "bg-[#D9D9D9]"
+      : "bg-[#161616]";
+
+  if (!selected) {
+    return <aside className="ml-2 hidden min-h-0 w-[520px] shrink-0 items-center justify-center rounded-[4px] border border-[#424242] bg-[#282828] text-xs text-[#777] xl:flex">쉐이더를 선택하세요.</aside>;
+  }
+
+  return (
+    <div ref={studioLayoutRef} className="ml-2 flex min-h-0 flex-1 min-w-0">
+    <aside
+      className="flex min-h-0 flex-1 min-w-0 flex-col overflow-y-auto rounded-[4px] border border-[#424242] bg-[#282828]"
+      style={{ overscrollBehavior: "contain" }}
+    >
+      <header className="flex min-h-12 shrink-0 flex-wrap items-center gap-2 border-b border-[#141414] px-3 py-2">
+        <span className="max-w-[180px] truncate text-xs font-bold text-[#EFEFEF]" title={shaderName}>{shaderName}{dirty ? "*" : ""}</span>
+        {isGlslEs
+          ? <span className="rounded-[2px] border border-[#3E8061] bg-[#244D39] px-1.5 py-0.5 text-[9px] font-bold text-[#75D69C]">GLSL ES</span>
+          : <span className="max-w-[320px] text-[10px] text-[#F0B267]">WebGL 프리뷰는 GLSL ES 셰이더만 지원합니다</span>}
+        {codeEditorSettings.autoSave && (
+          <span className="rounded-[2px] border border-[#3E8061] bg-[#244D39] px-1.5 py-0.5 text-[9px] text-[#A6E3B9]" aria-live="polite">
+            {autoSaveStatus === "saving"
+              ? "자동 저장 중..."
+              : autoSaveStatus === "saved"
+                ? `자동 저장됨 (${codeEditorSettings.autoSaveIntervalSec}s)`
+                : `자동 저장 (${codeEditorSettings.autoSaveIntervalSec}s)`}
+          </span>
+        )}
+        <select className="field h-8 max-w-[260px] flex-1 !py-1 text-[10px]" value={preset} onChange={(event) => applyPreset(event.target.value)}>
+          <option value="">프리셋 불러오기</option>
+          {Object.entries(PRESETS).map(([key, item]) => <option key={key} value={key}>{item.label}</option>)}
+        </select>
+        <button type="button" onClick={() => setConvertOpen(true)} className="secondary-button !h-8 !min-h-8 !px-2 text-[10px]"><WandSparkles size={13} /> GLSL 변환</button>
+        <button type="button" onClick={copyGml} className="secondary-button !h-8 !min-h-8 !px-2 text-[10px]"><Copy size={13} /> GML 사용법 복사</button>
+        <button type="button" onClick={flushCode} disabled={saving} className="primary-button !h-8 !min-h-8 !px-2 text-[10px]"><Save size={13} /> {saving ? "저장 중" : "저장 (Ctrl+S)"}</button>
+      </header>
+
+      <div className="grid min-h-[330px] flex-1 grid-cols-[minmax(260px,1fr)_220px] gap-2 p-2">
+        <section className="flex min-h-0 min-w-0 flex-col">
+          <div className="mb-2 flex shrink-0 flex-wrap gap-2">
+            <select className="field h-8 min-w-[150px] flex-1 !py-1 text-[10px]" value={textureChoice} onChange={(event) => setTextureChoice(event.target.value)}>
+              <option value="built-in">내장 테스트 이미지</option>
+              {spriteItems.map((sprite) => <option key={sprite.name} value={sprite.name}>{sprite.name}</option>)}
+            </select>
+            {textureChoice !== "built-in" && spriteDetail?.frameIds?.length > 1 && (
+              <button type="button" onClick={() => setSpritePlaying((current) => !current)} className="secondary-button !h-8 !min-h-8 !px-2 text-[10px]" title={spritePlaying ? "스프라이트 프레임 정지" : "스프라이트 프레임 재생"}>
+                {spritePlaying ? <Pause size={12} /> : <Play size={12} />}
+              </button>
+            )}
+          </div>
+          <div
+            ref={setPreviewStageEl}
+            className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden rounded-[4px] border border-[#424242] bg-[#101215]"
+          >
+            <div
+              className={`relative overflow-hidden ${backgroundClass}`}
+              style={{
+                width: previewDisplaySize.width ? `${previewDisplaySize.width}px` : "100%",
+                height: previewDisplaySize.height ? `${previewDisplaySize.height}px` : "100%"
+              }}
+            >
+              <canvas
+                ref={setCanvasEl}
+                className="block h-full w-full"
+                style={{ imageRendering: filter === "nearest" ? "pixelated" : "auto" }}
+                onPointerDown={(event) => {
+                  const rect = event.currentTarget.getBoundingClientRect();
+                  const resolution = engineRef.current?.getRenderResolution();
+                  const x = resolution ? ((event.clientX - rect.left) / Math.max(1, rect.width)) * resolution.width : 0;
+                  const y = resolution ? (1 - (event.clientY - rect.top) / Math.max(1, rect.height)) * resolution.height : 0;
+                  mouseClickRef.current = [x, y];
+                  engineRef.current?.setMouse([x, y, x, y]);
+                  requestPreview.current?.();
+                  event.currentTarget.setPointerCapture?.(event.pointerId);
+                }}
+                onPointerMove={(event) => {
+                  const rect = event.currentTarget.getBoundingClientRect();
+                  const resolution = engineRef.current?.getRenderResolution();
+                  const x = resolution ? ((event.clientX - rect.left) / Math.max(1, rect.width)) * resolution.width : 0;
+                  const y = resolution ? (1 - (event.clientY - rect.top) / Math.max(1, rect.height)) * resolution.height : 0;
+                  engineRef.current?.setMouse([x, y, mouseClickRef.current[0], mouseClickRef.current[1]]);
+                  requestPreview.current?.();
+                }}
+                onPointerUp={(event) => {
+                  if (event.currentTarget.hasPointerCapture?.(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+                }}
+              />
+              {textureChoice !== "built-in" && spriteDetail?.frameIds?.length > 1 && (
+                <span className="absolute bottom-2 left-2 rounded-[2px] bg-black/70 px-1.5 py-1 text-[9px] text-white">{frameIndex + 1}/{spriteDetail.frameIds.length}</span>
+              )}
+              <div className="absolute bottom-2 right-2 flex items-center gap-1 rounded-[3px] border border-black/30 bg-black/70 p-1">
+                <button type="button" onClick={() => setTimePlaying((current) => !current)} className="grid h-6 w-6 place-items-center text-[#E4E4E4]" title={timePlaying ? "일시정지" : "재생"}>
+                  {timePlaying ? <Pause size={12} /> : <Play size={12} />}
+                </button>
+                <button type="button" onClick={() => { elapsedRef.current = 0; setElapsedText("0.00"); requestPreview.current?.(); }} className="grid h-6 w-6 place-items-center text-[#E4E4E4]" title="시간 리셋"><RotateCcw size={12} /></button>
+                <span className="min-w-10 px-1 text-right font-mono text-[9px] text-[#BDBDBD]">{elapsedText}s</span>
+                <span className="rounded-[2px] border border-[#4A4A4A] px-1 py-0.5 font-mono text-[8px] text-[#AEB4BC]">{previewRenderResolution.width}×{previewRenderResolution.height}</span>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <aside className="flex min-h-0 flex-col overflow-hidden rounded-[3px] border border-[#3A3A3A] bg-[#242424]">
+          <section className="shrink-0 border-b border-[#3A3A3A] p-2">
+            <h3 className="mb-2 text-[10px] font-bold tracking-[0.08em] text-[#AFAFAF]">프리뷰 설정</h3>
+            <div className="grid grid-cols-2 gap-[6px]">
+              <label className="min-w-0 text-[9px] text-[#9E9E9E]">
+                필터
+                <select className="field mt-1 h-7 w-full !py-1 text-[9px]" value={filter} onChange={(event) => setFilter(event.target.value)}>
+                  <option value="nearest">Nearest</option>
+                  <option value="linear">Linear</option>
+                </select>
+              </label>
+              <label className="min-w-0 text-[9px] text-[#9E9E9E]">
+                배경
+                <select className="field mt-1 h-7 w-full !py-1 text-[9px]" value={background} onChange={(event) => setBackground(event.target.value)}>
+                  <option value="checker">체커보드</option>
+                  <option value="dark">어두움</option>
+                  <option value="light">밝음</option>
+                </select>
+              </label>
+            </div>
+            <label className="mt-2 block text-[9px] text-[#9E9E9E]">
+              비율
+              <select className="field mt-1 h-7 w-full !py-1 text-[9px]" value={aspectPreset} onChange={(event) => setAspectPreset(event.target.value)}>
+                <option value="800:608">800:608</option>
+                <option value="sprite">스프라이트 원본</option>
+                <option value="1:1">1:1</option>
+                <option value="16:9">16:9</option>
+                <option value="4:3">4:3</option>
+                <option value="9:16">9:16</option>
+                <option value="free">자유 (영역 맞춤)</option>
+                <option value="custom">직접 입력</option>
+              </select>
+            </label>
+            {aspectPreset === "custom" && (
+              <div className="mt-1.5 grid grid-cols-[1fr_auto_1fr] items-center gap-1">
+                <DeferredInput
+                  numeric
+                  min="16"
+                  max="4096"
+                  className="field h-7 w-full !px-1 text-right text-[9px]"
+                  value={customPreviewWidth}
+                  aria-label="캔버스 너비"
+                  onCommit={(rawValue) => setCustomPreviewWidth(clampPreviewDimension(rawValue, 800))}
+                />
+                <span className="text-[9px] text-[#777]">×</span>
+                <DeferredInput
+                  numeric
+                  min="16"
+                  max="4096"
+                  className="field h-7 w-full !px-1 text-right text-[9px]"
+                  value={customPreviewHeight}
+                  aria-label="캔버스 높이"
+                  onCommit={(rawValue) => setCustomPreviewHeight(clampPreviewDimension(rawValue, 608))}
+                />
+              </div>
+            )}
+          </section>
+          <section className="flex min-h-0 flex-1 flex-col p-2">
+            <h3 className="mb-2 shrink-0 text-[10px] font-bold tracking-[0.08em] text-[#AFAFAF]">유니폼</h3>
+            <div className="shader-uniform-scroll min-h-0 flex-1 overflow-y-auto pr-1" style={{ overscrollBehavior: "contain" }}>
+          {autoUniforms.length > 0 && (
+            <div className="mb-3 space-y-1.5 border-b border-[#3A3A3A] pb-2">
+              {autoUniforms.map((uniform) => (
+                <div key={uniform.name} className="rounded-[2px] border border-[#3A3A3A] bg-[#2B2B2B] px-2 py-1.5">
+                  <div className="text-[9px] text-[#9E9E9E]">{uniform.name}</div>
+                  <div className="mt-0.5 font-mono text-[10px] text-[#72C891]">
+                    {uniform.category === "time" ? `${elapsedText} s` :
+                    uniform.category === "resolution" ? `${previewRenderResolution.width}, ${previewRenderResolution.height}` :
+                        uniform.category === "mouse" ? "xy: current · zw: click" :
+                          "1 / texture (w, h)"}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+          {customUniforms.length === 0 ? (
+            <p className="text-[10px] text-[#777]">커스텀 유니폼이 없습니다.</p>
+          ) : (
+            <div className="space-y-3">
+              {customUniforms.map((uniform) => {
+                const value = uniformValues[uniform.name] ?? defaultUniformValue(uniform.type);
+                const color = isColorUniform(uniform);
+                if (uniform.type === "float") return (
+                  <label key={uniform.name} className="block">
+                    <span className="mb-1 flex justify-between text-[10px] text-[#DCDCDC]"><span>{uniform.name}</span><DeferredInput className="field h-6 w-16 !px-1 text-right font-mono text-[9px]" numeric step="0.01" value={Number(value)} onCommit={(rawValue) => setCustomValue(uniform.name, Number(rawValue))} /></span>
+                    <input className="w-full" type="range" min="0" max="1" step="0.01" value={Number(value)} onChange={(event) => setCustomValue(uniform.name, Number(event.target.value))} />
+                  </label>
+                );
+                if (uniform.type === "int") return (
+                  <label key={uniform.name} className="flex items-center justify-between text-[10px] text-[#DCDCDC]"><span>{uniform.name}</span><DeferredInput className="field h-7 w-20 !px-1 text-right" numeric step="1" value={Number(value)} onCommit={(rawValue) => setCustomValue(uniform.name, Number.parseInt(rawValue, 10) || 0)} /></label>
+                );
+                if (color) return (
+                  <div key={uniform.name} className="space-y-1.5">
+                    <div className="text-[10px] text-[#DCDCDC]">{uniform.name}</div>
+                    <input type="color" value={rgbaToHex(value)} onChange={(event) => {
+                      const rgb = hexToRgb(event.target.value);
+                      setCustomValue(uniform.name, uniform.type === "vec4"
+                        ? [rgb[0], rgb[1], rgb[2], arrayNumber(value, 3, 1)]
+                        : rgb);
+                    }} className="h-8 w-full cursor-pointer rounded-[3px] border border-[#4A4A4A] bg-[#1E1E1E]" />
+                    {uniform.type === "vec4" && (
+                      <label className="block text-[9px] text-[#AFAFAF]">알파
+                        <input type="range" min="0" max="1" step="0.01" className="mt-1 w-full" value={arrayNumber(value, 3, 1)} onChange={(event) => setCustomValue(uniform.name, [arrayNumber(value, 0), arrayNumber(value, 1), arrayNumber(value, 2), Number(event.target.value)])} />
+                      </label>
+                    )}
+                  </div>
+                );
+                const components = uniform.type === "vec2" ? ["X", "Y"] : uniform.type === "vec3" ? ["X", "Y", "Z"] : ["X", "Y", "Z", "W"];
+                return (
+                  <div key={uniform.name} className="space-y-1">
+                    <div className="text-[10px] text-[#DCDCDC]">{uniform.name}</div>
+                    <div className="grid grid-cols-2 gap-1">
+                      {components.map((component, index) => (
+                        <label key={component} className="flex items-center gap-1 text-[9px] text-[#9E9E9E]">{component}<DeferredInput numeric step="0.01" className="field h-7 min-w-0 flex-1 !px-1 text-right" value={arrayNumber(value, index)} onCommit={(rawValue) => {
+                          const next = [...(Array.isArray(value) ? value : [])];
+                          while (next.length < components.length) next.push(index === 3 ? 1 : 0);
+                          next[index] = Number(rawValue);
+                          setCustomValue(uniform.name, next);
+                        }} /></label>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+            </div>
+          </section>
+        </aside>
+      </div>
+
+      <section className="flex min-h-[250px] flex-1 flex-col border-t border-[#141414] p-2">
+        <div className="mb-1 flex h-8 shrink-0 items-center gap-1">
+          <button type="button" onClick={() => setActiveCodeTab("fsh")} className={`h-8 rounded-t-[3px] border px-3 text-[10px] ${activeCodeTab === "fsh" ? "border-[#4A4A4A] border-b-[#242424] bg-[#242424] text-[#EFEFEF]" : "border-transparent text-[#9E9E9E]"}`}>.fsh (Fragment)</button>
+          <button type="button" onClick={() => setActiveCodeTab("vsh")} className={`h-8 rounded-t-[3px] border px-3 text-[10px] ${activeCodeTab === "vsh" ? "border-[#4A4A4A] border-b-[#242424] bg-[#242424] text-[#EFEFEF]" : "border-transparent text-[#9E9E9E]"}`}>.vsh (Vertex)</button>
+          <span className="ml-2 truncate text-[9px] text-[#929292]" aria-live="polite">
+            {inlineSuggestState?.mode === "fix"
+              ? "Tab 수정 적용 · Esc 취소"
+              : inlineSuggestState?.loading
+                ? "AI 제안 중..."
+                : inlineSuggestState?.text
+                  ? "Tab 전체 수락 · Ctrl+→ 단어 수락 · Esc 취소"
+                  : "Ctrl+Shift+Space AI 제안 (선택 시 자동 수정)"}
+          </span>
+          <button
+            type="button"
+            onClick={() => onAiPanelOpenChange(!aiPanelOpen)}
+            aria-pressed={aiPanelOpen}
+            className={`ml-auto h-8 rounded-[3px] border px-2.5 text-[10px] ${aiPanelOpen ? "border-[#36A364] bg-[#244D39] text-[#A6E3B9]" : "border-[#454545] bg-[#303030] text-[#CFCFCF] hover:border-[#56B67B] hover:text-[#A6E3B9]"}`}
+          >
+            <WandSparkles size={12} className="mr-1 inline" /> AI 생성
+          </button>
+        </div>
+        <div className="relative flex h-full min-h-[210px] min-w-0 flex-1 overflow-hidden rounded-[3px] border border-[#3A3A3A] bg-[#1D1D1D]">
+          <GmGlslEditor
+            ref={codeEditorRef}
+            value={codeSource}
+            stage={activeCodeTab}
+            fileName={shaderName}
+            onChange={setCodeSource}
+            onSave={() => { void flushCode(); }}
+            compileError={compileError?.stage === activeCodeTab ? compileError : null}
+            onInlineSuggestStateChange={setInlineSuggestState}
+          />
+        </div>
+        {compileError && (
+          <button type="button" onClick={() => {
+            setActiveCodeTab(compileError.stage);
+            window.requestAnimationFrame(() => codeEditorRef.current?.jumpToLine(compileError.line || 1));
+          }} className="mt-1 shrink-0 rounded-[3px] border border-[#774040] bg-[#4A2424] px-3 py-2 text-left text-[10px] text-[#FFAAAA]" role="alert">
+            [{compileError.stage === "fsh" ? ".fsh" : ".vsh"} Line {compileError.line ?? "?"}] {compileError.message}
+          </button>
+        )}
+      </section>
+
+      {convertOpen && (
+        <div className="fixed inset-0 z-[10070] flex items-center justify-center bg-black/70 p-4" role="dialog" aria-modal="true" aria-label="Shadertoy 변환">
+          <div className="flex h-[min(760px,calc(100vh-32px))] w-[min(1180px,calc(100vw-32px))] flex-col overflow-hidden rounded-[6px] border border-[#555] bg-[#292929] shadow-2xl">
+            <header className="flex h-12 shrink-0 items-center gap-2 border-b border-[#171717] px-4">
+              <WandSparkles size={17} className="text-[#75D69C]" />
+              <h3 className="text-[13px] font-bold text-[#EFEFEF]">Shadertoy → GameMaker GLSL ES 변환</h3>
+              <button type="button" onClick={() => setConvertOpen(false)} className="ml-auto grid h-7 w-7 place-items-center rounded-[3px] text-[#AFAFAF] hover:bg-[#3A3A3A]" aria-label="닫기"><X size={16} /></button>
+            </header>
+
+            <div className="flex min-h-0 flex-1">
+              <section className="flex w-[48%] min-w-0 flex-col border-r border-[#171717] p-3">
+                <div className="mb-2 flex items-center justify-between">
+                  <span className="text-[10px] font-bold text-[#AFAFAF]">Shadertoy 코드</span>
+                  <button type="button" onClick={loadShadertoySample} className="secondary-button !h-7 !min-h-7 !px-2 text-[10px]">샘플 불러오기</button>
+                </div>
+                <textarea
+                  value={shadertoySource}
+                  onChange={(event) => setShadertoySource(event.target.value)}
+                  spellCheck="false"
+                  placeholder={"void mainImage(out vec4 fragColor, in vec2 fragCoord)\n{\n    // Shadertoy code\n}"}
+                  className="min-h-0 flex-1 resize-none rounded-[3px] border border-[#3A3A3A] bg-[#1D1D1D] p-3 font-mono text-[11px] leading-[18px] text-[#DADADA] outline-none"
+                />
+              </section>
+
+              <section className="flex min-w-0 flex-1 flex-col p-3">
+                <div className="mb-2 flex flex-wrap items-center gap-3 rounded-[3px] border border-[#3A3A3A] bg-[#242424] px-2 py-2">
+                  <label className="flex items-center gap-1.5 text-[10px] text-[#DCDCDC]"><input type="checkbox" checked={flipY} onChange={(event) => setFlipY(event.target.checked)} /> Y축 반전 보정</label>
+                  <label className="flex items-center gap-1.5 text-[10px] text-[#DCDCDC]"><input type="checkbox" checked={multiplyVertexColor} onChange={(event) => setMultiplyVertexColor(event.target.checked)} /> 버텍스 컬러 곱하기</label>
+                  <label className="flex items-center gap-1.5 text-[10px] text-[#DCDCDC]"><input type="checkbox" checked={forceOpaqueAlpha} onChange={(event) => setForceOpaqueAlpha(event.target.checked)} /> 알파 1.0 강제 (불투명)</label>
+                </div>
+
+                <div className="mb-2 flex min-h-8 flex-wrap items-center gap-1">
+                  <span className="mr-1 text-[9px] font-bold text-[#777]">유니폼</span>
+                  {converted.uniforms.map((uniform) => (
+                    <span key={uniform} className="rounded-[2px] border border-[#4B505E] bg-[#303440] px-1.5 py-0.5 font-mono text-[9px] text-[#C3C9DC]">{uniform}</span>
+                  ))}
+                  {converted.uniforms.length === 0 && <span className="text-[9px] text-[#777]">감지된 유니폼 없음</span>}
+                </div>
+
+                {converted.warnings.length > 0 && (
+                  <div className="mb-2 max-h-24 overflow-y-auto rounded-[3px] border border-[#745B38] bg-[#463924] px-2 py-1.5 text-[9px] leading-4 text-[#F0C27A]">
+                    {converted.warnings.map((warning) => <div key={warning}>• {warning}</div>)}
+                  </div>
+                )}
+
+                <div className="mb-1 text-[10px] font-bold text-[#AFAFAF]">변환된 GameMaker .fsh</div>
+                <textarea
+                  value={converted.fsh}
+                  readOnly
+                  spellCheck="false"
+                  className="min-h-0 flex-1 resize-none rounded-[3px] border border-[#3A3A3A] bg-[#1D1D1D] p-3 font-mono text-[11px] leading-[18px] text-[#CFCFCF] outline-none"
+                />
+              </section>
+            </div>
+
+            <footer className="flex h-14 shrink-0 items-center justify-end gap-2 border-t border-[#171717] px-4">
+              <button type="button" onClick={copyConvertedShader} className="secondary-button !h-9 !min-h-9 !px-4"><Copy size={14} /> 코드 복사</button>
+              <button type="button" onClick={applyConvertedShader} className="primary-button !h-9 !min-h-9 !px-4"><WandSparkles size={14} /> 현재 쉐이더에 적용</button>
+            </footer>
+          </div>
+        </div>
+      )}
+    </aside>
+    {aiPanelOpen && (
+      <PanelResizeHandle
+        width={aiPanelWidth}
+        defaultWidth={350}
+        minWidth={260}
+        maxWidth={() => {
+          const available = (studioLayoutRef.current?.clientWidth ?? 0) - 400 - 6;
+          return Math.min(560, Math.max(260, available));
+        }}
+        direction="right"
+        label="AI 에이전트 패널 너비 조절"
+        onWidthChange={onAiPanelWidthChange}
+        onResizeEnd={() => window.dispatchEvent(new CustomEvent("gm-code-editor-resize"))}
+      />
+    )}
+    <GmShaderAiPanel
+      open={aiPanelOpen}
+      onClose={() => onAiPanelOpenChange(false)}
+      shaderName={shaderName}
+      vsh={vsh}
+      fsh={fsh}
+      compileError={compileError}
+      width={aiPanelWidth}
+      onApply={(nextVsh, nextFsh) => {
+        setVsh(nextVsh);
+        setFsh(nextFsh);
+      }}
+      showNotice={showNotice}
+    />
+    </div>
+  );
+}

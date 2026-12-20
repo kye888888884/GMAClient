@@ -1,0 +1,342 @@
+import { useAgentChanges } from "../../utils/agentChanges";
+import { resourceItems } from "../../utils/resourceItems";
+import { hasEditingFocus } from "../../utils/editorKeys";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { buildMeshes, compileMeshes, editable, mapping, newPart } from "./geometry";
+import { importMeshes, prepareFiles, readArchive } from "./importer";
+import { toEditable } from "./editableMesh.js";
+import { notifyModelBuilt } from "./buildEvents";
+
+const objectSelection = objects => ({objects,editing:false,kind:"Vertex",items:[]});
+
+const base = "/local/models3d";
+const pathFor = name => base + "/" + encodeURIComponent(name);
+const builtStatus = "저장 및 빌드됨";
+
+// A blur or a newly created model can flush before React commits its preview.
+// Only reuse geometry belonging to the exact snapshot being written.
+function compileSnapshot(snapshot,doc) {
+  const preview = doc.preview;
+  const reuse = preview.model===snapshot;
+  const meshes = reuse ? preview.meshes : buildMeshes(snapshot,doc.imported);
+  try {
+    if (!meshes.length) throw new Error("빌드할 면이 없습니다. 파츠를 추가하거나 표시하세요.");
+    for (const mesh of meshes) {
+      const {spriteName,subimg} = mapping(snapshot.materials,mesh);
+      if (spriteName && !(preview.sprites.get(spriteName)?.frameCount > subimg)) {
+        throw new Error("Sprite와 프레임을 확인하세요 · "+spriteName);
+      }
+    }
+    return compileMeshes(meshes,snapshot.materials);
+  } finally {
+    if (!reuse) meshes.forEach(m=>m.geometry.dispose());
+  }
+}
+async function request(path,method = "GET",data) {
+  const form = data instanceof FormData, binary = data instanceof Uint8Array;
+  const response = await fetch(path, {
+    method, cache:"no-store",
+    headers: form || !data ? {} : {"Content-Type":binary ? "application/octet-stream" : "application/json"},
+    body: form || binary ? data : JSON.stringify(data)
+  });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error || "3D 요청 실패");
+  return result;
+}
+async function loadSprites() {
+  const sprites = new Map();
+  let offset = 0;
+  while (true) {
+    const page = await request("/local/sprites?limit=120&offset="+offset);
+    for (const sprite of resourceItems(page.items)) sprites.set(sprite.name,sprite);
+    if (!page.hasMore || !page.items.length) return sprites;
+    offset += page.items.length;
+  }
+}
+
+export default function useModels(active,flushRef,resetRef) {
+  const [models,setModels] = useState([]);
+  const [runtime,setRuntime] = useState(null);
+  const [sprites,setSprites] = useState(new Map());
+  const [model,setModel] = useState(null);
+  const [imported,setImported] = useState([]);
+  const [selection,renderSelection] = useState(()=>objectSelection([]));
+  const part = selection.objects.at(-1) ?? -1;
+  const [status,setStatus] = useState("");
+  const [busy,setBusy] = useState(false);
+  const [message,setMessage] = useState("");
+  const [error,setError] = useState("");
+  const doc = useRef({ current:null, saved:null, built:null, selection, timer:0, saving:null, locked:false, undo:[], redo:[] }).current;
+  const geometryModel = useMemo(()=>model && {mode:model.mode,parts:model.parts,transform:model.transform},
+    [model?.mode,model?.parts,model?.transform]);
+  const meshes = useMemo(()=>buildMeshes(geometryModel,imported),[geometryModel,imported]);
+  useLayoutEffect(()=>{ doc.preview={model,meshes,sprites}; },[doc,model,meshes,sprites]);
+  useEffect(()=>()=>meshes.forEach(m=>m.geometry.dispose()),[meshes]);
+  useEffect(()=>()=>imported.forEach(m=>m.geometry.dispose()),[imported]);
+
+  const revision = useRef(0);
+  const list = useCallback(async () => {
+    const ticket = ++revision.current;
+    const result = await request(base);
+    const rows = resourceItems(result.models);
+    if (ticket === revision.current) setModels(rows);
+    return rows;
+  },[]);
+  const reload = useCallback(async () => {
+    await Promise.all([list(),request(base+"/runtime-status").then(setRuntime),loadSprites().then(setSprites)]);
+  },[list]);
+  const flush = useCallback(async (force=false) => {
+    clearTimeout(doc.timer);
+    if (doc.saving) return doc.saving;
+    if (!doc.current) return true;
+    if (force) doc.built=null;
+    if (doc.saved===doc.current && doc.built===doc.current) return true;
+    // Serialize writes. Edits arriving during either request replace the queued snapshot.
+    doc.saving = Promise.resolve().then(async () => {
+      let savingJson=false;
+      try {
+        setStatus("빌드 중...");
+        setError("");
+        while (doc.saved!==doc.current || doc.built!==doc.current) {
+          const snapshot = doc.current;
+          const path = pathFor(snapshot.name);
+          if (doc.saved!==snapshot) {
+            savingJson=true;
+            await request(path,"PUT",snapshot);
+            doc.saved=snapshot;
+            doc.built=null;
+            savingJson=false;
+            setModels(rows=>rows.map(row=>row.name===snapshot.name && row.build ? {...row,state:"stale"} : row));
+            if (doc.current!==snapshot) continue;
+          }
+          const bytes=compileSnapshot(snapshot,doc);
+          const result=await request(path+"/compile","POST",bytes);
+          doc.built=snapshot;
+          notifyModelBuilt(snapshot.name);
+          if (force && doc.current===snapshot) {
+            setMessage(snapshot.name+".gmvb · "+result.vertexCount.toLocaleString()+" 정점 · "+result.size.toLocaleString()+" B");
+          }
+        }
+        clearTimeout(doc.timer);
+        setStatus(builtStatus);
+        void list().catch(err=>setError("모델 목록 갱신 실패 · "+err.message));
+        return true;
+      } catch (err) {
+        setError((savingJson?"저장 실패 · ":"빌드 실패 · ")+err.message);
+        setStatus(savingJson?"저장 실패":"빌드 실패");
+        return false;
+      } finally { doc.saving = null; }
+    });
+    return doc.saving;
+  },[doc,list]);
+
+  function apply(next) {
+    doc.current = next;
+    setModel(next);
+    const dirty = doc.saved!==next || doc.built!==next || !!doc.saving;
+    setStatus(doc.saving ? "빌드 중..." : dirty ? "변경됨" : builtStatus);
+    if (!dirty) setError("");
+    setMessage("");
+    clearTimeout(doc.timer);
+    if (dirty) doc.timer = setTimeout(flush,700);
+  }
+  function setSelection(next) {
+    doc.selection = next;
+    renderSelection(next);
+  }
+  function setPart(index,toggle=false) {
+    const objects = doc.selection.objects;
+    setSelection(objectSelection(!toggle ? [index] : objects.includes(index)
+      ? objects.filter(i=>i!==index) : [...objects,index]));
+  }
+  function change(patch, nextSelection=doc.selection) {
+    if (doc.locked || !doc.current) return;
+    doc.undo.push({model:doc.current,selection:doc.selection});
+    if (doc.undo.length > 50) doc.undo.shift();
+    doc.redo = [];
+    setSelection(nextSelection);
+    if (patch) apply({...doc.current,...patch});
+  }
+  function mode(editing) {
+    if (selection.editing===editing || model?.mode!=="block") return;
+    if (!editing) return change(null,objectSelection([part]));
+    const current = model.parts[part];
+    if (!current?.visible) return;
+    const patch = current.editableMesh ? null : {
+      parts:model.parts.map((p,i)=>i===part ? {...p,editableMesh:toEditable(p)} : p)
+    };
+    change(patch,{objects:[part],editing:true,kind:"Vertex",items:[]});
+  }
+  const history = useCallback(redo => {
+    const from = redo ? doc.redo : doc.undo;
+    if (!from.length || doc.locked) return;
+    (redo ? doc.undo : doc.redo).push({model:doc.current,selection:doc.selection});
+    const next = from.pop();
+    setSelection(next.selection);
+    if (next.model!==doc.current) apply(next.model);
+  },[doc,flush]);
+
+  useEffect(()=>{
+    if (!active) return;
+    let cancelled = false;
+    reload().catch(err=>{if (!cancelled) setError(err.message);});
+    const leave = async () => {
+      if (doc.locked) return false;
+      document.activeElement?.blur();
+      return flush();
+    };
+    flushRef.current = leave;
+    function key(event) {
+      if (hasEditingFocus(event)) return;
+      if (event.defaultPrevented || document.querySelector("dialog[open]") || event.target.closest?.("[role=dialog]")) return;
+      const key = event.key.toLowerCase();
+      const ctrl = event.ctrlKey || event.metaKey;
+      if (key === "s" && ctrl) {
+        event.preventDefault();
+        document.activeElement?.blur();
+        void flush();
+        return;
+      }
+      if (event.target.closest?.("input,textarea,select,[contenteditable=true]")) return;
+      if (key === "f" && !ctrl && !event.altKey) resetRef.current?.();
+      if (ctrl && ["z","y"].includes(key)) {
+        event.preventDefault();
+        history(key === "y" || event.shiftKey);
+      }
+    }
+    function unload(event) {
+      if (doc.current !== doc.saved || doc.current !== doc.built || doc.saving) {
+        void flush();
+        event.preventDefault();
+        event.returnValue = "";
+      }
+    }
+    window.addEventListener("beforeunload",unload);
+    window.addEventListener("keydown",key);
+    return ()=>{
+      cancelled = true;
+      flushRef.current = null;
+      window.removeEventListener("keydown",key);
+      window.removeEventListener("beforeunload",unload);
+      void flush();
+    };
+  },[active,doc,flush,flushRef,resetRef,reload,history]);
+
+  async function perform(task) {
+    if (doc.locked) return false;
+    doc.locked = true;
+    setBusy(true);
+    setMessage("");
+    setError("");
+    try {
+      if (!await flush()) return false;
+      await task();
+      return true;
+    } catch (err) {
+      setError(err.message);
+      return false;
+    } finally {
+      doc.locked = false;
+      setBusy(false);
+    }
+  }
+  function select(next,geometry = [],built=false) {
+    doc.current = doc.saved = next;
+    doc.built = built ? next : null;
+    doc.imported = geometry;
+    doc.undo = [];
+    doc.redo = [];
+    setModel(next);
+    setImported(geometry);
+    const first=next?.parts.findIndex(p=>p.visible) ?? -1;
+    setSelection(objectSelection(first<0 ? [] : [first]));
+    setStatus(next ? built ? builtStatus : "빌드 필요" : "");
+  }
+  // Do not use open()/perform() for external updates: they flush the prior document.
+  const externalChange = useRef(0);
+  useAgentChanges(({ paths }) => {
+    if (paths.some(path => path.startsWith("sprites/"))) loadSprites().then(setSprites).catch(err=>setError(err.message));
+    if (paths.some(path => /^(scripts|objects)\/(scr|obj)_gma_3d/.test(path))) {
+      request(base+"/runtime-status").then(setRuntime).catch(err=>setError(err.message));
+    }
+    const changed = paths.map(path => /^(?:_gm_client\/\.gm_3d_models|datafiles\/gma_3d)\/([^/]+)\.(?:json|gmvb)$/.exec(path)?.[1]).filter(Boolean);
+    if (!changed.length) return;
+    const ticket = ++externalChange.current;
+    const current = doc.current;
+    const canUpdate = () => ticket === externalChange.current && doc.current === current &&
+      !doc.locked && !doc.saving && doc.saved === current;
+    list().then(async rows => {
+      if (ticket !== externalChange.current || (current && !changed.includes(current.name))) return;
+      if (!canUpdate()) {
+        setMessage("에이전트가 모델을 변경했습니다. 편집 중인 초안을 유지합니다.");
+        return;
+      }
+      const row = current ? rows.find(item => item.name === current.name)
+        : rows.find(item => changed.includes(item.name) && item.source && item.state === "built" && item.registered);
+      if (!row) {
+        if (current) select(null);
+        return;
+      }
+      const next = editable(await request(pathFor(row.name)));
+      if (!canUpdate() || (!current && next.mode === "import")) return;
+      select(next, next.mode === "import" ? doc.imported : [], row.state === "built" && row.registered);
+      if (current && part >= 0 && next.parts[part]?.visible) setPart(part);
+      setError("");
+      setMessage(row.name + " · 에이전트 변경 반영");
+    }).catch(err => { if (ticket === externalChange.current) setError(err.message); });
+  });
+  const open = name => perform(async()=>{
+    const next = editable(await request(pathFor(name)));
+    const geometry = next.mode === "import" ? await importMeshes(await readArchive(next)) : [];
+    const row=models.find(m=>m.name===name);
+    select(next,geometry,row?.state==="built" && row.registered);
+  });
+  const create = (name,files,copyFrom) => perform(async()=>{
+    let data, geometry;
+    if (files) {
+      const ordered = await prepareFiles(files);
+      geometry = await importMeshes(ordered);
+      const input = {name,mode:"import",files:ordered.map(({name,size})=>({name,size})),
+        transform:{scale:1,yUp:!ordered[0].name.toLowerCase().endsWith(".smf"),flipV:false,normals:"original"}};
+      data = new FormData();
+      data.append("model",JSON.stringify(input));
+      data.append("source",new Blob(ordered),"model.source");
+    } else data = copyFrom ? {name,copyFrom} : {name,mode:"block",parts:[newPart("Box")]};
+    let next;
+    try { next = editable((await request(base,"POST",data)).model); }
+    catch (err) { geometry?.forEach(m=>m.geometry.dispose()); throw err; }
+    if (!geometry && next.mode === "import") geometry = await importMeshes(await readArchive(next));
+    select(next,geometry);
+    // Creation already saved the JSON. Keep the new editor open for repairs on failure.
+    if (!await flush()) await list();
+  });
+  const remove = name => perform(async()=>{
+    if (!window.confirm(name+" 모델과 원본, 컴파일 파일을 삭제할까요?")) return;
+    await request(pathFor(name),"DELETE");
+    notifyModelBuilt(name);
+    if (doc.current?.name === name) select(null);
+    await list();
+  });
+  const compile = () => flush(true);
+  const enable = name => perform(async()=>{
+    const item = await request("/local/sprites/"+encodeURIComponent(name),"PATCH",{For3D:true});
+    setSprites(prev=>new Map(prev).set(name,item));
+    setMessage(name+" · Separate Texture Page 활성화 완료");
+  });
+  const install = includeCamera => perform(async()=>{
+    const conflicts = runtime.resources.filter(r=>r.overwriteRequired && (includeCamera || r.name!=="obj_gma_3d_camera"));
+    if (conflicts.length && !window.confirm("백업 후 덮어쓸까요?\n"+conflicts.map(r=>r.name).join("\n"))) return;
+    await request(base+"/install-runtime","POST",{includeCamera,overwrite:!!conflicts.length});
+    await reload();
+    setMessage("런타임 설치 완료");
+  });
+  const sample = () => perform(async()=>{
+    await request(base+"/compile-sample","POST",{});
+    notifyModelBuilt("unit_cube");
+    select(editable(await request(base+"/unit_cube")),[],true);
+    await list();
+  });
+  return { model,models,meshes,open,create,remove,compile,enable,install,sample,change,sprites,runtime,
+    selection,setSelection,mode,objectSelection,
+    status,busy,message,error,part,setPart,flush,history,undo:doc.undo.length,redo:doc.redo.length,reload:()=>perform(reload) };
+}

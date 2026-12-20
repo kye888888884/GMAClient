@@ -1,0 +1,140 @@
+import { GEMINI_CODE_MODEL, callGeminiGenerateContentWithUsage, getGeminiUsageUserKey, normalizeGeminiThinkingLevel } from "./geminiClient.js";
+import { MAX_TOOL_CALLS, TURN_TIMEOUT_MS } from "./agentConfig.js";
+import { agentPrompt } from "./agentPrompt.js";
+import { functionDeclarations, registry } from "./mcpTools/index.js";
+import { validateDocument } from "./mcpTools/registry.js";
+import { projectFile, rollbackTransaction, transaction } from "./mcpTools/transaction.js";
+
+function preview(value, limit = 2400) {
+  const text = JSON.stringify(value, null, 2) ?? "";
+  return text.length > limit ? text.slice(0, limit) + "\n… (이하 생략)" : text;
+}
+
+function contextMessage(ctx, body) {
+  const history = Array.isArray(body.chatHistory) ? body.chatHistory.slice(-16).map(turn => ({
+    role: turn?.role === "user" ? "user" : "assistant", content: String(turn?.content ?? "").slice(0, 1600)
+  })) : [];
+  const attached = Array.isArray(body.attachedPaths) ? [...new Set(body.attachedPaths)].slice(0,20).map(file => {
+    if (typeof file !== "string" || !/^(?:scripts|objects|rooms|shaders|sprites|sounds|fonts|animcurves|paths|tilesets|extensions|particles|sequences|timelines|notes)\/[^/]+\/[^/]+\.(?:gml|yy|fsh|vsh|txt)$/i.test(file)) {
+      throw new Error("첨부할 수 없는 프로젝트 경로입니다.");
+    }
+    projectFile(ctx, file);
+    return ctx.readFile({ path: file });
+  }) : [];
+  return JSON.stringify({ project: ctx.manager.projectMap.projectName, recent: ctx.manager.recentlyModified,
+    history, attached, request: body.prompt.trim() });
+}
+
+export async function runAgent(ctx, body, emit, generate = callGeminiGenerateContentWithUsage) {
+  const started = Date.now();
+  const thinkingLevel = normalizeGeminiThinkingLevel(body.thinkingLevel ?? body.reasoningEffort).toUpperCase();
+  const contents = [{ role: "user", parts: [{ text: contextMessage(ctx, body) }] }];
+  const trace = [];
+  const usage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
+  for (let step = 1; step <= MAX_TOOL_CALLS + 1; step++) {
+    ctx.signal.throwIfAborted();
+    emit("status", { phase: "thinking", message: step === 1 ? "요청과 첨부 파일을 확인하고 있습니다." : "실행 결과를 확인하고 있습니다." });
+    const { data, usage: tokens } = await generate({
+      usageStore: ctx.authStore, userKey: ctx.owner, feature: "general_agent", model: GEMINI_CODE_MODEL,
+      systemPrompt: agentPrompt, contents, tools: trace.length < MAX_TOOL_CALLS ? [{ functionDeclarations }] : undefined,
+      generationConfig: { thinkingConfig: { thinkingLevel } }, signal: ctx.signal, timeoutMs: 90_000
+    });
+    ctx.signal.throwIfAborted();
+    usage.promptTokens += tokens.promptTokens;
+    usage.completionTokens += tokens.outputTokens;
+    usage.totalTokens += tokens.totalTokens;
+    const candidate = data.candidates?.[0];
+    const content = candidate?.content;
+    if (!content?.parts?.length || (candidate.finishReason && candidate.finishReason !== "STOP")) {
+      throw new Error("Gemini가 응답을 완료하지 못했습니다. " + (candidate?.finishReason || data.promptFeedback?.blockReason || ""));
+    }
+    const message = content.parts.filter(p => !p.thought && p.text).map(p => p.text).join("").trim();
+    const calls = content.parts.filter(part => part.functionCall).map(part => part.functionCall);
+    if (!calls.length) {
+      if (!message) throw new Error("Gemini가 빈 응답을 반환했습니다.");
+      return { reply: message, model: GEMINI_CODE_MODEL, thinkingLevel, toolTrace: trace, totalUsage: usage,
+        executedSteps: step, totalMs: Date.now() - started, transactionId: ctx.tx.id, changedPaths: ctx.tx.paths };
+    }
+    if (trace.length + calls.length > MAX_TOOL_CALLS) throw new Error("도구 호출 한도(20회)를 초과했습니다.");
+    if (message) emit("status", { phase: "plan", message });
+    // Preserve the model's complete turn including thought signatures and ordered parallel calls.
+    contents.push(content);
+    const parts = [];
+    for (const call of calls) {
+      ctx.signal.throwIfAborted();
+      const tool = registry.get(call.name);
+      const item = { step, index: trace.length + 1, name: call.name, args: preview(call.args ?? {}) };
+      emit("tool", item);
+      const start = Date.now();
+      let response;
+      try {
+        if (!tool) throw new Error("지원하지 않는 도구입니다.");
+        const result = await tool.handler(ctx, call.args);
+        const text = JSON.stringify(result);
+        response = { ok: true, result: text.length > 48000 ? { truncated: true, excerpt: text.slice(0,48000) } : result };
+      } catch (error) {
+        if (error.rollbackFailed) throw error;
+        response = { ok: false, error: String(error.message).slice(0, 1500) };
+      }
+      Object.assign(item, { ok: response.ok, result: preview(response), ms: Date.now() - start });
+      emit("tool", item);
+      trace.push(item);
+      parts.push({ functionResponse: { name: call.name, ...(call.id ? { id: call.id } : {}), response } });
+    }
+    contents.push({ role: "user", parts });
+  }
+  throw new Error("에이전트 반복 한도를 초과했습니다.");
+}
+
+export function registerAgent(app, services) {
+  let busy = false;
+  const base = { ...services, validateDocument };
+  const routes = name => ["/api/local/agent/" + name, "/local/agent/" + name];
+  app.get(routes("tools"), (_req,res) => res.json({ tools: [...registry.values()].map(({ handler, ...spec }) => spec) }));
+  app.post(routes("rollback"), (req, res) => {
+    if (busy) return res.status(409).json({ error: "에이전트 작업이 진행 중입니다." });
+    try {
+      const paths = rollbackTransaction(base, req.body?.transactionId, getGeminiUsageUserKey(req));
+      services.refresh(paths);
+      res.json({ ok: true, paths });
+    } catch (error) { res.status(409).json({ error: error.message }); }
+  });
+  app.post(routes("chat"), async (req, res) => {
+    if (typeof req.body?.prompt !== "string" || !req.body.prompt.trim()) return res.status(400).json({ error: "요청을 입력하세요." });
+    if (busy) return res.status(409).json({ error: "다른 에이전트 작업이 진행 중입니다." });
+    busy = true;
+    const controller = new AbortController();
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(TURN_TIMEOUT_MS)]);
+    res.once("close", () => { if (!res.writableEnded) controller.abort(); });
+    res.set({ "Content-Type": "text/event-stream", "Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no" });
+    res.flushHeaders();
+    const emit = (event, data) => {
+      if (!res.destroyed && !res.writableEnded) res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    };
+    const keepalive = setInterval(() => { if (!res.destroyed) res.write(": keepalive\n\n"); }, 15_000);
+    const owner = getGeminiUsageUserKey(req);
+    const tx = transaction(base, owner);
+    try {
+      const result = await runAgent({ ...base, tx, signal, owner }, req.body, emit);
+      signal.throwIfAborted();
+      if (tx.id) services.refresh(tx.paths);
+      emit("final", result);
+    } catch (error) {
+      let message = signal.aborted ? "요청이 취소되었거나 시간이 초과되었습니다." : error.message;
+      let transactionId = tx.id;
+      if (tx.id) {
+        try {
+          rollbackTransaction(base, tx.id, owner);
+          transactionId = null;
+          message += " 변경을 자동 복원했습니다.";
+        } catch (failure) { message += " 복원 오류 " + failure.message; }
+        services.refresh(tx.paths);
+      }
+      emit("error", { error: message, transactionId });
+    } finally {
+      clearInterval(keepalive);
+      busy = false;
+      res.end();
+    }
+  });
+}
