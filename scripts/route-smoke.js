@@ -2,7 +2,6 @@ import { cachePath } from "../project/projectCache.js";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { MAX_TOOL_CALLS } from "../project/agentConfig.js";
 import { appendMissingToolLog } from "../project/devMissingLogger.js";
 import { executeGetObjectInfo } from "../project/objectInfoTool.js";
 
@@ -78,7 +77,6 @@ try {
   await waitFor(`http://127.0.0.1:${assetPort}/api/health`);
   await waitFor(`http://127.0.0.1:${clientPort}/api/local/project`);
 
-  if (MAX_TOOL_CALLS !== 20) throw new Error("Unexpected agent tool call limit");
   const registry = await jsonFetch(`http://127.0.0.1:${clientPort}/api/local/agent/tools`);
   if (!registry.data?.tools?.some(tool => tool.name === "project_overview" && tool.readOnly)) {
     throw new Error("Project Agent tool registry missing");
@@ -147,7 +145,7 @@ try {
   if (devLogEntry.effort !== "medium" || !Array.isArray(devLogEntry.missingCapabilities)) {
     throw new Error("DEV missing-tools log entry is invalid");
   }
-  console.log(`[Smoke] maxCalls=${MAX_TOOL_CALLS} tools=${registry.data.tools.length} devLog=${devLogPath}`);
+  console.log(`[Smoke] tools=${registry.data.tools.length} devLog=${devLogPath}`);
 
   const manualResponse = await jsonFetch(`http://127.0.0.1:${assetPort}/api/agent/manuals`, {
     method: "POST",

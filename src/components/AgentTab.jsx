@@ -3,13 +3,14 @@ import { useAuth } from "../auth/AuthContext";
 import { clearToken, currentToken } from "../auth/remote";
 import { geminiCredentials, geminiMode, geminiRequest } from "../auth/gemini";
 import { useTabEffect } from "../utils/tabActivity";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import AgentComposer from "./AgentComposer";
+import { activeTurns, chatWindow, contextHistory } from "../../project/agentContext";
 import { createPortal } from "react-dom";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkBreaks from "remark-breaks";
 import {
-  Bot,
   Check,
   ChevronDown,
   ChevronRight,
@@ -111,42 +112,6 @@ function extractFollowupFilePaths(prompt, conversation) {
     paths.add(normalizeProjectPath(match[1]));
   }
   return [...paths];
-}
-
-function compressChatHistory(conversation) {
-  const recent = (Array.isArray(conversation) ? conversation : [])
-    .filter((turn) => turn?.role === "user" || turn?.role === "assistant")
-    .slice(-16);
-  const olderCount = Math.max(0, recent.length - 2);
-  return recent.map((turn, index) => {
-    if (turn.role === "assistant" && turn.applyState?.status === "applied") {
-      return { role: "assistant", content: String(turn.data?.appliedSummary || turn.data?.reply || "패치가 적용되었습니다.").slice(0, 200), appliedSummaryOnly: true };
-    }
-    if (turn.role === "assistant" && turn.data?.mode === "clarify") {
-      return {
-        role: "assistant",
-        content: String(turn.data?.reply || turn.data?.question || "").slice(0, 200),
-        mode: "clarify",
-        options: Array.isArray(turn.data?.options) ? turn.data.options.slice(0, 12) : []
-      };
-    }
-    if (turn.data?.rolledBack) return { role: "assistant", content: "사용자가 이 요청의 변경 사항을 모두 복원했습니다." };
-    let content = String(turn.content || turn.data?.reply || "").trim();
-    if (index < olderCount) {
-      content = content.replace(/```[\s\S]*?```/g, "```(code omitted)...```");
-      content = content.replace(/(\[GameMaker Error\][\s\S]*?)(?:\n|$)/g, (_match, block) => {
-        const lines = block.split(/\r?\n/).filter(Boolean).slice(0, 3);
-        return `${lines.join("\n")}\n...(생략)...`;
-      });
-      if (content.split(/\r?\n/).length > 15) {
-        content = `${content.split(/\r?\n/).slice(0, 3).join("\n")}\n...(생략)...`;
-      }
-    }
-    if (turn.role === "user" && Array.isArray(turn.attachments) && turn.attachments.length) {
-      content = `${content}\nAttached: ${turn.attachments.map((file) => String(file || "").replace(/\\/g, "/")).join(", ")}`.slice(0, 1200);
-    }
-    return { role: turn.role, content };
-  });
 }
 
 function DiffView({ original = "", proposed = "" }) {
@@ -323,6 +288,11 @@ export default function AgentTab({ initialPrompt = "", initialAttachedPaths = []
   const [attachedPaths, setAttachedPaths] = useState([]);
   const [suggestion, setSuggestion] = useState(null);
   const [conversation, setConversation] = useState([]);
+  const [liveTokens, setLiveTokens] = useState(0);
+  const chatHistory = useMemo(() => contextHistory(conversation), [conversation]);
+  const requestAttachments = useMemo(() => [...new Set([
+    ...attachedPaths, ...extractFollowupFilePaths(prompt, activeTurns(conversation))
+  ])], [attachedPaths, prompt, conversation]);
   const [message, setMessage] = useState("");
   const [thinkingLevel, setThinkingLevel] = useState(() => {
     const level = localStorage.getItem("gm_agent_thinkingLevel") || localStorage.getItem("gm_assistant_reasoningEffort")?.toUpperCase();
@@ -353,6 +323,7 @@ export default function AgentTab({ initialPrompt = "", initialAttachedPaths = []
   const requestStartedAtRef = useRef(null);
   const feedEndRef = useRef(null);
   const skipNextPersistenceRef = useRef(false);
+  const pendingHistory = useRef(Promise.resolve());
   const explorerButtonRef = useRef(null);
   const explorerRef = useRef(null);
   const searchInputRef = useRef(null);
@@ -387,7 +358,7 @@ export default function AgentTab({ initialPrompt = "", initialAttachedPaths = []
           remoteMessages = null;
         }
         if (remoteMessages) {
-          setConversation(remoteMessages.slice(-100));
+          setConversation(chatWindow(remoteMessages));
           const restoredStates = {};
           for (const turn of remoteMessages) {
             if (turn.applyState) restoredStates[turn.id] = turn.applyState;
@@ -405,7 +376,7 @@ export default function AgentTab({ initialPrompt = "", initialAttachedPaths = []
         try {
           const saved = JSON.parse(localStorage.getItem(chatKey) || "null");
           if (saved && typeof saved === "object") {
-            setConversation(Array.isArray(saved.conversation) ? saved.conversation.slice(-50) : []);
+            setConversation(Array.isArray(saved.conversation) ? chatWindow(saved.conversation, 50) : []);
             setAttachedPaths(Array.isArray(saved.attachedPaths) ? saved.attachedPaths : []);
             setPrompt(typeof saved.prompt === "string" ? saved.prompt : "");
             setSuggestion(saved.suggestion && typeof saved.suggestion === "object" ? saved.suggestion : null);
@@ -437,23 +408,30 @@ export default function AgentTab({ initialPrompt = "", initialAttachedPaths = []
 
   useEffect(() => {
     if (!projectChatKey || !sessionHydrated) return;
-    if (skipNextPersistenceRef.current) {
-      skipNextPersistenceRef.current = false;
-      return;
-    }
+    if (skipNextPersistenceRef.current) return;
     const payload = {
-      conversation: conversation.slice(-50),
+      conversation: chatWindow(conversation, 50),
       attachedPaths,
       prompt,
       suggestion
     };
     try { localStorage.setItem(projectChatKey, JSON.stringify(payload)); } catch { /* Server history is independent of browser quota. */ }
-    fetch("/api/local/chat-history", {
+  }, [projectChatKey, sessionHydrated, conversation, attachedPaths, prompt, suggestion]);
+
+  useEffect(() => {
+    if (!projectChatKey || !sessionHydrated) return;
+    if (skipNextPersistenceRef.current) {
+      skipNextPersistenceRef.current = false;
+      return;
+    }
+    pendingHistory.current = pendingHistory.current.then(() => fetch("/api/local/chat-history", {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ messages: conversation.slice(-100) })
-    }).catch(() => {});
-  }, [projectChatKey, sessionHydrated, conversation, attachedPaths, prompt, suggestion]);
+      body: JSON.stringify({ messages: chatWindow(conversation) })
+    })).then(response => {
+      if (!response.ok) throw new Error();
+    }).catch(() => setMessage("프로젝트에 채팅 기록을 저장하지 못했습니다."));
+  }, [projectChatKey, sessionHydrated, conversation]);
 
   useEffect(() => () => requestControllerRef.current?.abort(), []);
 
@@ -493,7 +471,8 @@ export default function AgentTab({ initialPrompt = "", initialAttachedPaths = []
     setMessage("");
     if (projectChatKey) localStorage.removeItem(projectChatKey);
     try {
-      await fetch("/api/local/chat-history", { method: "DELETE" });
+      pendingHistory.current = pendingHistory.current.then(() => fetch("/api/local/chat-history", { method: "DELETE" }));
+      if (!(await pendingHistory.current).ok) throw new Error();
     } catch {
       setMessage("화면은 초기화했지만 채팅 로그 삭제를 완료하지 못했습니다.");
     }
@@ -552,6 +531,10 @@ export default function AgentTab({ initialPrompt = "", initialAttachedPaths = []
   async function assist(requestOverride = null) {
     if (!sessionHydrated || isLoading || isApplying) return;
     const requestText = typeof requestOverride === "string" ? requestOverride.trim() : prompt.trim();
+    const compact = requestText === "/compact";
+    if (compact && (!chatHistory.length || (chatHistory.length === 1 && conversation.at(-1)?.data?.mode === "compact"))) {
+      return setMessage("새로 압축할 대화가 없습니다.");
+    }
     if (!requestText) return setMessage("요청 내용을 입력해주세요.");
     if (checkingLogin) return setMessage("로그인 상태를 확인하고 있습니다.");
     try { geminiCredentials(); }
@@ -560,18 +543,18 @@ export default function AgentTab({ initialPrompt = "", initialAttachedPaths = []
       onConnectionSettings?.();
       return;
     }
-    const priorConversation = conversation;
-    const requestAttachments = [...new Set([
-      ...attachedPaths,
-      ...extractFollowupFilePaths(requestText, priorConversation)
+    const files = requestOverride == null ? requestAttachments : [...new Set([
+      ...attachedPaths, ...extractFollowupFilePaths(requestText, activeTurns(conversation))
     ])];
-    if (requestAttachments.length > 20) return setMessage("첨부 파일은 한 번에 20개까지 선택할 수 있습니다.");
-    const chatHistory = compressChatHistory(priorConversation);
+    if (!compact && files.length > 20) return setMessage("첨부 파일은 한 번에 20개까지 선택할 수 있습니다.");
     const userId = `${Date.now()}-user`;
-    setConversation((current) => [...current, { role: "user", content: requestText, attachments: requestAttachments, id: userId }]);
+    if (!compact) {
+      setConversation(current => [...current, { role: "user", content: requestText, attachments: files, id: userId }]);
+      setSuggestion(null);
+    }
     setPrompt("");
-    setSuggestion(null);
-    setMessage("프로젝트 맥락으로 AI 작업 중...");
+    setMessage(compact ? "대화 압축 중..." : "프로젝트 맥락으로 AI 작업 중...");
+    setLiveTokens(0);
     const controller = new AbortController();
     requestControllerRef.current = controller;
     requestStartedAtRef.current = Date.now();
@@ -583,15 +566,16 @@ export default function AgentTab({ initialPrompt = "", initialAttachedPaths = []
     let transactionId;
     try {
       const token = currentToken();
-      const response = await geminiRequest("/api/local/agent/chat", {
+      const response = await geminiRequest(compact ? "/api/local/agent/compact" : "/api/local/agent/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json", "Accept": "text/event-stream" },
-        body: JSON.stringify({ prompt: requestText, thinkingLevel, attachedPaths: requestAttachments, chatHistory }),
+        body: JSON.stringify({ thinkingLevel, chatHistory, ...(!compact && { prompt: requestText, attachedPaths: files }) }),
         signal: controller.signal
       });
       if (!response.ok) throw new Error((await fetchJsonResponse(response)).error || "요청을 시작하지 못했습니다.");
       const result = await readSseResponse(response, (event, data) => {
         if (event === "status") setLiveStatus(data);
+        if (event === "context") setLiveTokens(data.tokens);
         if (event === "tool") {
           trace[data.index - 1] = data;
           setLiveStepTrace([...trace]);
@@ -603,11 +587,13 @@ export default function AgentTab({ initialPrompt = "", initialAttachedPaths = []
         }
       });
       if (!result?.reply) throw new Error("응답이 비어 있습니다.");
+      controller.signal.throwIfAborted();
       addReply(result);
-      setMessage(result.transactionId ? "변경 사항을 저장했습니다." : "");
+      setMessage(compact ? "다음 요청부터 요약을 사용합니다. 원래 대화와 롤백 기록은 유지됩니다."
+        : result.transactionId ? "변경 사항을 저장했습니다." : "");
     } catch (error) {
       const reply = error.name === "AbortError" ? "요청을 취소했습니다." : error.message;
-      addReply({ mode: "error", reply, thinkingLevel, transactionId, toolTrace: trace });
+      if (!compact) addReply({ mode: "error", reply, thinkingLevel, transactionId, toolTrace: trace });
       setMessage(reply);
     } finally {
       window.dispatchEvent(new Event("ai-credits-refresh"));
@@ -632,8 +618,12 @@ export default function AgentTab({ initialPrompt = "", initialAttachedPaths = []
       });
       const data = await fetchJsonResponse(response);
       if (!response.ok) throw new Error(data.error || "복원할 수 없습니다.");
-      setConversation(current => current.map(item => item.id === turn.id
-        ? { ...item, data: { ...item.data, rolledBack: true } } : item));
+      setConversation(current => {
+        const index = current.findIndex(item => item.id === turn.id);
+        // A later summary could otherwise describe the reverted changes as current.
+        return current.filter((item, i) => i <= index || item.data?.mode !== "compact")
+          .map(item => item.id === turn.id ? { ...item, data: { ...item.data, rolledBack: true } } : item);
+      });
       setMessage("이 요청에서 변경한 파일을 모두 복원했습니다.");
     } catch (error) { setMessage(error.message); }
     finally { setIsApplying(false); }
@@ -843,7 +833,7 @@ export default function AgentTab({ initialPrompt = "", initialAttachedPaths = []
             )}
           </button>
           {conversation.length > 0 && (
-            <button type="button" onClick={clearConversation} className="flex h-8 items-center gap-1.5 rounded-[3px] px-2 text-xs text-[#9E9E9E] hover:bg-[#333333] hover:text-[#DCDCDC]">
+            <button type="button" disabled={isLoading || isApplying} onClick={clearConversation} className="flex h-8 items-center gap-1.5 rounded-[3px] px-2 text-xs text-[#9E9E9E] hover:bg-[#333333] hover:text-[#DCDCDC]">
               <Trash2 size={13} /> 지우기
             </button>
           )}
@@ -921,7 +911,14 @@ export default function AgentTab({ initialPrompt = "", initialAttachedPaths = []
             </div>
           )}
           <div className="space-y-4">
-            {conversation.map((turn) => turn.role === "user" ? (
+            {conversation.map((turn) => turn.data?.mode === "compact" ? (
+              <details key={turn.id} className="rounded border border-[#3e5749] bg-[#223029] px-3 py-2 text-xs text-[#ccc]">
+                <summary className="cursor-pointer text-[#98DDB3]">
+                  컨텍스트 압축 · 대화 약 {turn.data.before.toLocaleString()} → {turn.data.after.toLocaleString()} 토큰
+                </summary>
+                <p className="mt-2 whitespace-pre-wrap break-words">{turn.data.reply}</p>
+              </details>
+            ) : turn.role === "user" ? (
               <div key={turn.id} className="ml-auto max-w-[85%] rounded-[4px] border border-[#46525E] bg-[#323A42] px-4 py-3">
                 <p className="whitespace-pre-wrap text-sm text-[#E6E6E6]">{turn.content}</p>
                 {turn.attachments.length > 0 && (
@@ -1334,37 +1331,10 @@ export default function AgentTab({ initialPrompt = "", initialAttachedPaths = []
               <FileCode2 size={12} /> 최근 수정 파일
             </button>
           </div>
-          <textarea
-            className="min-h-[44px] max-h-[160px] w-full resize-none overflow-y-auto rounded-[4px] border border-[#424242] bg-[#2B2B2B] px-3 py-2.5 text-sm text-[#DCDCDC] outline-none focus:border-[#5A8A70]"
-            value={prompt}
-            disabled={!sessionHydrated || isLoading}
-            rows={2}
-            onChange={(event) => {
-              setPrompt(event.target.value);
-              event.target.style.height = "auto";
-              event.target.style.height = `${Math.min(160, event.target.scrollHeight)}px`;
-            }}
-            onKeyDown={(event) => {
-              if (event.key === "Enter" && !event.shiftKey) {
-                event.preventDefault();
-                assist();
-              }
-            }}
-            placeholder="예: objPlayer의 이동 속도를 5로 바꿔줘"
-          />
-          <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-1">
-              <span className="mr-1 text-[11px] text-[#98DDB3]">gemini-3.6-flash</span>
-              {["low", "medium", "high"].map((item) => (
-                <button key={item} type="button" disabled={isLoading} onClick={() => setThinkingLevel(item.toUpperCase())} className={`rounded-[3px] px-2 py-1 text-[11px] disabled:cursor-not-allowed disabled:opacity-50 ${thinkingLevel === item.toUpperCase() ? "border-b-2 border-[#36A364] bg-[#333333] text-[#DCDCDC]" : "text-[#9E9E9E] hover:bg-[#333333] hover:text-[#DCDCDC]"}`}>
-                  {item.charAt(0).toUpperCase() + item.slice(1)}
-                </button>
-              ))}
-            </div>
-            <button type="button" onClick={assist} disabled={!sessionHydrated || isLoading || isApplying} className="primary-button disabled:cursor-not-allowed disabled:opacity-70">
-              {isLoading ? <><Loader2 size={16} className="animate-spin" /> 응답 생성 중...</> : <><Bot size={16} /> 요청 보내기 <span className="ml-1 text-[10px] opacity-60">Enter</span></>}
-            </button>
-          </div>
+          <AgentComposer prompt={prompt} setPrompt={setPrompt} history={chatHistory} paths={requestAttachments}
+            liveTokens={liveTokens} onSend={assist} onSettings={onConnectionSettings} onMessage={setMessage}
+            ready={sessionHydrated} busy={isLoading} applying={isApplying}
+            thinkingLevel={thinkingLevel} setThinkingLevel={setThinkingLevel} />
           <p role="status" className="mt-2 min-h-4 text-[11px] text-[#aaa]">{message || "편집 요청은 즉시 저장됩니다. 답변에서 요청 전체를 되돌릴 수 있습니다."}</p>
         </div>
       </footer>

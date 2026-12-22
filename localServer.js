@@ -1,6 +1,7 @@
 import { registerWorkspace, registerMetadata } from "./project/workspace.js";
 import { emptyRoom } from "./project/projectTemplate.js";
-import { cachePath } from "./project/projectCache.js";
+import { cachePath, writeJsonAtomic } from "./project/projectCache.js";
+import { chatWindow } from "./project/agentContext.js";
 import { isDeepStrictEqual } from "node:util";
 import { assetServerUrl, localPort, projectPath } from "./project/localConfig.js";
 import dotenv from "dotenv";
@@ -710,7 +711,7 @@ function readChatLog() {
   if (!fs.existsSync(chatLogPath)) return [];
   try {
     const parsed = JSON.parse(fs.readFileSync(chatLogPath, "utf8"));
-    return Array.isArray(parsed) ? parsed.slice(-100) : [];
+    return Array.isArray(parsed) ? chatWindow(parsed) : [];
   } catch {
     return [];
   }
@@ -718,8 +719,8 @@ function readChatLog() {
 
 function writeChatLog(messages) {
   fs.mkdirSync(historyDir, { recursive: true });
-  const recent = Array.isArray(messages) ? messages.slice(-100) : [];
-  fs.writeFileSync(chatLogPath, `${JSON.stringify(recent, null, 2)}\n`, "utf8");
+  const recent = Array.isArray(messages) ? chatWindow(messages) : [];
+  writeJsonAtomic(chatLogPath, recent);
   return recent;
 }
 

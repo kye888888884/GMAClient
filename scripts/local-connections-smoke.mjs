@@ -2,6 +2,59 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { monitorGame, subscribeProject, pollVisible, backgroundJson } from "../src/utils/localConnections.js";
 import { geminiConnection, callGeminiGenerateContent } from "../project/geminiClient.js";
+import { compactAgent, runAgent } from "../project/projectAgent.js";
+import { registry } from "../project/mcpTools/index.js";
+import { chatWindow, contextHistory } from "../project/agentContext.js";
+
+const agentFixture = () => ({
+  manager: { projectMap: { projectName: "context-test" }, recentlyModified: [] },
+  signal: new AbortController().signal, tx: { paths: [] }
+});
+const modelResponse = parts => ({
+  data: { candidates: [{ finishReason: "STOP", content: { role: "model", parts } }] },
+  usage: { promptTokens: 100, outputTokens: 10, totalTokens: 110 }
+});
+
+test("long tool loops retain the tools, thought signatures and latest prompt count", async t => {
+  t.mock.method(registry.get("project_overview"), "handler", async () => ({ ok: true }));
+  let round = 0;
+  const readings = [];
+  const result = await runAgent(agentFixture(), { prompt: "test" }, (name, data) => {
+    if (name === "context") readings.push(data.tokens);
+  }, async ({ contents, tools }) => {
+    assert.ok(tools[0].functionDeclarations.length);
+    if (round) {
+      assert.equal(contents.at(-2).parts[0].thoughtSignature, "signature");
+      assert.ok(contents.at(-1).parts.every(part => part.functionResponse.response.ok));
+    }
+    if (++round === 26) return modelResponse([{ text: "complete" }]);
+    return modelResponse(Array.from({ length: round === 20 ? 6 : 1 }, () => ({
+      functionCall: { name: "project_overview", args: {} }, thoughtSignature: "signature"
+    })));
+  });
+  assert.equal(result.toolTrace.length, 30);
+  assert.equal(result.executedSteps, 26);
+  assert.equal(readings.at(-1), 100);
+  assert.equal(result.totalUsage.promptTokens, 2600);
+});
+
+test("compact keeps the transcript and sends only the latest summary with subsequent turns", async () => {
+  const turns = [{ role: "user", content: "goal ".repeat(200) }, { role: "assistant", data: { reply: "result" } }];
+  const body = { chatHistory: contextHistory(turns) };
+  const data = await compactAgent(agentFixture(), body, () => {}, async options => {
+    assert.equal(options.tools, undefined);
+    assert.deepEqual(JSON.parse(options.userPrompt), body.chatHistory);
+    return modelResponse([{ thought: true, text: "hidden" }, { text: "summary" }]);
+  });
+  assert.ok(data.after < data.before);
+  const marker = { role: "assistant", data };
+  const saved = chatWindow([...turns, marker, { role: "user", content: "next" }]);
+  assert.equal(saved.length, 4);
+  assert.deepEqual(contextHistory(saved).map(t => t.content), ["이전 대화 요약\nsummary", "next"]);
+  assert.equal(chatWindow([...saved, ...Array(100).fill(turns[0])])[0], marker);
+  await assert.rejects(compactAgent(agentFixture(), body, () => {}, async () => modelResponse([])));
+  await assert.rejects(compactAgent(agentFixture(), body, () => {}, async () => modelResponse([{ text: "a".repeat(2000) }])));
+});
 
 test("Gemini connection rejects ambiguous requests and keeps BYOK separate from desktop login", async () => {
   const connection = headers => geminiConnection({ get: name => headers[name] });
