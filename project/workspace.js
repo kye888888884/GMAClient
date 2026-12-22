@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { execFile } from "node:child_process";
+import { pickWindowsFolder } from "./windowsFolderPicker.js";
 import express from "express";
 import { parseGmJson, serializeGmYy, writeGmYyText } from "./gmYySchema.js";
 import { install as installRuntime } from "./models3d/routes.js";
@@ -104,17 +104,14 @@ function detectGameMaker(configured) {
   }) ?? null;
 }
 
-function browseFolder(_req, res) {
+async function browseFolder(_req, res) {
   if (process.platform !== "win32") return res.json({ cancelled: true });
-  const script = [
-    "$ErrorActionPreference='Stop'",
-    "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)",
-    "Add-Type -AssemblyName System.Windows.Forms",
-    "$picker = New-Object System.Windows.Forms.FolderBrowserDialog",
-    "try { if ($picker.ShowDialog() -eq 'OK') { [Console]::Write($picker.SelectedPath) } } finally { $picker.Dispose() }"
-  ].join("\n");
-  execFile("powershell.exe", ["-NoProfile", "-STA", "-Command", script], { windowsHide: true, encoding: "utf8" },
-    (error, folder) => res.json(error || !folder ? { cancelled: true } : { cancelled: false, path: folder }));
+  try {
+    const folder = await pickWindowsFolder();
+    res.json(folder ? { cancelled: false, path: folder } : { cancelled: true });
+  } catch {
+    res.status(500).json({ error: "Windows 폴더 선택 창을 열 수 없습니다. 경로를 직접 입력해 주세요." });
+  }
 }
 
 export async function registerWorkspace(app, { initialPath, createContext, onChange }) {
