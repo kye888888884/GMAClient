@@ -1,3 +1,4 @@
+import { projectSetting } from "../utils/workspace";
 import { beforeChange } from "../utils/useAutoSaveResource";
 import { useTabEffect } from "../utils/tabActivity";
 import { useStableHandlers } from "../utils/useStableHandlers";
@@ -285,7 +286,7 @@ const FolderRow = memo(function FolderRow({ node, depth, expanded, focused, targ
 });
 
 export default function ResourceExplorerTree<T extends ResourceItem>({
-  storageKey, resourceType, resourceLabel, createActionLabel = resourceLabel, items, folders,
+  storageKey: baseKey, resourceType, resourceLabel, createActionLabel = resourceLabel, items, folders,
   folderCounts, selectedName, selectedItem,
   renderItemIcon, renderItemMeta, renderDeleteDetails, renderDeleteIcon, onSelect, onOpenItem, onOpenCreateModal,
   onDuplicate, onRename, onDelete, onCreateFolder, onDeleteFolder, onLoadFolderContents, onMove, onFilterChange,
@@ -304,6 +305,7 @@ export default function ResourceExplorerTree<T extends ResourceItem>({
   const verticalWindowBlurRef = useRef<(() => void) | null>(null);
   const verticalPreviousBodyStyle = useRef<{ userSelect: string; cursor: string } | null>(null);
   const [verticalDragging, setVerticalDragging] = useState(false);
+  const storageKey = projectSetting(baseKey);
   const [expandedFolders, setExpandedFolders] = useState(() => getSavedExpansion(storageKey));
   const [showAllFolders, setShowAllFolders] = useState(() => {
     try { return localStorage.getItem(storageKey + "-show-all") === "true"; } catch { return false; }
@@ -882,7 +884,7 @@ export default function ResourceExplorerTree<T extends ResourceItem>({
               </div>
             </div>
             <p className="mt-4 text-[11px] leading-5 text-[#CFCFCF]">
-              이 {resourceLabel}는 프로젝트(.yyp)와 디스크에서 제거됩니다. 삭제 전에 .gm_backup/에 자동 백업됩니다.
+              이 {resourceLabel}는 프로젝트(.yyp)와 디스크에서 제거됩니다. 삭제 전에 .gm_cache/backup/에 자동 백업됩니다.
             </p>
             {renderDeleteDetails?.(modal.item)}
           </>}

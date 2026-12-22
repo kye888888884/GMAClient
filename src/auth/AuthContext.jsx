@@ -1,59 +1,48 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { clearToken, currentToken, finishLogin, login, remoteRequest } from "./remote";
 
 const AuthContext = createContext(null);
-
-function getAuthApiUrl(path) {
-  const remoteApiUrl = String(import.meta.env.VITE_REMOTE_API_URL || "").trim().replace(/\/+$/, "");
-  return remoteApiUrl ? `${remoteApiUrl}${path}` : path;
-}
+// One exchange per page, including React StrictMode remounts.
+let exchange;
 
 export function AuthProvider({ children }) {
-  const [authenticated, setAuthenticated] = useState(false);
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
-
-  const refreshAuth = useCallback(async () => {
-    setLoading(true);
-    try {
-      const response = await fetch(getAuthApiUrl("/auth/me"), {
-        cache: "no-store",
-        credentials: "include"
-      });
-      const data = await response.json();
-      setAuthenticated(data.authenticated === true);
-      setUser(data.authenticated === true ? data.user : null);
-    } catch {
-      setAuthenticated(false);
-      setUser(null);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const [message, setMessage] = useState("");
 
   useEffect(() => {
-    refreshAuth();
-  }, [refreshAuth]);
-
-  const logout = useCallback(async () => {
-    try {
-      await fetch(getAuthApiUrl("/auth/logout"), {
-        method: "POST",
-        credentials: "include"
-      });
-    } finally {
-      setAuthenticated(false);
-      setUser(null);
-    }
+    const controller = new AbortController();
+    const signedOut = () => { setUser(null); setMessage("다시 로그인하세요."); };
+    window.addEventListener("gm-logout", signedOut);
+    (async () => {
+      try {
+        await (exchange ??= finishLogin());
+        if (controller.signal.aborted || !currentToken()) return;
+        const response = await remoteRequest("/auth/me", { signal: controller.signal });
+        if (!response.ok) throw new Error("로그인 상태를 확인하지 못했습니다.");
+        const data = await response.json();
+        if (controller.signal.aborted) return;
+        if (data.authenticated && data.user && currentToken()) setUser(data.user);
+        else clearToken();
+      } catch (error) {
+        if (!controller.signal.aborted) setMessage(error.message);
+      } finally {
+        if (!controller.signal.aborted) setLoading(false);
+      }
+    })();
+    return () => {
+      controller.abort();
+      window.removeEventListener("gm-logout", signedOut);
+    };
   }, []);
 
-  const value = useMemo(() => ({
-    authenticated,
-    user,
-    loading,
-    refreshAuth,
-    logout
-  }), [authenticated, user, loading, refreshAuth, logout]);
-
+  const logout = useCallback(() => {
+    if (currentToken()) void remoteRequest("/auth/logout", { method: "POST" }).catch(() => {});
+    clearToken();
+    setMessage("");
+  }, []);
+  const value = useMemo(() => ({ authenticated: !!user, user, loading, logout, login, message }),
+    [user, loading, logout, message]);
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
 

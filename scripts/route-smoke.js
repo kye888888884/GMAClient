@@ -1,3 +1,4 @@
+import { cachePath } from "../project/projectCache.js";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -16,7 +17,7 @@ const asset = spawn(process.execPath, ["src/index.js"], {
   env: { ...process.env, PORT: String(assetPort), API_KEY: apiKey, GM_PROJECT_PATH: projectRoot },
   stdio: ["ignore", "pipe", "pipe"]
 });
-const client = spawn(process.execPath, ["server.js"], {
+const client = spawn(process.execPath, ["localServer.js"], {
   cwd: process.cwd(),
   env: { ...process.env, PORT: String(clientPort), ASSET_SERVER_URL: `http://127.0.0.1:${assetPort}`, API_KEY: apiKey, GM_PROJECT_PATH: projectRoot },
   stdio: ["ignore", "pipe", "pipe"]
@@ -137,7 +138,7 @@ try {
     missingCapabilities: [{ kind: "patch_action", name: "test_action", reason: "route smoke verification" }],
     lastTools: ["get_manual"]
   });
-  const devLogPath = path.join(projectRoot, "_gm_client", ".gm_dev_logs", "missing_tools.jsonl");
+  const devLogPath = cachePath(projectRoot, "dev_logs", "missing_tools.jsonl");
   if (!devLogWritten || !fs.existsSync(devLogPath)) {
     throw new Error("DEV missing-tools log was not created");
   }

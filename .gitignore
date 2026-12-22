@@ -2,14 +2,12 @@ data/*.sqlite
 data/*.sqlite-shm
 data/*.sqlite-wal
 
+gma-client-win-x64.zip
 node_modules/
 dist/
-.gm_*
+.gm*/
 .env
 .env.*
 !.env.example
 *.log
-*.sqlite*
-*.pem
-*.key
-.DS_Store
+*.tsbuildinfo

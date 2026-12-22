@@ -48,7 +48,7 @@ try {
   assert(usersResponse.status === 401, `/${slug}/api/users must return 401, got ${usersResponse.status}`);
 
   const serverSource = fs.readFileSync(
-    path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "server.js"),
+    path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "../../asset-server/src/central/routes.js"),
     "utf8"
   );
   assert(!serverSource.includes('app.get("/admin"'), "fixed /admin route is still mounted");

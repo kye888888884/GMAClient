@@ -370,7 +370,7 @@ export default function AgentTab({ initialPrompt = "", initialAttachedPaths = []
       .then(async (data) => {
         setProjectMap({ ...data.projectMap, availableLibraries: data.availableLibraries || [] });
         setRecentFiles(data.recentlyModified || []);
-        const chatKey = makeProjectChatKey(data.projectMap);
+        const chatKey = makeProjectChatKey({ ...data.projectMap, yypPath: data.projectRoot + "/" + data.projectMap.yypPath });
         setProjectChatKey(chatKey);
         let remoteMessages = null;
         try {
@@ -795,7 +795,7 @@ export default function AgentTab({ initialPrompt = "", initialAttachedPaths = []
       setLibraries(Array.isArray(data.libraries) ? data.libraries : []);
       setSelectedLibraries([]);
       setLibrarySummary(`${(data.installed || []).join(", ")} 적용 완료`);
-      setBackupNotice(`백업 저장 위치: ${data.backupPath || "_gm_client/.gm_backup"}`);
+      setBackupNotice(`백업 저장 위치: ${data.backupPath || ".gm_cache/backup"}`);
       const projectResponse = await fetch("/api/local/project");
       if (projectResponse.ok) {
         const projectData = await projectResponse.json();

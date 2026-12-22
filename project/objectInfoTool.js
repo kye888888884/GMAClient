@@ -14,8 +14,7 @@ function findProjectYyp(projectRoot) {
   return names.length ? path.join(projectRoot, names[0]) : null;
 }
 
-function isObjectRegisteredInYyp(projectRoot, objectName) {
-  const yypPath = findProjectYyp(projectRoot);
+function isObjectRegisteredInYyp(projectRoot, objectName, yypPath = findProjectYyp(projectRoot)) {
   if (!yypPath) return false;
   try {
     const parsed = JSON.parse(fs.readFileSync(yypPath, "utf8").replace(/,\s*([}\]])/g, "$1"));
@@ -88,7 +87,7 @@ export function findSimilarObjectNames(objectName, availableObjects, limit = 5) 
     .map((item) => item.name);
 }
 
-export function executeGetObjectInfo({ objectName, projectRoot, toRelative }) {
+export function executeGetObjectInfo({ objectName, projectRoot, yypPath, toRelative }) {
   const requestedName = String(objectName || "").trim();
   if (!/^[A-Za-z0-9_.-]+$/.test(requestedName) || requestedName === "." || requestedName === "..") {
     return { ok: false, error: `Invalid object name: ${requestedName}`, hint: "유효한 오브젝트 이름을 확인하세요." };
@@ -142,7 +141,7 @@ export function executeGetObjectInfo({ objectName, projectRoot, toRelative }) {
       ? (object.spriteId.name || null)
       : null;
     const objectNameForRegistration = String(object["%Name"] || object.name || actualFolderName);
-    const registeredInYyp = isObjectRegisteredInYyp(projectRoot, objectNameForRegistration);
+    const registeredInYyp = isObjectRegisteredInYyp(projectRoot, objectNameForRegistration, yypPath);
     return {
       ok: true,
       objectName: objectNameForRegistration,

@@ -1,3 +1,4 @@
+import { cachePath } from "./projectCache.js";
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
@@ -18,7 +19,7 @@ function validate({layer3dNames,camera,floorPlane="XZ"}) {
 }
 
 export function registerRoom3d(app, { projectRoot, assertSafeProjectPath, assertResourceIdentifier, roomFiles }) {
-  const directory = path.join(projectRoot,"_gm_client",".gm_room_3d");
+  const directory = cachePath(projectRoot, "room_3d");
   const metaFile = name => assertSafeProjectPath(path.join(directory,assertResourceIdentifier(name,"name") + ".json"));
   const route = "/local/rooms/:name/meta3d";
   app.get(route,(req,res)=>{
@@ -34,7 +35,7 @@ export function registerRoom3d(app, { projectRoot, assertSafeProjectPath, assert
     const text = JSON.stringify(meta,null,2)+"\n";
     if (fs.existsSync(file) && fs.readFileSync(file,"utf8") === text) return res.json(meta);
     fs.mkdirSync(directory,{recursive:true});
-    assertSafeProjectPath(path.join(projectRoot,"_gm_client",".gm_backup"));
+    assertSafeProjectPath(cachePath(projectRoot, "backup"));
     const tmp = file + "." + randomUUID() + ".tmp";
     try {
       createBackup(projectRoot,file);

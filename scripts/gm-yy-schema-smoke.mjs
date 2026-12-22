@@ -288,7 +288,7 @@ try {
 
   let projectYyFiles = 0;
   for (const yyPath of walkFiles(projectRoot)) {
-    if (/[/\\\\](?:node_modules|\.git|\.gm_backup)[/\\\\]/i.test(yyPath)) continue;
+    if (/[/\\\\](?:node_modules|\.git|\.gm_cache|\.gm_backup)[/\\\\]/i.test(yyPath)) continue;
     if (/[/\\\\]options[/\\\\]/i.test(yyPath)) continue;
     const metadata = parseGmJson(fs.readFileSync(yyPath, "utf8"));
     const relative = path.relative(projectRoot, yyPath);

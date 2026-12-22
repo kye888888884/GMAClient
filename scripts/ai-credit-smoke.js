@@ -101,7 +101,7 @@ try {
   assert(imageBlocked, "image weekly limit did not block at 50 images");
 
   const agentSource = fs.readFileSync(
-    path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "server.js"),
+    path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "localServer.js"),
     "utf8"
   ).replace(/\r/g, "");
   assert(agentSource.includes("/local/code/inline-suggest"), "inline-suggest route missing");

@@ -1,3 +1,4 @@
+import { cachePath } from "./projectCache.js";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
@@ -557,7 +558,8 @@ export function stringifyYy(value, indent = 0) {
 }
 
 export class GmCliBridge {
-  constructor(projectRoot) {
+  constructor(projectRoot, selectedYyp) {
+    this.selectedYyp = selectedYyp;
     this.projectRoot = path.resolve(projectRoot);
     this.yypPath = this.findYyp();
   }
@@ -573,14 +575,17 @@ export class GmCliBridge {
   }
 
   findYyp() {
+    if (this.selectedYyp) return this.selectedYyp;
     const configured = process.env.GM_PROJECT_PATH?.trim();
     if (configured && fs.existsSync(configured)) {
       if (fs.statSync(configured).isFile() && configured.toLowerCase().endsWith(".yyp")) {
         return path.resolve(configured);
       }
-      const match = fs.readdirSync(configured).find((name) => name.toLowerCase().endsWith(".yyp"));
+      if (!fs.statSync(configured).isDirectory()) return null;
+      const match = fs.readdirSync(configured, { withFileTypes: true }).find(entry => entry.isFile() && entry.name.toLowerCase().endsWith(".yyp"))?.name;
       if (match) return path.resolve(path.join(configured, match));
     }
+    if (!fs.existsSync(this.projectRoot)) return null;
     const names = fs.readdirSync(this.projectRoot).filter((name) => name.toLowerCase().endsWith(".yyp"));
     return names.length ? path.join(this.projectRoot, names[0]) : null;
   }
@@ -611,6 +616,7 @@ export class GmCliBridge {
     const yypName = path.basename(this.yypPath, path.extname(this.yypPath));
     const matchingName = path.join(this.projectRoot, `${yypName}.resource_order`);
     if (fs.existsSync(matchingName)) return matchingName;
+    if (this.selectedYyp) return null;
     const names = fs.readdirSync(this.projectRoot).filter((name) => name.toLowerCase().endsWith(".resource_order"));
     return names.length ? path.join(this.projectRoot, names[0]) : null;
   }
@@ -837,7 +843,7 @@ export class GmCliBridge {
   backup() {
     if (!this.yypPath) throw new Error("No .yyp project is available");
     const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-    const backupRoot = path.join(this.projectRoot, "_gm_client", ".gm_backup", stamp);
+    const backupRoot = cachePath(this.projectRoot, "backup", stamp);
     fs.mkdirSync(backupRoot, { recursive: true });
     fs.copyFileSync(this.yypPath, path.join(backupRoot, path.basename(this.yypPath)));
     return backupRoot;

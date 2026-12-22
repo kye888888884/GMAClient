@@ -119,7 +119,7 @@ function findDuplicateJsonKeys(text) {
   return duplicates;
 }
 
-const server = spawn(process.execPath, ["server.js"], {
+const server = spawn(process.execPath, ["localServer.js"], {
   cwd: clientRoot,
   env: { ...process.env, PORT: String(port), GM_PROJECT_PATH: projectYyp },
   stdio: ["ignore", "pipe", "pipe"],

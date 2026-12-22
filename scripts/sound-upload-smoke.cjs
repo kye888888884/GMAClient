@@ -71,7 +71,7 @@ async function main() {
   fs.copyFileSync(sourceYyp, tempYyp);
   fs.mkdirSync(path.join(tempRoot, "sounds"), { recursive: true });
 
-  const serverProcess = spawn(process.execPath, [path.join(clientDir, "server.js")], {
+  const serverProcess = spawn(process.execPath, [path.join(clientDir, "localServer.js")], {
     cwd: clientDir,
     env: {
       ...process.env,

@@ -54,7 +54,7 @@ fs.writeFileSync(path.join(tempRoot, "sprites", "sprSmoke", "sprSmoke.yy"), JSON
 const sourcePng = new PNG({ width: 160, height: 128 });
 fs.writeFileSync(path.join(tempRoot, "sprites", "sprSmoke", "sprSmokeFrame.png"), PNG.sync.write(sourcePng));
 
-const child = spawn(process.execPath, ["server.js"], {
+const child = spawn(process.execPath, ["localServer.js"], {
   cwd: clientDir,
   env: {
     ...process.env,

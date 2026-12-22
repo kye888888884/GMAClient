@@ -1,3 +1,4 @@
+import { cacheRelative } from "../projectCache.js";
 import fs from "node:fs";
 import { z } from "zod";
 import { Vector3 } from "three";
@@ -28,7 +29,7 @@ const operation = z.discriminatedUnion("type",[
   z.strictObject({type:z.literal("bevel_faces"),faceIndices:ids,...bevel}),
   z.strictObject({type:z.literal("transform_vertices"),vertexIndices:ids,op:z.enum(["translate","rotate","scale"]),x:num,y:num,z:num})
 ]);
-const modelPath = name => "_gm_client/.gm_3d_models/" + modelName(name) + ".json";
+const modelPath = name => cacheRelative("3d_models") + "/" + modelName(name) + ".json";
 const binaryPath = name => "datafiles/gma_3d/" + modelName(name) + ".gmvb";
 const writes = ({name}) => [modelPath(name),binaryPath(name)];
 const list = ctx => ctx.crud("GET /local/models3d",undefined,{}, {bounds:"1"}).then(r=>r.models);

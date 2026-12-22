@@ -3,7 +3,7 @@ const retryDelay = failures => delays[Math.min(failures, delays.length - 1)];
 
 export async function backgroundJson(url, signal, headers) {
   const response = await fetch(url, { signal, headers, priority: "low" });
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  if (!response.ok) throw Object.assign(new Error(`HTTP ${response.status}`), { status: response.status });
   return response.json();
 }
 
@@ -26,7 +26,8 @@ export function pollVisible(request, interval, timeout = 8000) {
       controller.signal.throwIfAborted();
       failures = 0;
       if (!interval) return stop();
-    } catch {
+    } catch (error) {
+      if (error?.status === 401) return stop();
       delay = retryDelay(failures++);
     } finally {
       clearTimeout(deadline);

@@ -1,3 +1,4 @@
+import Workspace from "./components/ProjectHub";
 import { publishAgentChange } from "./utils/agentChanges";
 import { beforeChange, flushWorkspace, useSaveStatus } from "./utils/useAutoSaveResource";
 import { hasEditingFocus } from "./utils/editorKeys";
@@ -41,6 +42,8 @@ import {
 } from "lucide-react";
 import JobQueuePanel from "./components/JobQueuePanel";
 import CodeEditorSettingsPanel from "./components/CodeEditorSettingsPanel";
+import { useAuth } from "./auth/AuthContext";
+import { assetRequest, centralUrl } from "./auth/remote";
 import AuthHeader from "./components/AuthHeader";
 import { formatGmFileLabel } from "./utils/gmFileLabel";
 
@@ -152,6 +155,13 @@ async function extractErrorAttachments(tail) {
 }
 
 export default function App() {
+  return <Workspace>{(workspace, switchProject) =>
+    <Editor workspace={workspace} switchProject={switchProject} />
+  }</Workspace>;
+}
+
+function Editor({ workspace, switchProject }) {
+  const [stale, setStale] = useState(false);
   const modelFlush = useRef(null);
   const roomFlush = useRef(null);
   const [activeTab, activateTab] = useState(() => {
@@ -163,12 +173,14 @@ export default function App() {
   async function setActiveTab(next) {
     if (await beforeChange() && activeTab !== next) activateTab(next);
   }
+  const { authenticated, loading: checkingLogin } = useAuth();
   const [serverUrl, setServerUrl] = useState(() =>
-    initialAssetUrl(localStorage.getItem("gm_asset_serverUrl"), import.meta.env.VITE_ASSET_SERVER_URL)
+    initialAssetUrl(localStorage.getItem("gm_asset_serverUrl"), centralUrl)
   );
   const [apiKey, setApiKey] = useState(() => localStorage.getItem("gm_asset_apiKey") || "");
   const [showSettings, setShowSettings] = useState(false);
   const [online, setOnline] = useState(false);
+  const [rejected, setRejected] = useState(false);
   const [jobs, setJobs] = useState([]);
   const [syncStatus, setSyncStatus] = useState("Synchronizing...");
   const [recentFile, setRecentFile] = useState("");
@@ -207,7 +219,8 @@ export default function App() {
   const isAtBottomRef = useRef(true);
   const previousLogsRef = useRef([]);
 
-  const baseUrl = serverUrl.replace(/\/$/, "");
+  const baseUrl = serverUrl.trim().replace(/\/+$/, "");
+  const canPoll = !rejected && (baseUrl === centralUrl ? authenticated : Boolean(apiKey && apiKey !== "dev-api-key" && baseUrl));
 
   useEffect(() => localStorage.setItem("gm_studio_leftOpen", String(leftOpen)), [leftOpen]);
   useEffect(() => localStorage.setItem("gm_studio_rightOpen", String(rightOpen)), [rightOpen]);
@@ -216,26 +229,45 @@ export default function App() {
 
   function saveSettings(event) {
     event.preventDefault();
-    localStorage.setItem("gm_asset_serverUrl", baseUrl);
-    localStorage.setItem("gm_asset_apiKey", apiKey);
+    const form = new FormData(event.currentTarget);
+    const url = String(form.get("serverUrl")).trim().replace(/\/+$/, "");
+    const key = String(form.get("apiKey")).trim();
+    setServerUrl(url);
+    setApiKey(key);
+    localStorage.setItem("gm_asset_serverUrl", url);
+    localStorage.setItem("gm_asset_apiKey", key);
+    setRejected(false);
     setShowSettings(false);
   }
 
   async function refresh(signal) {
+    if (!canPoll) return;
     try {
-      const health = await fetch(`${baseUrl}/api/health`, { signal, priority: "low" });
-      if (!health.ok) throw new Error("Asset server unavailable");
-      signal?.throwIfAborted();
+      const response = await assetRequest(baseUrl, apiKey, "/api/jobs", { signal, priority: "low" });
+      if (!response.ok) throw Object.assign(new Error("작업 목록 조회 실패"), { status: response.status });
+      const data = await response.json();
+      if (signal?.aborted) return;
       setOnline(true);
-      const data = await backgroundJson(`${baseUrl}/api/jobs`, signal, { "x-api-key": apiKey });
-      if (!signal?.aborted) setJobs(Array.isArray(data?.jobs) ? data.jobs : []);
+      setJobs(Array.isArray(data.jobs) ? data.jobs : []);
     } catch (error) {
-      if (!signal?.aborted || !document.hidden) setOnline(false);
+      if (signal?.aborted) return;
+      setOnline(false);
+      if (error.status === 401) {
+        setJobs([]);
+        if (baseUrl !== centralUrl) setRejected(true);
+      }
       if (signal) throw error;
     }
   }
 
-  useEffect(() => pollVisible(refresh, 1000), [baseUrl, apiKey]);
+  useEffect(() => {
+    if (!canPoll) {
+      setOnline(false);
+      setJobs([]);
+      return;
+    }
+    return pollVisible(refresh, 1000);
+  }, [canPoll, baseUrl, apiKey]);
 
   useEffect(() => pollVisible(async signal => {
     const status = await backgroundJson("/api/local/gm-cli/status", signal);
@@ -243,6 +275,7 @@ export default function App() {
   }, 0, 65000), []);
 
   useEffect(() => subscribeProject(state => {
+    if (state.workspaceId !== workspace.workspaceId) { setStale(true); return; }
     publishAgentChange(state);
     setSyncStatus(state.status === "synchronized" ? "동기화됨" : state.status);
     setRecentFile(state.recentlyModified?.[0] || "");
@@ -444,7 +477,11 @@ export default function App() {
 
   return (
     <div className="h-screen overflow-hidden bg-[#1B1B1B] text-[#DCDCDC] flex flex-col">
-      <header className="h-[72px] shrink-0 border-b border-[#141414] bg-[#222222] px-4 flex items-center justify-between gap-4">
+      {stale && <div role="alert" className="bg-[#563e22] p-2 text-center text-sm">
+        다른 창에서 프로젝트를 전환했거나 브리지가 다시 시작되어 저장을 중지했습니다. 초안을 복사한 뒤
+        <button className="ml-2 underline" onClick={() => window.location.reload()}>현재 프로젝트 열기</button>
+      </div>}
+      <header className="overflow-x-auto whitespace-nowrap h-[72px] shrink-0 border-b border-[#141414] bg-[#222222] px-4 flex items-center justify-between gap-4">
         <div className="flex min-w-0 items-center gap-3">
           <div className="flex shrink-0 items-center justify-center gap-2">
             <div className="flex h-9 w-9 shrink-0 items-center justify-center bg-transparent border border-transparent shadow-none">
@@ -454,7 +491,12 @@ export default function App() {
                 className="h-8 w-8"
               />
             </div>
-            <h1 className="text-sm font-semibold leading-none text-[#E6E6E6]">GMAssistant</h1>
+            <div className="grid gap-1">
+              <h1 className="max-w-[clamp(110px,13vw,240px)] truncate text-sm font-semibold leading-tight text-[#E6E6E6]"
+                title={workspace.activeProject.yypPath}>{workspace.activeProject.name}</h1>
+              <button type="button" disabled={stale} onClick={switchProject}
+                className="text-left text-xs text-[#5CD68D] hover:underline focus-visible:underline">프로젝트 전환</button>
+            </div>
           </div>
           {gameStatus.status === "building" || gameStatus.status === "cleaning" ? (
             <button type="button" disabled className="flex h-9 items-center gap-2 rounded-[3px] border border-[#424242] bg-[#333333] px-3 text-xs text-[#9E9E9E]">
@@ -486,12 +528,12 @@ export default function App() {
             <Terminal size={14} /> Output
             {gameStatus.status === "error" && <span className="h-1.5 w-1.5 rounded-full bg-[#BE4141]" />}
           </button>
-          <div className="max-w-[9vw] 2xl:max-w-[20vw] truncate rounded-[2px] border border-[#424242] bg-[#2B2B2B] px-3 py-1.5 text-xs text-[#9E9E9E]">
+          <div className="hidden xl:block max-w-[9vw] 2xl:max-w-[20vw] truncate rounded-[2px] border border-[#424242] bg-[#2B2B2B] px-3 py-1.5 text-xs text-[#9E9E9E]">
             <span className="mr-1.5 inline-block h-1.5 w-1.5 rounded-full bg-[#36A364]" />
             {syncStatus}{recentFile ? ` · ${formatGmFileLabel(recentFile)}` : ""}
           </div>
         </div>
-        <div className="flex min-w-0 flex-1 items-center justify-center">
+        <div className="hidden min-w-0 flex-1 items-center justify-center lg:flex">
           <div className="flex max-w-[420px] items-center gap-2 truncate rounded-[3px] border border-[#424242] bg-[#282828] px-3 py-2 text-xs">
             <span className="hidden 2xl:inline font-bold text-[#5CD68D]">CREATORS</span>
             <span className="hidden 2xl:inline text-[#6E6E6E]">·</span>
@@ -501,13 +543,13 @@ export default function App() {
         </div>
         <div className="flex shrink-0 items-center gap-2">
           <AuthHeader />
-          <div className="rounded-[2px] border border-[#424242] bg-[#2B2B2B] px-3 py-1.5 text-xs text-[#9E9E9E]">
+          <div className="hidden 2xl:block rounded-[2px] border border-[#424242] bg-[#2B2B2B] px-3 py-1.5 text-xs text-[#9E9E9E]">
             <span className="mr-1.5 inline-block h-1.5 w-1.5 rounded-full bg-[#36A364]" />
             gm-cli {gmCliStatus?.available ? `ready · ${gmCliStatus.version}` : "unavailable"}
           </div>
           <div className="flex items-center gap-2 rounded-[2px] border border-[#424242] bg-[#2B2B2B] px-3 py-1.5 text-xs text-[#9E9E9E]">
-            <span className={`h-1.5 w-1.5 rounded-full ${online ? "bg-[#36A364]" : "bg-[#BE4141]"}`} />
-            {online ? "Server online" : "Server offline"}
+            <span className={`h-1.5 w-1.5 rounded-full ${!canPoll ? "bg-[#aaa]" : online ? "bg-[#36A364]" : "bg-[#BE4141]"}`} />
+            {!canPoll ? checkingLogin ? "연결 확인 중" : baseUrl === centralUrl ? "작업 목록 · 로그인 필요" : "API 키 확인 필요" : online ? "Server online" : "Server offline"}
           </div>
           <button
             type="button"
@@ -725,10 +767,10 @@ export default function App() {
           <form onSubmit={saveSettings} className="w-full max-w-[760px] rounded-[4px] border border-[#424242] bg-[#282828] p-5">
             <h2 className="mb-4 flex items-center gap-2 text-lg font-semibold"><CircleDot size={17} /> Connection settings</h2>
             <label className="mb-3 block text-xs font-bold text-[#9E9E9E]">SERVER_URL
-              <input className="field mt-2" value={serverUrl} onChange={(event) => setServerUrl(event.target.value)} />
+              <input className="field mt-2" name="serverUrl" defaultValue={serverUrl} type="url" required />
             </label>
-            <label className="block text-xs font-bold text-[#9E9E9E]">API KEY
-              <input className="field mt-2" type="password" value={apiKey} onChange={(event) => setApiKey(event.target.value)} />
+            <label className="block text-xs font-bold text-[#9E9E9E]">API KEY (별도 서버 전용)
+              <input className="field mt-2" name="apiKey" type="password" defaultValue={apiKey} />
             </label>
             <CodeEditorSettingsPanel />
             <div className="mt-5 flex justify-end gap-2">

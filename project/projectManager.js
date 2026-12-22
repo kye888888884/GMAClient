@@ -7,7 +7,8 @@ const resourceFolders = ["objects","scripts","shaders","rooms","sprites","sounds
 const emptyResources = () => Object.fromEntries(resourceFolders.map(dir => [dir, []]));
 
 export class ProjectManager {
-  constructor(projectRoot) {
+  constructor(projectRoot, selectedYyp) {
+    this.selectedYyp = selectedYyp;
     this.projectRoot = path.resolve(projectRoot);
     this.projectMap = this.emptyMap();
     this.fileCache = new Map();
@@ -44,6 +45,7 @@ export class ProjectManager {
   }
 
   findYyp() {
+    if (this.selectedYyp) return this.selectedYyp;
     const configured = process.env.GM_PROJECT_PATH?.trim();
     if (configured && fs.existsSync(configured) && fs.statSync(configured).isFile() && configured.endsWith(".yyp")) {
       return configured;
@@ -141,7 +143,7 @@ export class ProjectManager {
     let missing = false;
     for (const segment of segments) {
       if (!segment || segment === ".") continue;
-      if (segment === ".." || /[. ]$/.test(segment) || /^(?:_gm_client|\.git)$/i.test(segment)) return null;
+      if (segment === ".." || /[. ]$/.test(segment) || /^(?:_gm_client|\.gm_cache|\.git)$/i.test(segment)) return null;
       current = path.join(current, segment);
       if (missing) continue;
       const entry = stats?.get(current) ?? fs.lstatSync(current, { throwIfNoEntry: false });

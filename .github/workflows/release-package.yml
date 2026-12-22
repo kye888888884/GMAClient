@@ -1,0 +1,54 @@
+name: Package local GMAClient
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.20.0'
+          cache: npm
+      - run: npm ci
+      - run: npx tsc --noEmit
+      - run: npm run smoke:connections
+      # Fresh dist, production dependencies, local-only manifest and module allowlist.
+      # Excludes server.js, project/auth*, project/admin*, database and environment files.
+      - run: npm run package:client
+      - name: Check the extracted ZIP without a project or central settings
+        shell: pwsh
+        run: |
+          $target = Join-Path $env:RUNNER_TEMP 'verify-local-client'
+          Expand-Archive -LiteralPath gma-client-win-x64.zip -DestinationPath $target
+          node scripts/local-bridge-smoke.mjs $target
+      - uses: actions/upload-artifact@v4
+        with:
+          name: local-release
+          path: |
+            gma-client-win-x64.zip
+            GMA_Launcher.bat
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v') && github.event.repository.name == 'GMAClient'
+    permissions:
+      contents: write
+    needs: package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: local-release
+      - name: Publish the verified local client
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" gma-client-win-x64.zip GMA_Launcher.bat --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes

@@ -34,7 +34,7 @@ export function useAgentResource(dir, selected, reload, pending, notice, clearSe
     const files = paths.filter(path => path.startsWith(dir + "/"));
     if (dir === "rooms") {
       for (const path of paths) {
-        const match = /^_gm_client\/\.gm_room_3d\/(.+)\.json$/.exec(path);
+        const match = /^\.gm_cache\/room_3d\/(.+)\.json$/.exec(path);
         if (match) files.push("rooms/" + match[1] + "/");
       }
     }

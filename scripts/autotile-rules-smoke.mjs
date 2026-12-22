@@ -1,3 +1,5 @@
+import { cachePath } from "../project/projectCache.js";
+import os from "node:os";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -166,7 +168,8 @@ for (const entry of parsed.autoTileSets) {
   }
 }
 
-const metaDir = path.join(projectRoot, "_gm_client", ".gm_autotile_meta");
+const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "autotile-smoke-"));
+const metaDir = cachePath(tempRoot, "autotile_meta");
 fs.mkdirSync(metaDir, { recursive: true });
 const metaPath = path.join(metaDir, "AutotileSmoke.json");
 const meta = {
@@ -182,7 +185,7 @@ try {
     throw new Error("Auto tile metadata did not reload correctly");
   }
 } finally {
-  fs.rmSync(metaPath, { force: true });
+  fs.rmSync(tempRoot, { recursive: true, force: true });
 }
 
 console.log(JSON.stringify({

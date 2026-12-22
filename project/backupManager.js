@@ -1,3 +1,4 @@
+import { cachePath } from "./projectCache.js";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -9,7 +10,7 @@ export function createBackup(projectRoot, targetPath, snapshotDir = null) {
     throw new Error("Invalid backup path");
   }
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-  const backupRoot = snapshotDir ?? path.join(projectRoot, "_gm_client", ".gm_backup", stamp);
+  const backupRoot = snapshotDir ?? cachePath(projectRoot, "backup", stamp);
   let backupPath = path.join(backupRoot, relative);
   fs.mkdirSync(path.dirname(backupPath), { recursive: true });
   for (let index = 1; ; index++) {

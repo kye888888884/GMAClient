@@ -29,11 +29,12 @@ if (workerData?.gmlService && parentPort) {
 
 export function createGmlService(findYyp) {
   let worker;
+  let closed = false;
   let tail = Promise.resolve();
 
   function enqueue(method, args, cancelled) {
     const run = () => new Promise((resolve, reject) => {
-      if (cancelled?.()) return resolve([]);
+      if (closed || cancelled?.()) return resolve([]);
       const yyp = findYyp();
       if (!worker) {
         worker = new Worker(new URL(import.meta.url), { workerData: { gmlService: true } });
@@ -75,6 +76,7 @@ export function createGmlService(findYyp) {
   }
 
   return {
+    dispose() { closed = true; return worker?.terminate(); },
     symbols: refresh => enqueue("symbols", [refresh]),
     refresh: () => enqueue("refresh", []),
     updateFile: (id, code) => enqueue("updateFile", [id, code]),

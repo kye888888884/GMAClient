@@ -1,3 +1,4 @@
+import { cachePath } from "./projectCache.js";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -52,7 +53,7 @@ export function appendMissingToolLog({
   if (!isDevMissingToolLoggingEnabled()) return false;
   const normalized = normalizeMissingCapabilities(missingCapabilities);
   if (!normalized.length) return false;
-  const logDir = path.join(projectRoot, "_gm_client", ".gm_dev_logs");
+  const logDir = cachePath(projectRoot, "dev_logs");
   const logPath = path.join(logDir, "missing_tools.jsonl");
   fs.mkdirSync(logDir, { recursive: true });
   const entry = {

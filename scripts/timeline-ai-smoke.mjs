@@ -118,7 +118,7 @@ const originalYy = fs.readFileSync(yyPath, "utf8");
 const originalMoment0 = fs.readFileSync(path.join(timelineDir, "moment_0.gml"), "utf8");
 const originalMoment10 = fs.readFileSync(path.join(timelineDir, "moment_10.gml"), "utf8");
 
-const server = spawn(process.execPath, ["server.js"], {
+const server = spawn(process.execPath, ["localServer.js"], {
   cwd: clientRoot,
   env: {
     ...process.env,

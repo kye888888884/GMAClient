@@ -1,11 +1,8 @@
+import { assetRequest, remoteRequest } from "../auth/remote";
 export async function pixelRequest(baseUrl, apiKey, path, { body, signal } = {}) {
-  const localJobRequest = path.startsWith("/api/jobs");
-  const targetPath = localJobRequest ? path.replace("/api/jobs", "/local/ai/jobs") : `${baseUrl}${path}`;
-  const response = await fetch(targetPath, {
+  const response = await assetRequest(baseUrl, apiKey, path, {
     signal,
-    credentials: "include",
-    headers: { ...(localJobRequest ? {} : { "x-api-key": apiKey }), ...(body ? { "Content-Type": "application/json" } : {}) },
-    ...(body ? { method: "POST", body: JSON.stringify(body) } : {})
+    ...(body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {})
   });
   const data = await response.json();
   if (!response.ok) throw new Error(data.error || `요청 실패 (${response.status})`);
@@ -17,11 +14,7 @@ export function submitPixelJob(baseUrl, apiKey, prompt, options, signal) {
 }
 
 export async function fetchImageCredits(signal) {
-  const response = await fetch("/ai/credits", {
-    cache: "no-store",
-    credentials: "include",
-    signal
-  });
+  const response = await remoteRequest("/ai/credits", { signal });
   const data = await response.json();
   if (!response.ok || !data.ok) throw new Error(data.error || "이미지 크레딧 정보를 불러오지 못했습니다.");
   return data.image;
@@ -51,8 +44,7 @@ export async function sliceGeneratedFrames(result, { baseUrl, apiKey, frameCount
     const url = /^[a-z]+:|^\//i.test(source) ? source : `data:image/png;base64,${source}`;
     const base = new URL(`${baseUrl}/`, window.location.href);
     const absolute = new URL(url, base);
-    const headers = absolute.origin === base.origin ? { "x-api-key": apiKey } : undefined;
-    const response = await fetch(absolute, { headers, signal });
+    const response = await fetch(absolute, { signal, credentials: "omit" });
     if (!response.ok) throw new Error("생성 이미지를 불러오지 못했습니다.");
     return createImageBitmap(await response.blob());
   }

@@ -35,7 +35,7 @@ export async function runAgent(ctx, body, emit, generate = callGeminiGenerateCon
     ctx.signal.throwIfAborted();
     emit("status", { phase: "thinking", message: step === 1 ? "요청과 첨부 파일을 확인하고 있습니다." : "실행 결과를 확인하고 있습니다." });
     const { data, usage: tokens } = await generate({
-      usageStore: ctx.authStore, userKey: ctx.owner, feature: "general_agent", model: GEMINI_CODE_MODEL,
+      usageStore: ctx.usageStore, userKey: ctx.owner, feature: "general_agent", model: GEMINI_CODE_MODEL,
       systemPrompt: agentPrompt, contents, tools: trace.length < MAX_TOOL_CALLS ? [{ functionDeclarations }] : undefined,
       generationConfig: { thinkingConfig: { thinkingLevel } }, signal: ctx.signal, timeoutMs: 90_000
     });
@@ -137,4 +137,5 @@ export function registerAgent(app, services) {
       res.end();
     }
   });
+  return () => busy;
 }

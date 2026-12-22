@@ -1,3 +1,4 @@
+import { projectSetting } from "../utils/workspace";
 import { useAgentResource } from "../utils/agentChanges";
 import { beforeChange, useAutoSaveResource } from "../utils/useAutoSaveResource";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -77,7 +78,7 @@ export default function IncludedFilesTab({ active }) {
   const [selected, setSelected] = useState({ type: "folder", relPath: "" });
   const [expanded, setExpanded] = useState(() => {
     try {
-      const saved = JSON.parse(localStorage.getItem("gm-included-files-expanded") || "{}");
+      const saved = JSON.parse(localStorage.getItem(projectSetting("gm-included-files-expanded")) || "{}");
       return new Set(Array.isArray(saved) ? saved : []);
     } catch {
       return new Set([""]);
@@ -144,7 +145,7 @@ export default function IncludedFilesTab({ active }) {
 
   useEffect(() => {
     try {
-      localStorage.setItem("gm-included-files-expanded", JSON.stringify([...expanded]));
+      localStorage.setItem(projectSetting("gm-included-files-expanded"), JSON.stringify([...expanded]));
     } catch {}
   }, [expanded]);
 

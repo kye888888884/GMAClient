@@ -1,3 +1,5 @@
+import { projectSetting } from "../utils/workspace";
+import { readMetadata, writeMetadata } from "../utils/workspace";
 import { useAgentResource, useAgentChanges } from "../utils/agentChanges";
 import { resourceItems } from "../utils/resourceItems";
 import { hasEditingFocus } from "../utils/editorKeys";
@@ -204,7 +206,7 @@ export default function SequencesTab({ active }) {
   const [selectedTrackIndex, setSelectedTrackIndex] = useState(-1);
   const [folded, setFolded] = useState(() => {
     try {
-      const saved = JSON.parse(localStorage.getItem("gm_sequence_track_folded") || "{}");
+      const saved = JSON.parse(localStorage.getItem(projectSetting("gm_sequence_track_folded")) || "{}");
       return saved && typeof saved === "object" ? saved : {};
     } catch {
       return {};
@@ -212,7 +214,7 @@ export default function SequencesTab({ active }) {
   });
   const [hiddenTracks, setHiddenTracks] = useState(() => {
     try {
-      const saved = JSON.parse(localStorage.getItem("gm_sequence_hidden_tracks") || "{}");
+      const saved = JSON.parse(localStorage.getItem(projectSetting("gm_sequence_hidden_tracks")) || "{}");
       return saved && typeof saved === "object" ? saved : {};
     } catch {
       return {};
@@ -365,6 +367,7 @@ export default function SequencesTab({ active }) {
       .then(async (response) => {
         const data = await response.json();
         if (!response.ok) throw new Error(data.error || "시퀀스 정보를 불러오지 못했습니다.");
+        const saved = await readMetadata("sequence_meta", selectedName);
         if (!cancelled) {
           const nextDraft = data.raw;
           function validTracks(tracks) {
@@ -380,7 +383,6 @@ export default function SequencesTab({ active }) {
           isDirtyRef.current = false;
           setSaveStatus("saved");
           try {
-            const saved = JSON.parse(localStorage.getItem(`gm_sequence_meta_${selectedName}`) || "null");
             setCanvasMeta({ ...fitMeta(nextDraft), grid: saved?.grid !== false });
           } catch {
             setCanvasMeta(fitMeta(nextDraft));
@@ -607,7 +609,7 @@ export default function SequencesTab({ active }) {
     setCanvasMeta(next);
     const name = selectedNameRef.current;
     if (name) {
-      try { localStorage.setItem(`gm_sequence_meta_${name}`, JSON.stringify(next)); } catch {}
+      writeMetadata("sequence_meta", name, next);
     }
   };
 
@@ -1272,14 +1274,14 @@ export default function SequencesTab({ active }) {
   const toggleFold = (key,wasFolded) => {
     setFolded(current => {
       const next = { ...current, [key]: !wasFolded };
-      try { localStorage.setItem("gm_sequence_track_folded", JSON.stringify(next)); } catch {}
+      try { localStorage.setItem(projectSetting("gm_sequence_track_folded"), JSON.stringify(next)); } catch {}
       return next;
     });
   };
   const toggleHidden = (key) => {
     setHiddenTracks((current) => {
       const next = { ...current, [key]: !current[key] };
-      try { localStorage.setItem("gm_sequence_hidden_tracks", JSON.stringify(next)); } catch {}
+      try { localStorage.setItem(projectSetting("gm_sequence_hidden_tracks"), JSON.stringify(next)); } catch {}
       return next;
     });
   };

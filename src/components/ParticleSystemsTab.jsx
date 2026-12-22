@@ -1,3 +1,4 @@
+import { readMetadata, writeMetadata } from "../utils/workspace";
 import { useAgentResource } from "../utils/agentChanges";
 import { resourceItems } from "../utils/resourceItems";
 import { hasEditingFocus } from "../utils/editorKeys";
@@ -373,6 +374,7 @@ export default function ParticleSystemsTab({ active }) {
       .then(async (response) => {
         const data = await response.json();
         if (!response.ok) throw new Error(data.error || "파티클 시스템 정보를 불러오지 못했습니다.");
+        const saved = await readMetadata("particle_meta", selectedName);
         if (!cancelled) {
           const nextDraft = clone(data.raw);
           if (!nextDraft || (nextDraft.emitters != null && (!Array.isArray(nextDraft.emitters) ||
@@ -383,7 +385,6 @@ export default function ParticleSystemsTab({ active }) {
           setSavedSignature(JSON.stringify(nextDraft));
           setSelectedEmitter(0);
           try {
-            const saved = JSON.parse(localStorage.getItem(`gm_particle_meta_${selectedName}`) || "null");
             setCanvasMeta(saved && typeof saved === "object"
               ? { zoom: Math.max(0.01, Math.min(64, finiteNumber(saved.zoom, 1))), panX: finiteNumber(saved.panX, 0), panY: finiteNumber(saved.panY, 0), grid: saved.grid !== false }
               : { zoom: 1, panX: 0, panY: 0, grid: true });
@@ -645,7 +646,7 @@ export default function ParticleSystemsTab({ active }) {
   const persistCanvasMeta = (next) => {
     setCanvasMeta(next);
     if (selectedName) {
-      try { localStorage.setItem(`gm_particle_meta_${selectedName}`, JSON.stringify(next)); } catch {}
+      writeMetadata("particle_meta", selectedName, next);
     }
   };
 

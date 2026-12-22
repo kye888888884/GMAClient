@@ -62,8 +62,8 @@ assert(getGoogleRedirectUri(localRequest, {}) === "http://localhost:5175/auth/go
 assert(!serializeCookie("gm_session", "test", { httpOnly: true, sameSite: "Lax", secure: isHttpsRequest(localRequest), maxAge: 604800 }).includes("Secure"), "HTTP session cookie has Secure");
 
 const clientRoot = path.resolve(".");
-const serverSource = fs.readFileSync(path.join(clientRoot, "server.js"), "utf8");
-const authContextSource = fs.readFileSync(path.join(clientRoot, "src", "auth", "AuthContext.jsx"), "utf8");
+const serverSource = fs.readFileSync(path.join(clientRoot, "../../asset-server/src/central/routes.js"), "utf8");
+const authContextSource = fs.readFileSync(path.join(clientRoot, "src", "auth", "remote.js"), "utf8");
 const authHeaderSource = fs.readFileSync(path.join(clientRoot, "src", "components", "AuthHeader.jsx"), "utf8");
 const appSource = fs.readFileSync(path.join(clientRoot, "src", "App.jsx"), "utf8");
 assert(serverSource.includes('app.post("/auth/exchange"'), "OAuth /auth/exchange route is missing");

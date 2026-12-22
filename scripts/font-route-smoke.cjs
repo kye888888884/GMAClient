@@ -17,7 +17,7 @@ async function main() {
     fs.copyFileSync(sourceOrder, path.join(tempRoot, "FontSmoke.resource_order"));
   }
 
-  const server = spawn(process.execPath, [path.join(clientRoot, "server.js")], {
+  const server = spawn(process.execPath, [path.join(clientRoot, "localServer.js")], {
     cwd: clientRoot,
     env: {
       ...process.env,

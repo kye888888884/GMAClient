@@ -1,3 +1,4 @@
+import { projectSetting } from "../utils/workspace";
 import { useAgentResource, useAgentChanges } from "../utils/agentChanges";
 import { createRoomLayer } from "../shared/roomLayers.js";
 import { resourceItems } from "../utils/resourceItems";
@@ -421,7 +422,7 @@ export default function RoomsTab({ active, flushRef }) {
   const [paletteFolders, setPaletteFolders] = useState([]);
   const [paletteExpandedFolders, setPaletteExpandedFolders] = useState(() => {
     try {
-      const saved = JSON.parse(localStorage.getItem("gm_rooms_resource_palette_expanded") ?? "{}");
+      const saved = JSON.parse(localStorage.getItem(projectSetting("gm_rooms_resource_palette_expanded")) ?? "{}");
       return saved && typeof saved === "object" && !Array.isArray(saved) ? saved : {};
     } catch {
       return {};
@@ -768,7 +769,7 @@ export default function RoomsTab({ active, flushRef }) {
 
   useEffect(() => {
     try {
-      localStorage.setItem("gm_rooms_resource_palette_expanded", JSON.stringify(paletteExpandedFolders));
+      localStorage.setItem(projectSetting("gm_rooms_resource_palette_expanded"), JSON.stringify(paletteExpandedFolders));
     } catch {}
   }, [paletteExpandedFolders]);
 

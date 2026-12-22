@@ -1,3 +1,4 @@
+import { cachePath } from "../projectCache.js";
 import fs from "node:fs";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
@@ -6,7 +7,7 @@ import { parseGmJson, withGmWriteCheck } from "../gmYySchema.js";
 
 const digest = data => createHash("sha256").update(data).digest("hex");
 const hashFile = file => fs.existsSync(file) ? digest(fs.readFileSync(file)) : null;
-const allowed = /^(?:(?:notes|objects|scripts|shaders|sprites|sounds|fonts|paths|animcurves|tilesets|extensions|particles|sequences|timelines|rooms|datafiles)(?:\/|$)|_gm_client\/\.gm_(?:3d_models|room_3d|autotile_meta|brush_builder|sprite_layers)(?:\/|$)|[^/]+\.(?:yyp|resource_order)$)/;
+const allowed = /^(?:(?:notes|objects|scripts|shaders|sprites|sounds|fonts|paths|animcurves|tilesets|extensions|particles|sequences|timelines|rooms|datafiles)(?:\/|$)|\.gm_cache\/(?:3d_models|room_3d|autotile_meta|brush_builder|sprite_layers)(?:\/|$)|[^/]+\.(?:yyp|resource_order)$)/;
 
 export function safeRelative(relative) {
   if (typeof relative !== "string" || relative.split("/").some(piece => !piece || piece.trim() !== piece || /^(?:\.git|\.env(?:\..*)?)$/i.test(piece) ||
@@ -41,7 +42,7 @@ function collect(ctx, targets, directories = new Set()) {
 
 function snapshotPath(ctx, id, relative) {
   if (typeof id !== "string" || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(id)) throw new Error("잘못된 백업 ID입니다.");
-  return ctx.assertSafeProjectPath(path.join(ctx.projectRoot, "_gm_client", ".gm_backup", "agent-" + id, safeRelative(relative)));
+  return ctx.assertSafeProjectPath(cachePath(ctx.projectRoot, "backup", "agent-" + id, safeRelative(relative)));
 }
 
 function save(ctx, state) {
@@ -102,7 +103,7 @@ export function transaction(ctx, owner) {
       const dirs = new Set();
       for (const target of paths) {
         let dir = path.posix.dirname(target);
-        while (dir !== "." && dir !== "_gm_client" && !fs.existsSync(projectFile(ctx, dir))) {
+        while (dir !== "." && dir !== ".gm_cache" && !fs.existsSync(projectFile(ctx, dir))) {
           dirs.add(dir);
           dir = path.posix.dirname(dir);
         }
@@ -111,7 +112,7 @@ export function transaction(ctx, owner) {
       const times = new Map();
       for (const relative of before.keys()) {
         const file = projectFile(ctx, relative);
-        if (/^(?:_gm_client\/\.gm_3d_models\/|datafiles\/gma_3d\/)/.test(relative)) times.set(relative,fs.statSync(file).mtimeMs);
+        if (/^(?:\.gm_cache\/3d_models\/|datafiles\/gma_3d\/)/.test(relative)) times.set(relative,fs.statSync(file).mtimeMs);
         createBackup(ctx.projectRoot, file, stepRoot);
       }
       const delta = () => {

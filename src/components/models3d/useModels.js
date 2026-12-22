@@ -259,7 +259,7 @@ export default function useModels(active,flushRef,resetRef) {
     if (paths.some(path => /^(scripts|objects)\/(scr|obj)_gma_3d/.test(path))) {
       request(base+"/runtime-status").then(setRuntime).catch(err=>setError(err.message));
     }
-    const changed = paths.map(path => /^(?:_gm_client\/\.gm_3d_models|datafiles\/gma_3d)\/([^/]+)\.(?:json|gmvb)$/.exec(path)?.[1]).filter(Boolean);
+    const changed = paths.map(path => /^(?:\.gm_cache\/3d_models|datafiles\/gma_3d)\/([^/]+)\.(?:json|gmvb)$/.exec(path)?.[1]).filter(Boolean);
     if (!changed.length) return;
     const ticket = ++externalChange.current;
     const current = doc.current;

@@ -1,3 +1,4 @@
+import { readMetadata, writeMetadata } from "../utils/workspace";
 import { useAgentResource } from "../utils/agentChanges";
 import { resourceItems } from "../utils/resourceItems";
 import { hasEditingFocus } from "../utils/editorKeys";
@@ -114,7 +115,7 @@ export default function PathsTab({ active }) {
   const [gridSize, setGridSize] = useState(16);
   function updateGridSize(size) {
     setGridSize(size);
-    try { localStorage.setItem("gm_path_grid_" + selectedName, String(size)); } catch {}
+    writeMetadata("path_grid", selectedName, size);
   }
   const [hoverGhost, setHoverGhost] = useState(null);
   const [segmentHover, setSegmentHover] = useState(null);
@@ -221,6 +222,7 @@ export default function PathsTab({ active }) {
       .then(async (response) => {
         const data = await response.json();
         if (!response.ok) throw new Error(data.error || "패스 정보를 불러오지 못했습니다.");
+        const saved = await readMetadata("path_grid", selectedName);
         if (request !== detailRequestRef.current) return;
         const nextDraft = {
           kind: Number(data.kind) === 1 ? 1 : 0,
@@ -235,8 +237,7 @@ export default function PathsTab({ active }) {
         };
         const hSnap = Number(data.hsnap ?? data.hSnap);
         const vSnap = Number(data.vsnap ?? data.vSnap);
-        let storedGrid;
-        try { storedGrid = Number(localStorage.getItem("gm_path_grid_" + selectedName)); } catch {}
+        const storedGrid = Number(saved);
         const loadedGridSize = [storedGrid, hSnap, vSnap].find((value) =>
           Number.isInteger(value) && value >= 4 && value <= 512
         ) || 16;

@@ -1,18 +1,10 @@
 import { useEffect, useState } from "react";
 import { useAuth } from "../auth/AuthContext";
 
-function getGoogleLoginUrl() {
-  const remoteApiUrl = String(import.meta.env.VITE_REMOTE_API_URL || "").trim().replace(/\/+$/, "");
-  return remoteApiUrl ? `${remoteApiUrl}/auth/google` : "/auth/google";
-}
-
-function getCreditsApiUrl() {
-  const remoteApiUrl = String(import.meta.env.VITE_REMOTE_API_URL || "").trim().replace(/\/+$/, "");
-  return remoteApiUrl ? `${remoteApiUrl}/ai/credits` : "/ai/credits";
-}
+import { remoteRequest } from "../auth/remote";
 
 export default function AuthHeader() {
-  const { authenticated, user, loading, logout } = useAuth();
+  const { authenticated, user, loading, logout, login, message } = useAuth();
   const [imageFailed, setImageFailed] = useState(false);
   const [credits, setCredits] = useState(null);
 
@@ -21,13 +13,11 @@ export default function AuthHeader() {
   }, [user?.picture]);
 
   useEffect(() => {
+    if (!authenticated || loading) { setCredits(null); return; }
     let cancelled = false;
     const refreshCredits = async () => {
       try {
-        const response = await fetch(getCreditsApiUrl(), {
-          cache: "no-store",
-          credentials: "include"
-        });
+        const response = await remoteRequest("/ai/credits");
         const data = await response.json();
         if (!cancelled && data.ok) setCredits(data);
       } catch {
@@ -181,10 +171,10 @@ export default function AuthHeader() {
   if (!authenticated) {
     return (
       <div className="flex items-center gap-2">
-        {creditBadge}
+        {message && <span role="status" className="max-w-48 truncate text-xs text-amber-300" title={message}>{message}</span>}
         <button
           type="button"
-          onClick={() => { window.location.href = getGoogleLoginUrl(); }}
+          onClick={login}
           className="h-9 rounded-[3px] border border-[#4A7D60] bg-[#2D6C4B] px-3 text-xs font-bold text-white hover:bg-[#348158]"
         >
           Google 로그인

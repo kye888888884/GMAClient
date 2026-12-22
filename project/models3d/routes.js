@@ -1,3 +1,4 @@
+import { cacheRelative } from "../projectCache.js";
 import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
@@ -11,7 +12,7 @@ import { checkGmYyWrite, parseGmJson, serializeGmYy } from "../gmYySchema.js";
 import { templates, parent, version } from "./templates.js";
 import { unitCube } from "./sample.js";
 
-const sources = "_gm_client/.gm_3d_models";
+const sources = cacheRelative("3d_models");
 const output = "datafiles/gma_3d";
 const sample = "unit_cube";
 const read = file => fs.readFileSync(file, "utf8");
@@ -141,7 +142,7 @@ function inspect(template, file, project) {
   };
 }
 
-function install(ctx, includeCamera, overwrite) {
+export function install(ctx, includeCamera, overwrite) {
   const { file, yyp, project, orderFile } = ctx;
   const changes = new Map();
   let text = read(yyp);
@@ -240,7 +241,7 @@ export function registerModels3d(app, { projectRoot, requireProjectYyp, getProje
       const ctx = { file, yyp, project };
       const result = handler(ctx, req.body ?? {}, req);
       if (!(result instanceof Map)) return res.json(result);
-      file("_gm_client/.gm_backup");
+      file(cacheRelative("backup"));
       for (const [file, data] of result) if (file.endsWith(".yy") && data !== null) checkGmYyWrite(file, data);
       const saved = commit(projectRoot, result, ctx.buildFile);
       if (saved.changed && result.has(yyp)) await refresh(req.path.endsWith("/install-runtime"));

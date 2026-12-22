@@ -40,7 +40,7 @@ async function jsonRequest(url, options) {
 }
 
 async function main() {
-  server = spawn(process.execPath, ["server.js"], {
+  server = spawn(process.execPath, ["localServer.js"], {
     cwd: clientRoot,
     env: {
       ...process.env,

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { monitorGame, subscribeProject } from "../src/utils/localConnections.js";
+import { monitorGame, subscribeProject, pollVisible, backgroundJson } from "../src/utils/localConnections.js";
 
 function setup(t) {
   t.mock.timers.enable({ apis: ["setTimeout"] });
@@ -126,4 +126,18 @@ test("game polling handles refusal, timeout, failed logs, exit, visibility and u
   assert.ok(pending.aborted);
   await tick(30000);
   assert.equal(statuses, requests + 2);
+});
+
+test("unauthorized polling stops permanently including after visibility changes", async t => {
+  const { tick, hide } = setup(t);
+  let calls = 0;
+  global.fetch = async () => { calls++; return { ok: false, status: 401 }; };
+  const stop = pollVisible(signal => backgroundJson("/api/jobs", signal), 1000);
+  await tick(0);
+  await tick(60000);
+  hide(true);
+  hide(false);
+  await tick(10000);
+  assert.equal(calls, 1);
+  stop();
 });

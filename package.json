@@ -4,12 +4,13 @@
   "type": "module",
   "scripts": {
     "dev": "vite --host 0.0.0.0",
-    "start": "vite --host 0.0.0.0",
+    "start": "node localServer.js",
     "build": "vite build",
     "typecheck": "tsc --noEmit",
-    "server": "node server.js",
-    "studio": "node server.js",
+    "server": "node localServer.js",
+    "studio": "node localServer.js",
     "smoke:routes": "node scripts/route-smoke.js",
+    "smoke:bridge": "node scripts/local-bridge-smoke.mjs",
     "smoke:connections": "node scripts/local-connections-smoke.mjs",
     "smoke:upsert": "node scripts/upsert-smoke.js",
     "smoke:sound-wav": "node --experimental-strip-types scripts/sound-wav-smoke.cjs",
@@ -33,7 +34,9 @@
     "smoke:ai-credit": "node scripts/ai-credit-smoke.js",
     "smoke:admin-quota": "node scripts/admin-quota-smoke.js",
     "smoke:admin-route": "node scripts/admin-route-smoke.js",
-    "smoke:credit-logs": "node scripts/credit-usage-log-smoke.js"
+    "smoke:credit-logs": "node scripts/credit-usage-log-smoke.js",
+    "server:central": "node server.js",
+    "package:client": "node scripts/packageClient.js"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.5",

@@ -1,3 +1,4 @@
+import { cacheRelative } from "../projectCache.js";
 import fs from "node:fs";
 import path from "node:path";
 import { Worker } from "node:worker_threads";
@@ -18,9 +19,9 @@ export const named = { name, folderPath: z.string().optional().describe("생성 
 
 export function targets(type, name) {
   const paths = [type + "/" + name];
-  if (type === "rooms") paths.push("_gm_client/.gm_room_3d/" + name + ".json");
-  if (type === "sprites") paths.push("_gm_client/.gm_sprite_layers/" + name);
-  if (type === "tilesets") paths.push(...["autotile_meta","brush_builder"].map(dir => "_gm_client/.gm_" + dir + "/" + name + ".json"));
+  if (type === "rooms") paths.push(cacheRelative("room_3d") + "/" + name + ".json");
+  if (type === "sprites") paths.push(cacheRelative("sprite_layers") + "/" + name);
+  if (type === "tilesets") paths.push(...["autotile_meta","brush_builder"].map(dir => cacheRelative(dir) + "/" + name + ".json"));
   return paths;
 }
 
@@ -125,7 +126,7 @@ function assertUnreferenced(ctx, type, name) {
     }
   }
   if (type === "sprites") {
-    const dir = "_gm_client/.gm_3d_models/";
+    const dir = cacheRelative("3d_models") + "/";
     const root = projectFile(ctx, dir.slice(0,-1));
     for (const file of fs.existsSync(root) ? fs.readdirSync(root) : []) {
       if (!file.endsWith(".json")) continue;

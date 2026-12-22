@@ -1,3 +1,4 @@
+import { remoteRequest } from "../auth/remote";
 import { useEffect, useRef, useState } from "react";
 import { Bot, Loader2, Play, Square, WandSparkles, X } from "lucide-react";
 import { getCachedChannelData } from "../utils/gmSoundAudioEditor";
@@ -149,7 +150,7 @@ export default function GmSoundAiPanel({
       .catch((caught) => {
         if (!cancelled) setError(caught instanceof Error ? caught.message : "AI 상태를 확인하지 못했습니다.");
       });
-    fetch("/local/sounds/ai/credits", { cache: "no-store", credentials: "include" })
+    remoteRequest("/ai/credits")
       .then(async (response) => {
         const data = await response.json();
         if (response.ok && data.ok && data.sound && !cancelled) setSoundCredits(data.sound);
@@ -236,7 +237,7 @@ export default function GmSoundAiPanel({
           remainingCredits: Number(data.credits.remainingCredits)
         });
       } else {
-        fetch("/local/sounds/ai/credits", { cache: "no-store", credentials: "include" })
+        remoteRequest("/ai/credits")
           .then((response) => response.json())
           .then((creditsData) => {
             if (creditsData.ok && creditsData.sound) setSoundCredits(creditsData.sound);

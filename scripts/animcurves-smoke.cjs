@@ -74,7 +74,7 @@ async function waitForServer() {
   const { abgrUint32ToHexRgb, hexRgbToAbgrUint32 } =
     await import("../src/utils/animCurveColor.js");
   writeFixture();
-  server = spawn(process.execPath, ["server.js"], {
+  server = spawn(process.execPath, ["localServer.js"], {
     cwd: process.cwd(),
     env: {
       ...process.env,

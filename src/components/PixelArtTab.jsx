@@ -49,8 +49,9 @@ export default function PixelArtTab({ baseUrl, apiKey, refreshJobs }) {
   }
 
   async function useLatest() {
-    const response = await fetch(`${baseUrl}/api/jobs`, { headers: { "x-api-key": apiKey } });
-    const data = await response.json();
+    let data;
+    try { data = await pixelRequest(baseUrl, apiKey, "/api/jobs"); }
+    catch (error) { setMessage(error.message); return; }
     const latest = data.jobs?.find((job) => job.type === "pixel" && job.status === "done");
     if (latest) setResult({ url: `${baseUrl}${latest.resultUrl}`, prompt: latest.prompt });
   }
