@@ -42,6 +42,8 @@ import {
 } from "lucide-react";
 import JobQueuePanel from "./components/JobQueuePanel";
 import CodeEditorSettingsPanel from "./components/CodeEditorSettingsPanel";
+import GeminiSettings from "./components/GeminiSettings";
+import { saveGeminiSettings } from "./auth/gemini";
 import { useAuth } from "./auth/AuthContext";
 import { assetRequest, centralUrl } from "./auth/remote";
 import AuthHeader from "./components/AuthHeader";
@@ -230,6 +232,7 @@ function Editor({ workspace, switchProject }) {
   function saveSettings(event) {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
+    if (!checkingLogin) saveGeminiSettings(form, authenticated);
     const url = String(form.get("serverUrl")).trim().replace(/\/+$/, "");
     const key = String(form.get("apiKey")).trim();
     setServerUrl(url);
@@ -632,7 +635,7 @@ function Editor({ workspace, switchProject }) {
           <div className={activeTab === "models3d" ? "h-full w-full min-w-0 overflow-hidden" : "hidden h-full w-full min-w-0"}><WorkspaceTab component={Models3DTab} active={activeTab === "models3d"} flushRef={modelFlush} /></div>
           <div className={activeTab === "rooms" ? "h-full" : "hidden h-full"}><WorkspaceTab component={RoomsTab} active={activeTab === "rooms"} flushRef={roomFlush} /></div>
           {PIXEL_ART_TAB_ENABLED && <div className={activeTab === "pixel" ? "h-full" : "hidden h-full"}><WorkspaceTab component={PixelArtTab} active={activeTab === "pixel"} baseUrl={baseUrl} apiKey={apiKey} refreshJobs={refreshJobs} {...spriteActions} /></div>}
-          <div className={activeTab === "agent" ? "h-full" : "hidden h-full"}><WorkspaceTab component={AgentTab} active={activeTab === "agent"} initialPrompt={agentPrompt} initialAttachedPaths={agentInitialAttachedPaths} /></div>
+          <div className={activeTab === "agent" ? "h-full" : "hidden h-full"}><WorkspaceTab component={AgentTab} active={activeTab === "agent"} initialPrompt={agentPrompt} initialAttachedPaths={agentInitialAttachedPaths} onConnectionSettings={() => setShowSettings(true)} /></div>
         </main>
 
         <JobQueuePanel jobs={jobs} baseUrl={baseUrl} open={rightOpen} />
@@ -764,7 +767,7 @@ function Editor({ workspace, switchProject }) {
 
       {showSettings && (
         <div className="fixed inset-0 z-50 grid place-items-center bg-[#141414]/80 p-4">
-          <form onSubmit={saveSettings} className="w-full max-w-[760px] rounded-[4px] border border-[#424242] bg-[#282828] p-5">
+          <form onSubmit={saveSettings} className="max-h-[94dvh] w-full max-w-[760px] overflow-y-auto rounded-[4px] border border-[#424242] bg-[#282828] p-5">
             <h2 className="mb-4 flex items-center gap-2 text-lg font-semibold"><CircleDot size={17} /> Connection settings</h2>
             <label className="mb-3 block text-xs font-bold text-[#9E9E9E]">SERVER_URL
               <input className="field mt-2" name="serverUrl" defaultValue={serverUrl} type="url" required />
@@ -772,8 +775,9 @@ function Editor({ workspace, switchProject }) {
             <label className="block text-xs font-bold text-[#9E9E9E]">API KEY (별도 서버 전용)
               <input className="field mt-2" name="apiKey" type="password" defaultValue={apiKey} />
             </label>
+            <GeminiSettings authenticated={authenticated} loading={checkingLogin} />
             <CodeEditorSettingsPanel />
-            <div className="mt-5 flex justify-end gap-2">
+            <div className="sticky -bottom-5 z-10 -mx-5 -mb-5 mt-4 flex justify-end gap-2 border-t border-[#424242] bg-[#282828] px-5 py-3">
               <button type="button" onClick={() => setShowSettings(false)} className="secondary-button">Cancel</button>
               <button type="submit" className="primary-button">Save settings</button>
             </div>

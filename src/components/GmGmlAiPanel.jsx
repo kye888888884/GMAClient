@@ -1,3 +1,4 @@
+import { geminiRequest } from "../auth/gemini";
 import { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
@@ -83,7 +84,7 @@ export default function GmGmlAiPanel({
       : null;
     const focusSelection = buildFocusSelection(code, activeSelection);
     try {
-      const response = await fetch("/local/scripts/ai-generate", {
+      const response = await geminiRequest("/local/scripts/ai-generate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({

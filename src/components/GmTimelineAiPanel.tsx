@@ -1,3 +1,4 @@
+import { geminiRequest } from "../auth/gemini";
 import { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
@@ -130,7 +131,7 @@ export default function GmTimelineAiPanel({
     setGenerating(true);
     setError("");
     try {
-      const response = await fetch(`/local/timelines/${encodeURIComponent(timelineName)}/ai/generate`, {
+      const response = await geminiRequest(`/local/timelines/${encodeURIComponent(timelineName)}/ai/generate`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         signal: controller.signal,

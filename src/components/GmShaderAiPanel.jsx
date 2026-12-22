@@ -1,3 +1,4 @@
+import { geminiRequest } from "../auth/gemini";
 import { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
@@ -63,7 +64,7 @@ export default function GmShaderAiPanel({
     setRequestError("");
     const snapshot = { vsh, fsh };
     try {
-      const response = await fetch("/local/shaders/ai-generate", {
+      const response = await geminiRequest("/local/shaders/ai-generate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({

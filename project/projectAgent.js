@@ -1,4 +1,4 @@
-import { GEMINI_CODE_MODEL, callGeminiGenerateContentWithUsage, getGeminiUsageUserKey, normalizeGeminiThinkingLevel } from "./geminiClient.js";
+import { GEMINI_CODE_MODEL, callGeminiGenerateContentWithUsage, geminiConnection, getGeminiUsageUserKey, normalizeGeminiThinkingLevel } from "./geminiClient.js";
 import { MAX_TOOL_CALLS, TURN_TIMEOUT_MS } from "./agentConfig.js";
 import { agentPrompt } from "./agentPrompt.js";
 import { functionDeclarations, registry } from "./mcpTools/index.js";
@@ -102,6 +102,9 @@ export function registerAgent(app, services) {
   app.post(routes("chat"), async (req, res) => {
     if (typeof req.body?.prompt !== "string" || !req.body.prompt.trim()) return res.status(400).json({ error: "요청을 입력하세요." });
     if (busy) return res.status(409).json({ error: "다른 에이전트 작업이 진행 중입니다." });
+    let connection;
+    try { connection = geminiConnection(req); }
+    catch (error) { return res.status(error.status || 400).json({ error: error.message }); }
     busy = true;
     const controller = new AbortController();
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(TURN_TIMEOUT_MS)]);
@@ -115,7 +118,8 @@ export function registerAgent(app, services) {
     const owner = getGeminiUsageUserKey(req);
     const tx = transaction(base, owner);
     try {
-      const result = await runAgent({ ...base, tx, signal, owner }, req.body, emit);
+      const result = await runAgent({ ...base, tx, signal, owner }, req.body, emit,
+        options => callGeminiGenerateContentWithUsage({ ...options, ...connection }));
       signal.throwIfAborted();
       if (tx.id) services.refresh(tx.paths);
       emit("final", result);
@@ -130,7 +134,7 @@ export function registerAgent(app, services) {
         } catch (failure) { message += " 복원 오류 " + failure.message; }
         services.refresh(tx.paths);
       }
-      emit("error", { error: message, transactionId });
+      emit("error", { error: message, code: error.code, transactionId });
     } finally {
       clearInterval(keepalive);
       busy = false;

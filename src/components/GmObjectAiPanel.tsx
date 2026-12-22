@@ -1,3 +1,4 @@
+import { geminiRequest } from "../auth/gemini";
 import { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
@@ -158,7 +159,7 @@ export default function GmObjectAiPanel({
     setGenerating(true);
     setError("");
     try {
-      const response = await fetch(`/local/objects/${encodeURIComponent(objectName)}/ai/generate`, {
+      const response = await geminiRequest(`/local/objects/${encodeURIComponent(objectName)}/ai/generate`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         signal: controller.signal,

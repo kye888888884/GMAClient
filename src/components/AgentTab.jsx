@@ -1,4 +1,7 @@
 import { useAgentChanges } from "../utils/agentChanges";
+import { useAuth } from "../auth/AuthContext";
+import { clearToken, currentToken } from "../auth/remote";
+import { geminiCredentials, geminiMode, geminiRequest } from "../auth/gemini";
 import { useTabEffect } from "../utils/tabActivity";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -308,7 +311,8 @@ function ResponseMeta({ turn }) {
   </div>;
 }
 
-export default function AgentTab({ initialPrompt = "", initialAttachedPaths = [] }) {
+export default function AgentTab({ initialPrompt = "", initialAttachedPaths = [], onConnectionSettings }) {
+  const { authenticated, loading: checkingLogin } = useAuth();
   const [prompt, setPrompt] = useState("");
   const [projectMap, setProjectMap] = useState(null);
   const [recentFiles, setRecentFiles] = useState([]);
@@ -546,9 +550,16 @@ export default function AgentTab({ initialPrompt = "", initialAttachedPaths = []
   }
 
   async function assist(requestOverride = null) {
-    if (isLoading || isApplying) return;
+    if (!sessionHydrated || isLoading || isApplying) return;
     const requestText = typeof requestOverride === "string" ? requestOverride.trim() : prompt.trim();
     if (!requestText) return setMessage("요청 내용을 입력해주세요.");
+    if (checkingLogin) return setMessage("로그인 상태를 확인하고 있습니다.");
+    try { geminiCredentials(); }
+    catch (error) {
+      setMessage(error.message);
+      onConnectionSettings?.();
+      return;
+    }
     const priorConversation = conversation;
     const requestAttachments = [...new Set([
       ...attachedPaths,
@@ -571,7 +582,8 @@ export default function AgentTab({ initialPrompt = "", initialAttachedPaths = []
     const trace = [];
     let transactionId;
     try {
-      const response = await fetch("/api/local/agent/chat", {
+      const token = currentToken();
+      const response = await geminiRequest("/api/local/agent/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json", "Accept": "text/event-stream" },
         body: JSON.stringify({ prompt: requestText, thinkingLevel, attachedPaths: requestAttachments, chatHistory }),
@@ -585,6 +597,7 @@ export default function AgentTab({ initialPrompt = "", initialAttachedPaths = []
           setLiveStepTrace([...trace]);
         }
         if (event === "error") {
+          if (token && data.code === "GEMINI_LOGIN_EXPIRED") clearToken(token);
           transactionId = data.transactionId;
           throw new Error(data.error || "요청을 완료하지 못했습니다.");
         }
@@ -813,6 +826,10 @@ export default function AgentTab({ initialPrompt = "", initialAttachedPaths = []
     <div className="flex h-full min-h-0 flex-col bg-[#1B1B1B]">
       <header className="flex h-12 shrink-0 items-center border-b border-[#141414] bg-[#222222] px-4">
         <h2 className="text-sm font-semibold text-[#DCDCDC]">Project Agent</h2>
+        <button type="button" onClick={onConnectionSettings} title="Connection settings"
+          className="ml-3 rounded border border-[#424242] px-2 py-1 text-xs text-[#bdbdbd] hover:text-white">
+          {checkingLogin ? "…" : geminiMode(authenticated) === "server" ? "서버 요청" : "BYOK"}
+        </button>
         <div className="ml-auto flex items-center gap-2">
           <button
             type="button"
@@ -1320,7 +1337,7 @@ export default function AgentTab({ initialPrompt = "", initialAttachedPaths = []
           <textarea
             className="min-h-[44px] max-h-[160px] w-full resize-none overflow-y-auto rounded-[4px] border border-[#424242] bg-[#2B2B2B] px-3 py-2.5 text-sm text-[#DCDCDC] outline-none focus:border-[#5A8A70]"
             value={prompt}
-            disabled={isLoading}
+            disabled={!sessionHydrated || isLoading}
             rows={2}
             onChange={(event) => {
               setPrompt(event.target.value);
@@ -1344,7 +1361,7 @@ export default function AgentTab({ initialPrompt = "", initialAttachedPaths = []
                 </button>
               ))}
             </div>
-            <button type="button" onClick={assist} disabled={isLoading || isApplying} className="primary-button disabled:cursor-not-allowed disabled:opacity-70">
+            <button type="button" onClick={assist} disabled={!sessionHydrated || isLoading || isApplying} className="primary-button disabled:cursor-not-allowed disabled:opacity-70">
               {isLoading ? <><Loader2 size={16} className="animate-spin" /> 응답 생성 중...</> : <><Bot size={16} /> 요청 보내기 <span className="ml-1 text-[10px] opacity-60">Enter</span></>}
             </button>
           </div>

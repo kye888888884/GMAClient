@@ -681,7 +681,7 @@ export default function ResourceExplorerTree<T extends ResourceItem>({
   const menuAction = (action: () => void) => () => { setContextMenu(null); action(); };
   const menuItem = contextMenu?.item;
   const menuPath = contextMenu?.path;
-  const hasRows = displayRoot && (displayRoot.fullPath || displayRoot.children.length || displayRoot.items.length);
+  const hasRows = Boolean(displayRoot.fullPath || displayRoot.children.length || displayRoot.items.length);
   const title = modal?.kind === "duplicate" ? resourceLabel + " 복제"
     : modal?.kind === "rename" ? resourceLabel + " 이름 변경"
     : modal?.kind === "delete" ? resourceLabel + " 삭제 확인"

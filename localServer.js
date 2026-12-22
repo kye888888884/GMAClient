@@ -37,6 +37,7 @@ import { mapGmObjectEvent, resolveGmObjectEvent, sortGmObjectEvents } from "./pr
 import { buildObjectAiContext } from "./project/buildObjectAiContext.js";
 import { optimizeElevenLabsSfxPrompt, containsHangul } from "./project/sfxPromptOptimizer.js";
 import {
+  geminiConnection,
   callGeminiGenerateContent,
   callGeminiGenerateContentWithUsage,
   getGeminiUsageUserKey,
@@ -3165,10 +3166,7 @@ app.post("/local/code/inline-suggest", async (req, res) => {
     const objectInlineContext = language === "gml"
       ? await buildInlineObjectContext(req.body?.objectContext)
       : { objectContext: null, contextBlock: "" };
-    const geminiApiKey = String(process.env.GEMINI_API_KEY || "").trim();
-    if (!geminiApiKey) {
-      throw Object.assign(new Error("GEMINI_API_KEY is not configured"), { status: 503 });
-    }
+    const connection = geminiConnection(req);
 
     const prefix = typeof req.body?.prefix === "string"
       ? req.body.prefix.split(/\r\n|\r|\n/).slice(-150).join("\n")
@@ -3217,8 +3215,8 @@ app.post("/local/code/inline-suggest", async (req, res) => {
     let geminiResult;
     try {
       geminiResult = await callGeminiGenerateContent({
-        env: process.env,
-        apiKey: geminiApiKey,
+        feature: "inline_suggest",
+        ...connection,
         model,
         systemPrompt,
         userPrompt: context,
@@ -3258,10 +3256,7 @@ app.post("/local/code/inline-fix", async (req, res) => {
     const objectInlineContext = language === "gml"
       ? await buildInlineObjectContext(req.body?.objectContext)
       : { objectContext: null, contextBlock: "" };
-    const geminiApiKey = String(process.env.GEMINI_API_KEY || "").trim();
-    if (!geminiApiKey) {
-      throw Object.assign(new Error("GEMINI_API_KEY is not configured"), { status: 503 });
-    }
+    const connection = geminiConnection(req);
 
     const prefix = typeof req.body?.prefix === "string"
       ? req.body.prefix.split(/\r\n|\r|\n/).slice(-120).join("\n")
@@ -3331,8 +3326,8 @@ app.post("/local/code/inline-fix", async (req, res) => {
     let geminiResult;
     try {
       geminiResult = await callGeminiGenerateContent({
-        env: process.env,
-        apiKey: geminiApiKey,
+        feature: "inline_fix",
+        ...connection,
         model,
         systemPrompt,
         userPrompt: context,
@@ -3368,10 +3363,7 @@ app.post("/local/scripts/ai-generate", async (req, res) => {
     const mode = ["generate", "modify", "fix_error"].includes(req.body?.mode)
       ? req.body.mode
       : "modify";
-    const geminiApiKey = String(process.env.GEMINI_API_KEY || "").trim();
-    if (!geminiApiKey) {
-      throw Object.assign(new Error("GEMINI_API_KEY is not configured"), { status: 503 });
-    }
+    const connection = geminiConnection(req);
 
     const assets = req.body?.projectAssets && typeof req.body.projectAssets === "object"
       ? req.body.projectAssets
@@ -3482,7 +3474,7 @@ Response shape:
 
         userKey: getGeminiUsageUserKey(req),
         feature: "script_agent",
-        apiKey: geminiApiKey,
+        ...connection,
         model,
         systemPrompt,
         userPrompt: contextParts.join("\n\n"),
@@ -3526,10 +3518,7 @@ app.post("/local/shaders/ai-generate", async (req, res) => {
     const shaderName = typeof req.body?.shaderName === "string"
       ? assertResourceIdentifier(req.body.shaderName, "shaderName")
       : "";
-    const geminiApiKey = String(process.env.GEMINI_API_KEY || "").trim();
-    if (!geminiApiKey) {
-      throw Object.assign(new Error("GEMINI_API_KEY is not configured"), { status: 503 });
-    }
+    const connection = geminiConnection(req);
 
     const systemPrompt = `You are a GameMaker GLSL ES 1.00 shader generator. Write only WebGL1/GLES100-compatible GLSL.
 
@@ -3572,7 +3561,7 @@ Return strict JSON only:
 
       userKey: getGeminiUsageUserKey(req),
       feature: "shader_agent",
-      apiKey: geminiApiKey,
+      ...connection,
       model,
       systemPrompt,
       userPrompt: contextParts.join("\n\n"),
@@ -7782,8 +7771,7 @@ app.post("/local/objects/:name/ai/generate", async (req, res) => {
     const name = assertResourceIdentifier(req.params.name, "name");
     const prompt = typeof req.body?.prompt === "string" ? req.body.prompt.trim() : "";
     if (!prompt) throw Object.assign(new Error("prompt is required"), { status: 400 });
-    const geminiApiKey = String(process.env.GEMINI_API_KEY || "").trim();
-    if (!geminiApiKey) throw Object.assign(new Error("GEMINI_API_KEY is not configured"), { status: 503 });
+    const connection = geminiConnection(req);
 
     const { directory, metadata } = loadObject(name);
     const activeEventFileName = typeof req.body?.activeEventFileName === "string"
@@ -7887,7 +7875,7 @@ GameMaker rules:
 
         userKey: getGeminiUsageUserKey(req),
         feature: "object_agent",
-        apiKey: geminiApiKey,
+        ...connection,
         model,
         systemPrompt,
         userPrompt: contextParts.join("\n\n"),
@@ -10457,8 +10445,7 @@ app.post("/local/timelines/:name/ai/generate", async (req, res) => {
     const name = assertResourceIdentifier(req.params.name, "name");
     const prompt = typeof req.body?.prompt === "string" ? req.body.prompt.trim() : "";
     if (!prompt) throw Object.assign(new Error("prompt is required"), { status: 400 });
-    const geminiApiKey = String(process.env.GEMINI_API_KEY || "").trim();
-    if (!geminiApiKey) throw Object.assign(new Error("GEMINI_API_KEY is not configured"), { status: 503 });
+    const connection = geminiConnection(req);
 
     const { directory } = loadTimeline(name);
     const moments = readTimelineMoments(name);
@@ -10570,7 +10557,7 @@ Rules:
 
         userKey: getGeminiUsageUserKey(req),
         feature: "timeline_agent",
-        apiKey: geminiApiKey,
+        ...connection,
         model,
         systemPrompt,
         userPrompt: contextParts.join("\n\n"),

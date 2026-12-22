@@ -1,3 +1,4 @@
+import { publicAssetUrl } from "./localConfig.js";
 import {
   checkAIAgentLimit,
   readAIAgentWeeklyCreditLimit,
@@ -10,6 +11,17 @@ export function readGeminiApiKey(env = process.env) {
 }
 
 export const GEMINI_CODE_MODEL = "gemini-3.6-flash";
+
+// Resolve credentials per HTTP request. Never inherit the bridge process's
+// environment key or send credentials to a user-configured asset server.
+export function geminiConnection(req) {
+  const apiKey = req.get("X-GMA-Gemini-Key")?.trim();
+  const authorization = req.get("Authorization");
+  if (apiKey && authorization) throw Object.assign(new Error("Gemini 연결 방식은 한 가지만 선택하세요."), { status: 400 });
+  if (apiKey) return { apiKey };
+  if (/^Bearer [\w-]{43}$/i.test(authorization || "")) return { authorization };
+  throw Object.assign(new Error("로그인하거나 Connection settings에서 개인 Gemini API 키를 입력하세요."), { status: 401 });
+}
 
 export function normalizeGeminiModel(model) {
   return String(model || "").trim().replace(/^models\//i, "");
@@ -80,6 +92,8 @@ export function classifyGeminiFailure(upstreamStatus, rawText) {
 export async function callGeminiGenerateContent({
   env = process.env,
   apiKey,
+  authorization,
+  feature,
   model,
   systemPrompt,
   userPrompt,
@@ -90,8 +104,8 @@ export async function callGeminiGenerateContent({
   signal,
   timeoutMs = 30_000
 }) {
-  const key = String(apiKey || readGeminiApiKey(env)).trim();
-  if (!key) {
+  const key = authorization ? "" : String(apiKey ?? readGeminiApiKey(env)).trim();
+  if (!authorization && !key) {
     throw Object.assign(new Error("GEMINI_API_KEY가 설정되지 않았습니다."), {
       status: 503,
       code: "GEMINI_API_KEY_MISSING",
@@ -104,17 +118,20 @@ export async function callGeminiGenerateContent({
   const selectedModel = GEMINI_CODE_MODEL;
   const sanitizedGenerationConfig = sanitizeGeminiGenerationConfig(generationConfig);
 
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(selectedModel)}:generateContent`;
+  const endpoint = authorization ? publicAssetUrl + "/api/ai/gemini/generate"
+    : `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(selectedModel)}:generateContent`;
   let response;
   try {
     response = await fetchImpl(endpoint, {
       method: "POST",
+      redirect: "error",
       signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs),
       headers: {
         "Content-Type": "application/json",
-        "x-goog-api-key": key
+        ...(authorization ? { Authorization: authorization } : { "x-goog-api-key": key })
       },
       body: JSON.stringify({
+        ...(authorization ? { feature } : {}),
         systemInstruction: { parts: [{ text: systemPrompt }] },
         contents: contents ?? [{ role: "user", parts: [{ text: userPrompt }] }],
         ...(tools ? { tools } : {}),
@@ -136,7 +153,17 @@ export async function callGeminiGenerateContent({
   }
 
   if (!response.ok) {
-    const rawResponseText = await response.text();
+    if (authorization) {
+      const expired = response.status === 401;
+      const detail = await response.json().catch(() => null);
+      const message = expired ? "로그인이 만료되었습니다. 다시 로그인하세요."
+        : response.status === 404 ? "중앙 서버의 Gemini 연결을 업데이트해야 합니다."
+        : detail?.error || "중앙 서버 Gemini 요청에 실패했습니다.";
+      throw Object.assign(new Error(message), {
+        status: response.status, code: expired ? "GEMINI_LOGIN_EXPIRED" : "GEMINI_SERVER_ERROR"
+      });
+    }
+    const rawResponseText = (await response.text()).replaceAll(key, "[redacted]");
     const classification = classifyGeminiFailure(response.status, rawResponseText);
     throw Object.assign(
       new Error(`${classification.reason}: ${classification.detail || `HTTP ${response.status}`}`),
@@ -257,6 +284,7 @@ export async function callGeminiGenerateContentWithUsage({
   feature = "unknown",
   env = process.env,
   apiKey,
+  authorization,
   model,
   systemPrompt,
   userPrompt,
@@ -271,6 +299,8 @@ export async function callGeminiGenerateContentWithUsage({
   const data = await callGeminiGenerateContent({
     env,
     apiKey,
+    authorization,
+    feature,
     model,
     systemPrompt,
     userPrompt,

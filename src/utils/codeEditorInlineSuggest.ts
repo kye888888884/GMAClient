@@ -1,3 +1,4 @@
+import { geminiRequest } from "../auth/gemini";
 import { Annotation, StateEffect, StateField, type Extension } from "@codemirror/state";
 import { keymap, Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet } from "@codemirror/view";
 import { Prec } from "@codemirror/state";
@@ -298,7 +299,7 @@ export function createInlineSuggestExtension(options: InlineSuggestOptions): Ext
     options.onStateChange?.({ mode: "complete", pos, text: "", loading: true });
 
     try {
-      const response = await fetch("/local/code/inline-suggest", {
+      const response = await geminiRequest("/local/code/inline-suggest", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         signal: controller.signal,
@@ -384,7 +385,7 @@ export function createInlineSuggestExtension(options: InlineSuggestOptions): Ext
     options.onStateChange?.(state);
 
     try {
-      const response = await fetch("/local/code/inline-fix", {
+      const response = await geminiRequest("/local/code/inline-fix", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         signal: controller.signal,

@@ -1,6 +1,37 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { monitorGame, subscribeProject, pollVisible, backgroundJson } from "../src/utils/localConnections.js";
+import { geminiConnection, callGeminiGenerateContent } from "../project/geminiClient.js";
+
+test("Gemini connection rejects ambiguous requests and keeps BYOK separate from desktop login", async () => {
+  const connection = headers => geminiConnection({ get: name => headers[name] });
+  const login = { Authorization: "Bearer " + "t".repeat(43) };
+  const byok = { "X-GMA-Gemini-Key": "fake-personal-key" };
+  assert.throws(() => connection({}), { status: 401 });
+  assert.throws(() => connection({ ...login, ...byok }), { status: 400 });
+  const requests = [];
+  const send = headers => callGeminiGenerateContent({
+    ...connection(headers), env: { GEMINI_API_KEY: "unused" }, systemPrompt: "test", userPrompt: "ping",
+    feature: "general_agent", fetchImpl: async (url, options) => {
+      requests.push({ url: new URL(url), ...options });
+      return options.headers.Authorization ? Response.json({}, { status: 401 }) : Response.json({ ok: true });
+    }
+  });
+  assert.deepEqual(await send(byok), { ok: true });
+  await assert.rejects(send(login), { code: "GEMINI_LOGIN_EXPIRED" });
+  assert.equal(requests.length, 2);
+  const [direct, central] = requests;
+  assert.equal(direct.url.hostname, "generativelanguage.googleapis.com");
+  assert.equal(direct.headers["x-goog-api-key"], "fake-personal-key");
+  assert.equal(direct.headers.Authorization, undefined);
+  assert.equal(central.url.pathname, "/api/ai/gemini/generate");
+  assert.equal(central.headers.Authorization, login.Authorization);
+  assert.equal(central.headers["x-goog-api-key"], undefined);
+  for (const req of requests) {
+    assert.equal(req.redirect, "error");
+    assert.doesNotMatch(req.body, /fake-personal-key|Bearer|unused/);
+  }
+});
 
 function setup(t) {
   t.mock.timers.enable({ apis: ["setTimeout"] });

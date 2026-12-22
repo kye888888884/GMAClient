@@ -190,7 +190,9 @@ try {
 
   const chatResponse = await fetch(`http://127.0.0.1:${clientPort}/api/local/agent/chat`, {
     method: "POST",
-    headers: { "Content-Type": "application/json", "Accept": "text/event-stream" },
+    headers: { "Content-Type": "application/json", "Accept": "text/event-stream",
+      ...(process.env.GMA_SMOKE_GEMINI_KEY ? { "X-GMA-Gemini-Key": process.env.GMA_SMOKE_GEMINI_KEY } : {}) },
+    redirect: "error",
     body: JSON.stringify({
       prompt: "rTest01 룸의 인스턴스 레이어 목록만 알려줘",
       thinkingLevel: "LOW",
@@ -202,7 +204,9 @@ try {
   const chatContentType = chatResponse.headers.get("content-type") || "";
   console.log(`[Smoke] local chat route status=${chatResponse.status} sse=${chatContentType.includes("text/event-stream")} final=${chatText.includes("event: final")} error=${chatText.includes("event: error")}`);
   if (chatResponse.status === 404 || chatResponse.status >= 500) throw new Error(`POST /api/local/agent/chat returned ${chatResponse.status}`);
-  if (!chatContentType.includes("text/event-stream") || !chatText.includes("event: final")) {
+  if (!process.env.GMA_SMOKE_GEMINI_KEY) {
+    if (chatResponse.status !== 401) throw new Error("Unauthenticated agent request must return 401");
+  } else if (!chatContentType.includes("text/event-stream") || !chatText.includes("event: final")) {
     throw new Error("POST /api/local/agent/chat did not return final SSE");
   }
 
