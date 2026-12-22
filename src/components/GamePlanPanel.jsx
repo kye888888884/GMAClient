@@ -13,6 +13,7 @@ const maxWidth = () => Math.min(580, Math.round(window.innerWidth * 0.42));
 export default function GamePlanPanel({ project, revision, onPlan, onClose }) {
   const [width, setWidth] = useState(() => Math.min(580, Math.max(260, Number(localStorage.getItem("gm_plan_width")) || defaultWidth)));
   const [plan, setPlan] = useState(null);
+  const [progress, setProgress] = useState([]);
   const [error, setError] = useState("");
   const [retry, setRetry] = useState(0);
   const [search, setSearch] = useState("");
@@ -28,6 +29,7 @@ export default function GamePlanPanel({ project, revision, onPlan, onClose }) {
         if (controller.signal.aborted) return;
         setError("");
         setPlan(data.plan);
+        setProgress(data.progress ?? []);
         if (!Object.keys(data.plan).length) setSearch("");
       } catch (e) {
         if (!controller.signal.aborted) setError(e.message);
@@ -40,6 +42,10 @@ export default function GamePlanPanel({ project, revision, onPlan, onClose }) {
   const empty = plan && !Object.keys(plan).length;
   const query = search.trim().toLowerCase();
   const matches = text => text.toLowerCase().includes(query);
+  const tasks = (plan?.tasks ?? []).map((task,i)=>({
+    ...task, i, state:progress[i] ?? "확인 필요",
+    detail:[task.room,task.target,task.event].filter(Boolean).join(" · ")
+  })).filter(task=>matches([task.title,task.detail,task.state].join(" ")));
   const visible = groups.map(([group, sections]) => [group, sections.map(([key, label], i) => {
     const items = plan?.[key] || [];
     return { key, label, index: i + 1, items: matches(group) || matches(label) ? items : items.filter(matches) };
@@ -54,6 +60,8 @@ export default function GamePlanPanel({ project, revision, onPlan, onClose }) {
         <NotebookPen size={16} className="shrink-0 text-[#65cf90]" />
         <h2 className="shrink-0 text-sm font-semibold">기획</h2>
         <span className="flex-1 truncate text-xs text-[#aaa]" title={project}>{project}</span>
+        {plan?.tasks?.length > 0 && <button type="button" onClick={()=>setRetry(n=>n+1)} title="파일 상태 다시 확인"
+          className="rounded p-1 text-[#aaa] hover:bg-[#414141]"><RotateCw size={14}/></button>}
         <button type="button" onClick={onClose} title="기획 닫기" className="rounded p-1 text-[#aaa] hover:bg-[#414141]"><X size={15}/></button>
       </header>
       {error ? <div role="alert" className="p-4 text-xs leading-5 text-[#efb591]">{error}
@@ -64,6 +72,19 @@ export default function GamePlanPanel({ project, revision, onPlan, onClose }) {
             onChange={e => setSearch(e.target.value)} className="h-8 min-w-0 flex-1 bg-transparent text-xs text-[#ddd] outline-none"/>
         </label>}
         <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-4 text-xs leading-5 [overflow-wrap:anywhere]">
+          {tasks.length > 0 && <section className="mt-4">
+            <button type="button" aria-expanded={Boolean(query) || !collapsed.tasks} disabled={Boolean(query)}
+              onClick={()=>setCollapsed(old=>({...old,tasks:!old.tasks}))}
+              className="flex w-full items-center gap-1 border-b border-[#414141] pb-1.5 text-left text-[11px] font-semibold text-[#78d69c]">
+              <ChevronRight size={13} className={query || !collapsed.tasks ? "rotate-90" : ""}/>제작 진행 · 파일 기준
+            </button>
+            {(query || !collapsed.tasks) && <ol className="divide-y divide-[#393939]">{tasks.map(task=>
+              <li key={task.i} className="py-2">
+                <div className="flex items-start gap-2"><span className="flex-1">{task.i+1}. {task.title}</span>
+                  <span className={/확인$|코드 있음/.test(task.state) ? "text-[#78d69c]" : "text-[#e2b678]"}>{task.state}</span></div>
+                <div className="font-mono text-[11px] text-[#aaa]">{task.detail}</div>
+              </li>)}</ol>}
+          </section>}
           {empty ? <div className="pt-5">
             <h3 className="text-sm font-semibold">어떤 게임을 만들까요?</h3>
             <p className="mt-2 text-[#bdbdbd]">Project Agent에 아이디어를 말하면 이곳에 게임 기획을 정리합니다.</p>
@@ -88,7 +109,7 @@ export default function GamePlanPanel({ project, revision, onPlan, onClose }) {
                     <li key={item} className="whitespace-pre-wrap">{item}</li>)}</ul>}
                 </div>;
               })}
-            </section>) : <p className="pt-5 text-center text-[#aaa]">검색 결과가 없습니다.</p>}
+            </section>) : !tasks.length && <p className="pt-5 text-center text-[#aaa]">검색 결과가 없습니다.</p>}
         </div>
         <footer className="border-t border-[#393939] p-3">
           <button type="button" onClick={onPlan} title="Project Agent에서 기획만 모드로 대화하기"

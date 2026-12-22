@@ -258,6 +258,7 @@ function Editor({ workspace, switchProject }) {
     if (state.workspaceId !== workspace.workspaceId) { setStale(true); return; }
     publishAgentChange(state);
     if (state.planRevision) setPlanRevision(state.planRevision);
+    else if (state.agentChange?.id) setPlanRevision(state.agentChange.id);
     setSyncStatus(state.status === "synchronized" ? "동기화됨" : state.status);
     setRecentFile(state.recentlyModified?.[0] || "");
   }, () => setSyncStatus("동기화 대기 중")), []);

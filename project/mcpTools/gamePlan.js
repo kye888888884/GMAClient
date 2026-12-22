@@ -4,9 +4,17 @@ import { z } from "zod";
 import { cachePath, gamePlanPath, writeJsonAtomic } from "../projectCache.js";
 import { tool } from "./registry.js";
 import { projectFile } from "./transaction.js";
+import { scanDependencies } from "./dependencyGraph.js";
 
 const list = description => z.array(z.string().trim().min(1).max(500)).max(40).describe(description).optional();
 const fields = {
+  tasks: z.array(z.strictObject({
+    title:z.string().trim().min(1).max(120),
+    kind:z.enum(["resource","model","event","placement"]),
+    target:z.string().trim().min(1).max(128).describe("실제 리소스 또는 모델 이름. 이벤트·배치는 오브젝트 이름"),
+    room:z.string().trim().min(1).max(128).optional().describe("배치 대상 룸 이름"),
+    event:z.string().regex(/^[A-Za-z_]\w*\.gml$/).optional().describe("이벤트 파일명 예 Step_0.gml")
+  })).max(60).optional().describe("파일로 확인할 제작 순서. model은 컴파일 및 등록, event는 event 필수, placement는 room 필수"),
   concept: list("게임 종류, 플레이어의 역할과 목표"),
   controls: list("입력과 대응 동작"),
   progression: list("플레이 순서, 스테이지와 성장"),
@@ -19,6 +27,31 @@ const fields = {
   next: list("다음에 진행할 구체적인 작업")
 };
 const schema = z.strictObject(fields);
+
+export async function taskProgress(ctx, tasks) {
+  if (!tasks?.length) return [];
+  try {
+    const focus = new Set(tasks.flatMap(t=>[t.kind==="model" ? "model:"+t.target : t.target,t.room]));
+    const {nodes,edges,sources,incomplete} = await scanDependencies(ctx,focus);
+    return tasks.map(({kind,target,room,event})=>{
+      const item = nodes.get(kind==="model" ? "model:"+target : target);
+      if (!item) return incomplete ? "확인 필요" : "미등록";
+      if (!item.checked) return "확인 필요";
+      if (kind==="model") return item.registered && item.state==="built" ? "빌드 확인" : "빌드 필요";
+      if (kind==="placement") {
+        if (item.type !== "objects" || nodes.get(room)?.type !== "rooms" || !nodes.get(room)?.checked) return "룸·대상 확인 필요";
+        return edges.some(e=>e.from===room && e.to===target && e.kind==="instance" && !e.missing)
+          ? "배치 확인" : incomplete ? "확인 필요" : "미배치";
+      }
+      if (kind==="event") {
+        if (!item.events?.includes(event)) return "이벤트 미등록";
+        return sources.get("objects/"+target+"/"+event)?.clean.trim() ? "코드 있음" : "코드 확인 필요";
+      }
+      if (item.type==="scripts" && !sources.has("scripts/"+target+"/"+target+".gml")) return "코드 확인 필요";
+      return "등록 확인";
+    });
+  } catch { return tasks.map(()=>"확인 필요"); }
+}
 
 export function readGamePlan(ctx) {
   if (!ctx.projectRoot) return {};
@@ -39,7 +72,10 @@ function merge(ctx, patch) {
   const current = readGamePlan(ctx);
   const plan = { ...current };
   for (const [key, items] of Object.entries(patch)) {
-    if (items.length) plan[key] = [...new Set(items)];
+    if (key==="tasks" && items.some(t=>(t.kind==="event" && !t.event) || (t.kind==="placement" && !t.room))) {
+      throw new Error("이벤트에는 event, 배치에는 room이 필요합니다.");
+    }
+    if (items.length) plan[key] = key==="tasks" ? [...new Map(items.map(item=>[JSON.stringify(item),item])).values()] : [...new Set(items)];
     else delete plan[key];
   }
   if (JSON.stringify(plan).length > 32000) throw new Error("기획이 깁니다. 핵심 내용을 간추려 32,000자 이내로 정리하세요.");

@@ -282,6 +282,7 @@ function ResponseMeta({ turn }) {
 }
 
 export default function AgentTab({ planOnly, setPlanOnly, planRevision, initialPrompt = "", initialAttachedPaths = [], onConnectionSettings }) {
+  const [compile, setCompile] = useState(false);
   const { authenticated, loading: checkingLogin } = useAuth();
   const [prompt, setPrompt] = useState("");
   const [projectMap, setProjectMap] = useState(null);
@@ -565,6 +566,7 @@ export default function AgentTab({ planOnly, setPlanOnly, planRevision, initialP
     if (!compact && files.length > 20) return setMessage("첨부 파일은 한 번에 20개까지 선택할 수 있습니다.");
     const userId = `${Date.now()}-user`;
     if (!compact) {
+      setCompile(false);
       setConversation(current => [...current, { role: "user", content: requestText, attachments: files, planOnly, id: userId }]);
       setSuggestion(null);
     }
@@ -588,7 +590,7 @@ export default function AgentTab({ planOnly, setPlanOnly, planRevision, initialP
       const response = await geminiRequest(compact ? "/api/local/agent/compact" : "/api/local/agent/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json", "Accept": "text/event-stream" },
-        body: JSON.stringify({ thinkingLevel, chatHistory, ...(!compact && { prompt: requestText, attachedPaths: files, planOnly, userMessageId: userId }) }),
+        body: JSON.stringify({ thinkingLevel, chatHistory, ...(!compact && { prompt: requestText, attachedPaths: files, planOnly, compile:compile && !planOnly, userMessageId: userId }) }),
         signal: controller.signal
       });
       if (!response.ok) throw new Error((await fetchJsonResponse(response)).error || "요청을 시작하지 못했습니다.");
@@ -1360,6 +1362,11 @@ export default function AgentTab({ planOnly, setPlanOnly, planRevision, initialP
               className="flex h-7 items-center gap-1.5 rounded-[3px] border border-[#494949] px-2 text-[11px] text-[#bbb] hover:bg-[#333] aria-pressed:border-[#46805a] aria-pressed:bg-[#233b2d] aria-pressed:text-[#8fe2ae] disabled:opacity-60">
               <span className={planOnly ? "h-2 w-2 rounded-full bg-[#5CD68D]" : "h-2 w-2 rounded-full border border-[#888]"} />기획만
             </button>
+            {!planOnly && <label className="flex h-7 items-center gap-1.5 px-1 text-[11px] text-[#bbb]"
+              title="게임 파일 변경 후 로컬 gm-cli로 Windows VM 컴파일을 검사합니다. 신뢰하는 프로젝트에만 사용하세요.">
+              <input type="checkbox" className="accent-[#368856]" disabled={isLoading || isApplying} checked={compile}
+                onChange={e=>setCompile(e.target.checked)} />VM 컴파일
+            </label>}
             <button ref={explorerButtonRef} type="button" onClick={toggleExplorer} className="flex h-7 items-center gap-1 rounded-[3px] border border-[#424242] bg-[#333333] px-2 text-[10px] text-[#B8B8B8] hover:text-[#DCDCDC]">
               <Plus size={12} /> 파일 첨부
             </button>

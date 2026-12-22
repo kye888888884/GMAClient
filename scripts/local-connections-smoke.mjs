@@ -11,6 +11,85 @@ import { TURN_TIMEOUT_MS } from "../project/agentConfig.js";
 import { registry } from "../project/mcpTools/index.js";
 import { chatWindow, contextHistory } from "../project/agentContext.js";
 
+test("dependency graph distinguishes local IDs, inferred symbols, stale models and missing references", async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(),"gma-graph-"));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true,maxRetries:5}));
+  const write = (file,data) => {
+    const dest = path.join(root,file);
+    fs.mkdirSync(path.dirname(dest),{recursive:true});
+    fs.writeFileSync(dest,typeof data==="string" ? data : JSON.stringify(data));
+  };
+  const resources = [];
+  function add(type,name,resourceType,extra={}) {
+    const id = {name,path:type+"/"+name+"/"+name+".yy"};
+    resources.push({id});
+    write(id.path,{name,resourceType,...extra});
+    return id;
+  }
+  const spriteId = add("sprites","sprBall","GMSprite",{Id:{name:"frame-uuid",path:"sprites/sprBall/sprBall.yy"}});
+  const objectId = add("objects","objBall","GMObject",{spriteId,eventList:[{eventType:3,eventNum:0}]});
+  add("objects","objUnused","GMObject");
+  add("scripts","scrMove","GMScript");
+  write("scripts/scrMove/scrMove.gml","function ball_move() {}");
+  const step = "objects/objBall/Step_0.gml";
+  write(step,'// objUnused\nball_move(); show_debug_message("objUnused"); gma_3d_model_get("ball");');
+  const roomId = add("rooms","Room1","GMRoom",{layers:[{instances:[{objectId}]}],
+    instanceCreationOrder:[{name:"inst_abc",path:"rooms/Room1/Room1.yy"}]});
+  write("Test.yyp",{resources,resourceVersion:"2.0",RoomOrderNodes:[{roomId}]});
+  write(".gm_cache/3d_models/ball.json",{materials:[{spriteName:"sprMissing"}]});
+  const ctx = { ...agentFixture(),projectRoot:root,requireProjectYyp:()=>path.join(root,"Test.yyp"),
+    crud:async()=>({models:[{name:"ball",state:"stale",registered:true}]}),assertSafeProjectPath:f=>f };
+  const graph = registry.get("project_dependency_graph");
+  const full = await graph.handler(ctx);
+  assert.equal(full.firstRoom,"Room1");
+  assert.deepEqual(full.issues.map(i=>i.reason),["참조 확인 필요 · sprMissing"]);
+  assert.equal(full.edges.some(e=>e.to==="objUnused"),false);
+  assert.ok(full.edges.some(e=>e.to==="scrMove" && e.line===2 && e.kind==="symbol"));
+  assert.ok(full.edges.some(e=>e.to==="model:ball" && e.kind==="literal"));
+  const reverse = await graph.handler(ctx,{name:"sprBall",direction:"in",depth:2});
+  assert.ok(reverse.nodes.some(n=>n.name==="Room1"));
+  assert.equal(reverse.nodes.some(n=>n.name==="scrMove"),false);
+  const {taskProgress} = await import("../project/mcpTools/gamePlan.js");
+  const tasks = [{kind:"placement",room:"Room1",target:"objBall"},{kind:"event",target:"objBall",event:"Step_0.gml"},
+    {kind:"model",target:"ball"},{kind:"resource",target:"objMissing"}];
+  assert.deepEqual(await taskProgress(ctx,tasks),["배치 확인","코드 있음","빌드 필요","미등록"]);
+  write(step,"// removed");
+  assert.equal((await taskProgress(ctx,tasks))[1],"코드 확인 필요");
+  let pass = 0;
+  ctx.tx = {revision:1,paths:[step]};
+  ctx.diagnose = async ()=>pass++ ? [] : [{severity:"error",line:1,column:2,message:"invalid"}];
+  const upsert = t.mock.method(registry.get("object_upsert"),"handler",async()=>{ctx.tx.revision++;return {};});
+  const result = await runAgent(ctx,{prompt:"코드 오류 수정"},()=>{}, async ({contents})=>{
+    if (contents.length===3) {
+      assert.equal(JSON.parse(contents.at(-1).parts[0].text).bridgeValidation.errors,1);
+      return modelResponse(["objUnused","objBall"].map(name=>({functionCall:{name:"object_upsert",args:{name}}})));
+    }
+    return modelResponse([{text:"확인"}]);
+  });
+  assert.equal(upsert.mock.callCount(),1);
+  assert.equal(upsert.mock.calls[0].arguments[1].name,"objBall");
+  assert.equal(result.validation.errors,0);
+  assert.equal(pass,2);
+});
+
+test("specialist groups expand on request without bypassing plan-only restrictions", async () => {
+  for (const planOnly of [false,true]) {
+    await runAgent(agentFixture(),{prompt:"룸 구성 조회. 파일 변경 금지",planOnly},()=>{},async ({contents,tools,systemPrompt})=>{
+      const names = tools[0].functionDeclarations.map(t=>t.name);
+      assert.ok(names.includes("room_inspect") && !names.includes("sound_list"));
+      if (contents.length===1) {
+        assert.ok(!names.includes("model3d_list"));
+        assert.doesNotMatch(systemPrompt,/GmaCamera3D/);
+        return modelResponse([{functionCall:{name:"load_tool_group",args:{groups:["model","code"]}}}]);
+      }
+      assert.ok(names.includes("model3d_list"));
+      assert.equal(names.includes("script_upsert"),!planOnly);
+      assert.match(systemPrompt,/GmaCamera3D/);
+      return modelResponse([{text:"확인"}]);
+    });
+  }
+});
+
 const agentFixture = () => ({
   manager: { projectMap: { projectName: "context-test" }, recentlyModified: [] },
   signal: new AbortController().signal, tx: { paths: [] }

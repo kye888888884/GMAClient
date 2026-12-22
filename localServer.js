@@ -12193,6 +12193,9 @@ function executeLocalReadTool(name, args) {
 }
 
 const agentBusy = registerAgent(app, {
+  diagnose: gmlParserManager.diagnose,
+  gameBusy: () => Boolean(gameProcess && gameProcess.exitCode === null),
+  compileVm: async ctx => (await import("./project/agentCompile.js")).compileVm(ctx),
   recordInterrupted(userMessageId, data) {
     // A closed tab cannot append the reply with the manual rollback handle.
     const messages = readChatLog();

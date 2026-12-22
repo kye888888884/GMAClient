@@ -21,14 +21,14 @@ function ContextMeter({ planOnly, planRevision, history, paths, prompt, busy, li
       try {
         const response = await fetch("/api/local/agent/context", {
           method: "POST", signal: controller.signal, headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ planOnly, chatHistory: history, attachedPaths: JSON.parse(files) })
+          body: JSON.stringify({ planOnly, prompt, chatHistory: history, attachedPaths: JSON.parse(files) })
         });
         const data = await response.json();
         if (!controller.signal.aborted) setEstimate(response.ok ? data : { failed: true });
       } catch { if (!controller.signal.aborted) setEstimate({ failed: true }); }
-    }, 150);
+    }, 350);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [history, files, busy, planOnly, planRevision]);
+  }, [history, files, busy, planOnly, planRevision, prompt]);
 
   const draft = busy || prompt.startsWith("/") ? 0 : estimateTokens(prompt.trim());
   const actual = busy && liveTokens > 0;
