@@ -242,14 +242,14 @@ function formatTokenCount(totalTokens) {
   return `${tokens} tok`;
 }
 
-function ToolCards({ trace }) {
+function ToolCards({ trace, restored = false, stopped = false }) {
   if (!trace?.length) return null;
   return <div className="mt-2 min-w-0 space-y-1">
     {trace.map((tool, i) => (
       <details key={tool.index ?? i} className="rounded border border-[#414141] bg-[#202020] text-xs">
         <summary className="cursor-pointer break-all px-2 py-2 text-[#DCDCDC]">
-          <span className={tool.ok == null ? "text-[#80B9EB]" : tool.ok ? "text-[#5CD68D]" : "text-[#F0C66B]"}>
-            {tool.ok == null ? "실행 중" : tool.ok ? "완료" : "실패"}
+          <span className={restored || (stopped && tool.ok == null) ? "text-[#aaa]" : tool.ok == null ? "text-[#80B9EB]" : tool.ok ? "text-[#5CD68D]" : "text-[#F0C66B]"}>
+            {tool.ok == null ? stopped ? "중단" : "실행 중" : !tool.ok ? "실패" : restored ? "실행 기록" : tool.saved ? "저장" : "완료"}
           </span> · <code>{tool.name}</code> {tool.ms != null && <span className="text-[#999]"> · {tool.ms} ms</span>}
         </summary>
         {[["입력",tool.args ?? tool.argsSummary],["결과",tool.result ?? tool.resultSummary]].map(([label, value]) =>
@@ -264,6 +264,7 @@ function ToolCards({ trace }) {
 
 function ResponseMeta({ turn }) {
   const data = turn.data;
+  const restored = data.rolledBack || (data.mode === "error" && data.reply?.includes("변경을 자동 복원했습니다."));
   const level = data.thinkingLevel || data.reasoningEffort || data.effort;
   return <div className="min-w-0 flex-1">
     <div className="flex flex-wrap items-center gap-2 text-[11px] text-[#AAA]">
@@ -272,7 +273,11 @@ function ResponseMeta({ turn }) {
       <span>{Number(turn.elapsed || 0).toFixed(1)}초</span>
       {data.totalUsage?.totalTokens > 0 && <span>{formatTokenCount(data.totalUsage.totalTokens)} 토큰</span>}
     </div>
-    <ToolCards trace={data.toolTrace} />
+    {restored ? <p className="mt-2 text-xs text-[#bbb]">이 요청의 변경은 복원됐습니다. 아래는 당시 실행 기록입니다.</p>
+      : data.mode === "error" && data.transactionId && <p className="mt-2 text-xs font-semibold text-[#F0C66B]">
+        작업 중단 · 저장된 변경 유지
+      </p>}
+    <ToolCards trace={data.toolTrace} restored={restored} stopped={data.mode === "error"} />
   </div>;
 }
 
@@ -320,6 +325,8 @@ export default function AgentTab({ planOnly, setPlanOnly, planRevision, initialP
   const [librarySummary, setLibrarySummary] = useState("");
   const [backupNotice, setBackupNotice] = useState("");
   const requestControllerRef = useRef(null);
+  const requestIdRef = useRef(null);
+  const [savedCount, setSavedCount] = useState(0);
   const requestStartedAtRef = useRef(null);
   const feedEndRef = useRef(null);
   const skipNextPersistenceRef = useRef(false);
@@ -501,8 +508,18 @@ export default function AgentTab({ planOnly, setPlanOnly, planRevision, initialP
     };
   }, [explorerOpen]);
 
-  function cancelRequest() {
-    requestControllerRef.current?.abort();
+  async function cancelRequest() {
+    const controller = requestControllerRef.current;
+    const requestId = requestIdRef.current;
+    if (!requestId) return controller?.abort();
+    setMessage("작업을 중단하고 저장된 변경을 확인하고 있습니다.");
+    try {
+      const response = await fetch("/api/local/agent/cancel", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ requestId }), signal: AbortSignal.timeout(4000)
+      });
+      if (!response.ok && response.status !== 409) controller?.abort();
+    } catch { controller?.abort(); }
   }
 
   async function loadRecentFiles() {
@@ -556,23 +573,31 @@ export default function AgentTab({ planOnly, setPlanOnly, planRevision, initialP
     setLiveTokens(0);
     const controller = new AbortController();
     requestControllerRef.current = controller;
+    requestIdRef.current = null;
+    setSavedCount(0);
     requestStartedAtRef.current = Date.now();
     setElapsed(0);
     setIsLoading(true);
     setLiveStatus({ phase: "thinking", message: "프로젝트 맥락을 확인하고 있습니다..." });
     setLiveStepTrace([]);
     const trace = [];
-    let transactionId;
+    let checkpoint = {};
+    let receivedError = false;
     try {
       const token = currentToken();
       const response = await geminiRequest(compact ? "/api/local/agent/compact" : "/api/local/agent/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json", "Accept": "text/event-stream" },
-        body: JSON.stringify({ thinkingLevel, chatHistory, ...(!compact && { prompt: requestText, attachedPaths: files, planOnly }) }),
+        body: JSON.stringify({ thinkingLevel, chatHistory, ...(!compact && { prompt: requestText, attachedPaths: files, planOnly, userMessageId: userId }) }),
         signal: controller.signal
       });
       if (!response.ok) throw new Error((await fetchJsonResponse(response)).error || "요청을 시작하지 못했습니다.");
       const result = await readSseResponse(response, (event, data) => {
+        if (event === "started") requestIdRef.current = data.requestId;
+        if (event === "checkpoint") {
+          checkpoint = data;
+          setSavedCount(data.changedPaths.length);
+        }
         if (event === "status") setLiveStatus(data);
         if (event === "context") setLiveTokens(data.tokens);
         if (event === "tool") {
@@ -581,7 +606,8 @@ export default function AgentTab({ planOnly, setPlanOnly, planRevision, initialP
         }
         if (event === "error") {
           if (token && data.code === "GEMINI_LOGIN_EXPIRED") clearToken(token);
-          transactionId = data.transactionId;
+          receivedError = true;
+          checkpoint = { transactionId: data.transactionId, changedPaths: data.changedPaths };
           throw new Error(data.error || "요청을 완료하지 못했습니다.");
         }
       });
@@ -592,13 +618,15 @@ export default function AgentTab({ planOnly, setPlanOnly, planRevision, initialP
         : planOnly ? (result.transactionId ? "기획을 저장했습니다." : "이번 답변에서 기획은 변경되지 않았습니다.")
         : result.transactionId ? "변경 사항을 저장했습니다." : "");
     } catch (error) {
-      const reply = error.name === "AbortError" ? "요청을 취소했습니다." : error.message;
-      if (!compact) addReply({ mode: "error", reply, thinkingLevel, transactionId, toolTrace: trace });
+      let reply = error.name === "AbortError" ? "요청을 취소했습니다." : error.message;
+      if (!receivedError && checkpoint.transactionId) reply += " 마지막으로 확인된 저장 내역을 표시합니다.";
+      if (!compact) addReply({ mode: "error", reply, thinkingLevel, ...checkpoint, toolTrace: trace });
       setMessage(reply);
     } finally {
       window.dispatchEvent(new Event("ai-credits-refresh"));
       if (requestControllerRef.current === controller) {
         requestControllerRef.current = null;
+        requestIdRef.current = null;
         setIsLoading(false);
         setLiveStatus(null);
       }
@@ -1307,7 +1335,8 @@ export default function AgentTab({ planOnly, setPlanOnly, planRevision, initialP
                     )}
                   </div>
                   <span className="shrink-0 font-mono text-[10px] text-[#5CD68D]">{elapsed.toFixed(1)}초</span>
-                  <button type="button" onClick={cancelRequest} className="secondary-button min-h-[32px] px-3">취소</button>
+                  {savedCount > 0 && <span className="text-xs text-[#98DDB3]">변경 파일 {savedCount}개 저장됨</span>}
+                  <button type="button" onClick={cancelRequest} title="완료된 작업을 유지하고 중단합니다" className="secondary-button min-h-[32px] px-3">취소</button>
                 </div>
                 <ToolCards trace={liveStepTrace} />
               </article>

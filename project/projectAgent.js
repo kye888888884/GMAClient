@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { GEMINI_CODE_MODEL, callGeminiGenerateContentWithUsage, geminiConnection, getGeminiUsageUserKey, normalizeGeminiThinkingLevel } from "./geminiClient.js";
 import { TURN_TIMEOUT_MS } from "./agentConfig.js";
 import { estimateTokens } from "./agentContext.js";
@@ -117,7 +118,12 @@ export async function runAgent(ctx, body, emit, generate = callGeminiGenerateCon
       try {
         if (!tool) throw new Error("지원하지 않는 도구입니다.");
         if (body.planOnly === true && !planningTool(tool)) throw new Error("기획만 모드에서는 게임 파일을 수정할 수 없습니다.");
+        const previous = ctx.tx.revision;
         const result = await tool.handler(ctx, call.args);
+        if (ctx.tx.revision !== previous) {
+          item.saved = true;
+          emit("checkpoint", { transactionId: ctx.tx.id, changedPaths: ctx.tx.paths });
+        }
         if (tool === gamePlanUpdate && result.updated) ctx.planChanged?.();
         const text = JSON.stringify(result);
         response = { ok: true, result: text.length > 48000 ? { truncated: true, excerpt: text.slice(0,48000) } : result };
@@ -136,6 +142,7 @@ export async function runAgent(ctx, body, emit, generate = callGeminiGenerateCon
 
 export function registerAgent(app, services) {
   let busy = false;
+  let active = null;
   const base = { ...services, validateDocument };
   const routes = name => ["/api/local/agent/" + name, "/local/agent/" + name];
   app.get(routes("plan"), (_req, res) => {
@@ -149,6 +156,14 @@ export function registerAgent(app, services) {
       res.json({ base: (message.planOnly ? planningTokens : agentTokens) + estimateTokens(JSON.stringify(message)),
         history: estimateTokens(JSON.stringify(message.history)), attachments: estimateTokens(JSON.stringify(message.attached)) });
     } catch (error) { res.status(400).json({ error: error.message }); }
+  });
+  // Stop generation without dropping the stream that delivers the last saved change set.
+  app.post(routes("cancel"), (req, res) => {
+    if (!active || req.body?.requestId !== active.id || active.owner !== getGeminiUsageUserKey(req)) {
+      return res.status(409).json({ error: "대상 요청이 종료되었습니다." });
+    }
+    active.controller.abort();
+    res.json({ ok: true });
   });
   app.post(routes("rollback"), (req, res) => {
     if (busy) return res.status(409).json({ error: "에이전트 작업이 진행 중입니다." });
@@ -177,26 +192,36 @@ export function registerAgent(app, services) {
     const keepalive = setInterval(() => { if (!res.destroyed) res.write(": keepalive\n\n"); }, 15_000);
     const owner = getGeminiUsageUserKey(req);
     const tx = transaction(base, owner);
+    active = { id: randomUUID(), controller, owner };
+    emit("started", { requestId: active.id });
+    const refresh = () => {
+      if (!tx.id) return;
+      try { services.refresh(tx.paths); }
+      catch { return " 편집기 갱신에 실패했습니다. 프로젝트를 다시 열어 확인하세요."; }
+    };
     try {
       const execute = compact ? compactAgent : runAgent;
       const result = await execute({ ...base, tx, signal, owner }, req.body, emit,
         options => callGeminiGenerateContentWithUsage({ ...options, ...connection }));
       signal.throwIfAborted();
-      if (tx.id) services.refresh(tx.paths);
+      const warning = refresh();
+      if (warning) result.reply += warning;
       emit("final", result);
     } catch (error) {
-      let message = signal.aborted ? "요청이 취소되었거나 시간이 초과되었습니다." : error.message;
-      let transactionId = tx.id;
-      if (tx.id) {
-        try {
-          rollbackTransaction(base, tx.id, owner);
-          transactionId = null;
-          message += " 변경을 자동 복원했습니다.";
-        } catch (failure) { message += " 복원 오류 " + failure.message; }
-        services.refresh(tx.paths);
+      // tx.write already restores the failing tool. Earlier verified writes are durable.
+      let message = !signal.aborted || error.rollbackFailed ? error.message :
+        controller.signal.aborted ? "요청을 취소했습니다." : "요청 시간이 초과되었습니다.";
+      const changedPaths = tx.paths;
+      if (tx.id) message += " 완료된 작업을 유지했습니다. 변경 파일 " + changedPaths.length + "개.";
+      message += refresh() || "";
+      const partial = { transactionId: tx.id, changedPaths };
+      if (res.destroyed && tx.id) {
+        try { services.recordInterrupted?.(req.body.userMessageId, { ...partial, mode: "error", reply: message }); }
+        catch { /* The per-tool transaction manifest is already on disk. */ }
       }
-      emit("error", { error: message, code: error.code, transactionId });
+      emit("error", { error: message, code: error.code, ...partial });
     } finally {
+      active = null;
       clearInterval(keepalive);
       busy = false;
       res.end();

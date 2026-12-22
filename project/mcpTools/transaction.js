@@ -87,11 +87,13 @@ export function rollbackTransaction(ctx, id, owner) {
 
 export function transaction(ctx, owner) {
   let step = 0;
+  let revision = 0;
   let state = { id: randomUUID(), owner: digest(owner), files: [], newDirs: [] };
   const index = () => [ctx.requireProjectYyp(), ctx.getProjectResourceOrderPath(ctx.requireProjectYyp())]
     .map(file => ctx.manager.toRelative(file));
   return {
     get id() { return state.files.length ? state.id : null; },
+    get revision() { return revision; },
     get paths() { return state.files.map(entry => entry.relative); },
     async write(targets, action) {
       const paths = [...targets, ...index()];
@@ -134,7 +136,8 @@ export function transaction(ctx, owner) {
           ctx.validateDocument(relative, value);
         }, action);
         const files = new Map(state.files.map(item => [item.relative, item]));
-        for (const item of delta()) {
+        const changed = delta();
+        for (const item of changed) {
           if (item.after && /\.(?:yy|yyp|resource_order)$/.test(item.relative)) {
             const value = parseGmJson(fs.readFileSync(projectFile(ctx, item.relative), "utf8"));
             if (!item.relative.endsWith(".resource_order")) ctx.validateDocument(item.relative, value);
@@ -146,6 +149,7 @@ export function transaction(ctx, owner) {
         const next = { ...state, files: [...files.values()], newDirs: [...new Set([...state.newDirs, ...dirs])] };
         save(ctx, next);
         state = next;
+        if (changed.length) revision++;
         return result;
       } catch (error) {
         // A tool may span several CRUD calls. Undo just this step before Gemini retries.

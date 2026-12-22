@@ -12193,6 +12193,13 @@ function executeLocalReadTool(name, args) {
 }
 
 const agentBusy = registerAgent(app, {
+  recordInterrupted(userMessageId, data) {
+    // A closed tab cannot append the reply with the manual rollback handle.
+    const messages = readChatLog();
+    const user = messages.at(-1);
+    if (!userMessageId || user?.role !== "user" || user.id !== userMessageId) return;
+    writeChatLog([...messages, { role: "assistant", id: userMessageId + "-reply", data }]);
+  },
   planChanged() { broadcast({ planRevision: randomUUID() }); },
   manager, gmCli, projectRoot, requireProjectYyp, getProjectResourceOrderPath,
   referencedTilesets: name => refreshReferencedOutputTilesets(name, true),

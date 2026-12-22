@@ -1,8 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { EventEmitter } from "node:events";
 import { monitorGame, subscribeProject, pollVisible, backgroundJson } from "../src/utils/localConnections.js";
 import { geminiConnection, callGeminiGenerateContent } from "../project/geminiClient.js";
-import { compactAgent, runAgent } from "../project/projectAgent.js";
+import { compactAgent, registerAgent, runAgent } from "../project/projectAgent.js";
+import { TURN_TIMEOUT_MS } from "../project/agentConfig.js";
 import { registry } from "../project/mcpTools/index.js";
 import { chatWindow, contextHistory } from "../project/agentContext.js";
 
@@ -37,6 +42,75 @@ test("planning mode exposes only inspection and game design, and rejects undecla
   assert.equal(blocked.mock.callCount(), 0);
   assert.deepEqual(result.toolTrace.map(t => t.ok), [true, false]);
 });
+
+for (const interruption of ["upstream", "timeout", "cancel", "disconnect"]) {
+  test("saved changes survive " + interruption + " and can be rolled back manually", async t => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "gma-agent-step-"));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
+    const relative = "scripts/Probe/Probe.gml";
+    const file = path.join(root, relative);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, "original");
+    const routes = new Map();
+    const refresh = t.mock.fn(), recordInterrupted = t.mock.fn();
+    const manager = { ...agentFixture().manager, initialize() {}, toRelative: f => path.relative(root, f) };
+    registerAgent({ get() {}, post: (names, fn) => routes.set(names[0], fn) }, {
+      manager, projectRoot: root, refresh, recordInterrupted, assertSafeProjectPath: f => f,
+      requireProjectYyp: () => path.join(root, "Test.yyp"),
+      getProjectResourceOrderPath: () => path.join(root, "Test.resource_order")
+    });
+    const deadline = new AbortController();
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    t.mock.method(AbortSignal, "timeout", ms => ms === TURN_TIMEOUT_MS ? deadline.signal : timeout(ms));
+    t.mock.method(registry.get("script_upsert"), "handler", (ctx, { fail }) => ctx.tx.write([relative], () => {
+      fs.writeFileSync(file, fail ? "unfinished" : "saved");
+      if (fail) throw new Error("deliberate tool failure");
+      return { ok: true };
+    }));
+    const events = {};
+    const res = Object.assign(new EventEmitter(), {
+      set() {}, flushHeaders() {}, end() {},
+      write(chunk) {
+        const [, name, json] = /^event: (.+)\ndata: (.+)/.exec(chunk);
+        events[name] = JSON.parse(json);
+      }
+    });
+    let rounds = 0;
+    t.mock.method(globalThis, "fetch", async () => {
+      if (!rounds++) return Response.json(modelResponse([false, true].map(fail => ({
+        functionCall: { name: "script_upsert", args: { fail } }
+      }))).data);
+      if (interruption === "timeout") deadline.abort();
+      if (interruption === "disconnect") { res.destroyed = true; res.emit("close"); }
+      if (interruption === "cancel") routes.get("/api/local/agent/cancel")(
+        { body: { requestId: events.started.requestId } }, { json() {} });
+      return Response.json({ error: "unavailable" }, { status: 503 });
+    });
+    await routes.get("/api/local/agent/chat")({
+      path: "/api/local/agent/chat", body: { prompt: "test", userMessageId: "test-user" },
+      get: key => key === "X-GMA-Gemini-Key" ? "fixture" : undefined
+    }, res);
+    assert.equal(events.tool.ok, false);
+    assert.match(events.tool.result, /deliberate tool failure/);
+    assert.equal(fs.readFileSync(file, "utf8"), "saved");
+    const result = events.error ?? recordInterrupted.mock.calls[0].arguments[1];
+    assert.ok(result.transactionId);
+    assert.equal(result.transactionId, events.checkpoint.transactionId);
+    assert.deepEqual(result.changedPaths, [relative]);
+    assert.deepEqual(refresh.mock.calls[0].arguments[0], [relative]);
+    const rollback = () => {
+      let status = 200;
+      routes.get("/api/local/agent/rollback")({ body: result }, { status(s) { status = s; return this; }, json() {} });
+      return status;
+    };
+    fs.writeFileSync(file, "manual edit");
+    assert.equal(rollback(), 409);
+    assert.equal(fs.readFileSync(file, "utf8"), "manual edit");
+    fs.writeFileSync(file, "saved");
+    assert.equal(rollback(), 200);
+    assert.equal(fs.readFileSync(file, "utf8"), "original");
+  });
+}
 
 test("long tool loops retain the tools, thought signatures and latest prompt count", async t => {
   t.mock.method(registry.get("project_overview"), "handler", async () => ({ ok: true }));
