@@ -1,0 +1,102 @@
+import { useEffect, useState } from "react";
+import { ArrowRight, ChevronRight, NotebookPen, RotateCw, Search, X } from "lucide-react";
+import PanelResizeHandle from "./PanelResizeHandle";
+
+const groups = [
+  ["게임 구성", [["concept", "게임 종류와 목표"], ["controls", "조작법"], ["progression", "진행 방식"], ["rules", "승리와 실패"]]],
+  ["제작 순서", [["assets", "스프라이트 · 3D 모델"], ["objects", "오브젝트 연결"], ["behaviors", "기능과 이벤트"], ["rooms", "룸 배치"]]],
+  ["이어서 할 일", [["questions", "결정할 사항"], ["next", "다음 작업"]]]
+];
+const defaultWidth = 320;
+const maxWidth = () => Math.min(580, Math.round(window.innerWidth * 0.42));
+
+export default function GamePlanPanel({ project, revision, onPlan, onClose }) {
+  const [width, setWidth] = useState(() => Math.min(580, Math.max(260, Number(localStorage.getItem("gm_plan_width")) || defaultWidth)));
+  const [plan, setPlan] = useState(null);
+  const [error, setError] = useState("");
+  const [retry, setRetry] = useState(0);
+  const [search, setSearch] = useState("");
+  const [collapsed, setCollapsed] = useState({});
+  useEffect(() => localStorage.setItem("gm_plan_width", String(width)), [width]);
+  useEffect(() => {
+    const controller = new AbortController();
+    async function load() {
+      try {
+        const response = await fetch("/api/local/agent/plan", { signal: controller.signal });
+        const data = await response.json();
+        if (!response.ok || !data.plan) throw new Error(data.error || "기획을 읽지 못했습니다.");
+        if (controller.signal.aborted) return;
+        setError("");
+        setPlan(data.plan);
+        if (!Object.keys(data.plan).length) setSearch("");
+      } catch (e) {
+        if (!controller.signal.aborted) setError(e.message);
+      }
+    }
+    void load();
+    return () => controller.abort();
+  }, [revision, retry]);
+
+  const empty = plan && !Object.keys(plan).length;
+  const query = search.trim().toLowerCase();
+  const matches = text => text.toLowerCase().includes(query);
+  const visible = groups.map(([group, sections]) => [group, sections.map(([key, label], i) => {
+    const items = plan?.[key] || [];
+    return { key, label, index: i + 1, items: matches(group) || matches(label) ? items : items.filter(matches) };
+  }).filter(section => section.items.length)]).filter(([, sections]) => sections.length);
+
+  return <aside aria-label="기획" style={{ width }}
+    className="flex min-h-0 max-w-[42vw] shrink-0 bg-[#282828] max-[1180px]:absolute max-[1180px]:inset-y-0 max-[1180px]:right-0 max-[1180px]:z-30 max-[1180px]:max-w-[95vw] max-[1180px]:shadow-2xl">
+    <PanelResizeHandle direction="right" width={width} defaultWidth={defaultWidth} minWidth={260}
+      maxWidth={maxWidth} label="기획 패널 너비" onWidthChange={setWidth} />
+    <div className="flex min-w-0 flex-1 flex-col">
+      <header className="flex items-center gap-2 border-b border-[#393939] px-3 py-3">
+        <NotebookPen size={16} className="shrink-0 text-[#65cf90]" />
+        <h2 className="shrink-0 text-sm font-semibold">기획</h2>
+        <span className="flex-1 truncate text-xs text-[#aaa]" title={project}>{project}</span>
+        <button type="button" onClick={onClose} title="기획 닫기" className="rounded p-1 text-[#aaa] hover:bg-[#414141]"><X size={15}/></button>
+      </header>
+      {error ? <div role="alert" className="p-4 text-xs leading-5 text-[#efb591]">{error}
+        <button onClick={() => setRetry(n => n + 1)} className="mt-2 flex items-center gap-1 text-[#ddd]"><RotateCw size={12}/> 다시 시도</button>
+      </div> : !plan ? <p className="p-4 text-xs text-[#aaa]">기획을 불러오는 중…</p> : <>
+        {!empty && <label className="mx-3 mt-3 flex items-center gap-2 rounded-[3px] border border-[#444] bg-[#202020] px-2 text-[#aaa] focus-within:border-[#489867]">
+          <Search size={14}/><input type="search" placeholder="기획 검색" aria-label="기획 검색" value={search}
+            onChange={e => setSearch(e.target.value)} className="h-8 min-w-0 flex-1 bg-transparent text-xs text-[#ddd] outline-none"/>
+        </label>}
+        <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-4 text-xs leading-5 [overflow-wrap:anywhere]">
+          {empty ? <div className="pt-5">
+            <h3 className="text-sm font-semibold">어떤 게임을 만들까요?</h3>
+            <p className="mt-2 text-[#bdbdbd]">Project Agent에 아이디어를 말하면 이곳에 게임 기획을 정리합니다.</p>
+            <ol className="my-5 space-y-3">
+              {["게임 종류와 목표, 조작법, 진행 방식", "스프라이트와 3D 모델", "오브젝트 연결과 기능 구현", "룸 배치와 검증"].map((text, i) =>
+                <li key={text} className="flex gap-3 text-[#ccc]"><span className="font-mono text-[#80c89b]">0{i+1}</span>{text}</li>)}
+            </ol>
+            <p className="border-l-2 border-[#528967] bg-[#222] px-3 py-2 text-[#bbb]">이전 대화가 있다면 “지금까지 이야기한 내용을 기획으로 정리해 줘”라고 요청하세요.</p>
+          </div> : visible.length ? visible.map(([group, sections]) =>
+            <section key={group} className="mt-5">
+              <h3 className="mb-1 border-b border-[#414141] pb-1.5 text-[11px] font-semibold tracking-wide text-[#78d69c]">{group}</h3>
+              {sections.map(({ key, label, index, items }) => {
+                const open = Boolean(query) || !collapsed[key];
+                return <div key={key}>
+                  <button type="button" aria-expanded={open} disabled={Boolean(query)}
+                    onClick={() => setCollapsed(old => ({ ...old, [key]: open }))}
+                    className="flex w-full items-center gap-1.5 rounded py-1.5 text-left font-semibold text-[#eee] enabled:hover:bg-[#353535]">
+                    <ChevronRight size={13} className={open ? "rotate-90 text-[#aaa]" : "text-[#aaa]"}/>
+                    {group === "제작 순서" && <span className="font-mono text-[11px] text-[#aaa]">0{index}</span>}{label}
+                  </button>
+                  {open && <ul className="mb-2 ml-5 space-y-1 text-[#c6c6c6]">{items.map(item =>
+                    <li key={item} className="whitespace-pre-wrap">{item}</li>)}</ul>}
+                </div>;
+              })}
+            </section>) : <p className="pt-5 text-center text-[#aaa]">검색 결과가 없습니다.</p>}
+        </div>
+        <footer className="border-t border-[#393939] p-3">
+          <button type="button" onClick={onPlan} title="Project Agent에서 기획만 모드로 대화하기"
+            className="flex w-full items-center justify-center gap-2 rounded-[3px] border border-[#417957] bg-[#253b2d] py-2 text-xs font-semibold text-[#93e3b0] hover:bg-[#304b39]">
+            {empty ? "기획 시작" : "기획 이어가기"} <ArrowRight size={14}/>
+          </button>
+        </footer>
+      </>}
+    </div>
+  </aside>;
+}

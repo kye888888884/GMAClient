@@ -1,6 +1,6 @@
 import { registerWorkspace, registerMetadata } from "./project/workspace.js";
 import { emptyRoom } from "./project/projectTemplate.js";
-import { cachePath, writeJsonAtomic } from "./project/projectCache.js";
+import { cachePath, gamePlanPath, writeJsonAtomic } from "./project/projectCache.js";
 import { chatWindow } from "./project/agentContext.js";
 import { isDeepStrictEqual } from "node:util";
 import { assetServerUrl, localPort, projectPath } from "./project/localConfig.js";
@@ -12193,10 +12193,16 @@ function executeLocalReadTool(name, args) {
 }
 
 const agentBusy = registerAgent(app, {
+  planChanged() { broadcast({ planRevision: randomUUID() }); },
   manager, gmCli, projectRoot, requireProjectYyp, getProjectResourceOrderPath,
   referencedTilesets: name => refreshReferencedOutputTilesets(name, true),
   assertSafeProjectPath, readFile: executeReadFile, crud: controllers.call, normalizeIncludedPath, includedTextExtensions,
   refresh(paths) {
+    if (paths.includes(gamePlanPath)) {
+      broadcast({ planRevision: randomUUID() });
+      paths = paths.filter(path => path !== gamePlanPath);
+      if (!paths.length) return;
+    }
     manager.initialize();
     resetSpriteCache();
     invalidateGmlProjectSymbols();

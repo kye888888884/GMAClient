@@ -276,7 +276,7 @@ function ResponseMeta({ turn }) {
   </div>;
 }
 
-export default function AgentTab({ initialPrompt = "", initialAttachedPaths = [], onConnectionSettings }) {
+export default function AgentTab({ planOnly, setPlanOnly, planRevision, initialPrompt = "", initialAttachedPaths = [], onConnectionSettings }) {
   const { authenticated, loading: checkingLogin } = useAuth();
   const [prompt, setPrompt] = useState("");
   const [projectMap, setProjectMap] = useState(null);
@@ -549,7 +549,7 @@ export default function AgentTab({ initialPrompt = "", initialAttachedPaths = []
     if (!compact && files.length > 20) return setMessage("첨부 파일은 한 번에 20개까지 선택할 수 있습니다.");
     const userId = `${Date.now()}-user`;
     if (!compact) {
-      setConversation(current => [...current, { role: "user", content: requestText, attachments: files, id: userId }]);
+      setConversation(current => [...current, { role: "user", content: requestText, attachments: files, planOnly, id: userId }]);
       setSuggestion(null);
     }
     setPrompt("");
@@ -569,7 +569,7 @@ export default function AgentTab({ initialPrompt = "", initialAttachedPaths = []
       const response = await geminiRequest(compact ? "/api/local/agent/compact" : "/api/local/agent/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json", "Accept": "text/event-stream" },
-        body: JSON.stringify({ thinkingLevel, chatHistory, ...(!compact && { prompt: requestText, attachedPaths: files }) }),
+        body: JSON.stringify({ thinkingLevel, chatHistory, ...(!compact && { prompt: requestText, attachedPaths: files, planOnly }) }),
         signal: controller.signal
       });
       if (!response.ok) throw new Error((await fetchJsonResponse(response)).error || "요청을 시작하지 못했습니다.");
@@ -590,6 +590,7 @@ export default function AgentTab({ initialPrompt = "", initialAttachedPaths = []
       controller.signal.throwIfAborted();
       addReply(result);
       setMessage(compact ? "다음 요청부터 요약을 사용합니다. 원래 대화와 롤백 기록은 유지됩니다."
+        : planOnly ? (result.transactionId ? "기획을 저장했습니다." : "이번 답변에서 기획은 변경되지 않았습니다.")
         : result.transactionId ? "변경 사항을 저장했습니다." : "");
     } catch (error) {
       const reply = error.name === "AbortError" ? "요청을 취소했습니다." : error.message;
@@ -920,6 +921,7 @@ export default function AgentTab({ initialPrompt = "", initialAttachedPaths = []
               </details>
             ) : turn.role === "user" ? (
               <div key={turn.id} className="ml-auto max-w-[85%] rounded-[4px] border border-[#46525E] bg-[#323A42] px-4 py-3">
+                {turn.planOnly && <p className="mb-1 text-[11px] text-[#98ddb3]">기획만</p>}
                 <p className="whitespace-pre-wrap text-sm text-[#E6E6E6]">{turn.content}</p>
                 {turn.attachments.length > 0 && (
                   <div className="mt-2 flex flex-wrap justify-end gap-1">
@@ -1324,6 +1326,12 @@ export default function AgentTab({ initialPrompt = "", initialAttachedPaths = []
                 <button type="button" onClick={() => togglePath(filePath)} title={`첨부 해제: ${filePath}`}><X size={11} /></button>
               </span>
             ))}
+            <button type="button" aria-pressed={planOnly} disabled={isLoading || isApplying}
+              onClick={() => { setPlanOnly(!planOnly); setMessage(""); }}
+              title="게임 파일은 수정하지 않고 기획 패널만 갱신합니다"
+              className="flex h-7 items-center gap-1.5 rounded-[3px] border border-[#494949] px-2 text-[11px] text-[#bbb] hover:bg-[#333] aria-pressed:border-[#46805a] aria-pressed:bg-[#233b2d] aria-pressed:text-[#8fe2ae] disabled:opacity-60">
+              <span className={planOnly ? "h-2 w-2 rounded-full bg-[#5CD68D]" : "h-2 w-2 rounded-full border border-[#888]"} />기획만
+            </button>
             <button ref={explorerButtonRef} type="button" onClick={toggleExplorer} className="flex h-7 items-center gap-1 rounded-[3px] border border-[#424242] bg-[#333333] px-2 text-[10px] text-[#B8B8B8] hover:text-[#DCDCDC]">
               <Plus size={12} /> 파일 첨부
             </button>
@@ -1331,11 +1339,11 @@ export default function AgentTab({ initialPrompt = "", initialAttachedPaths = []
               <FileCode2 size={12} /> 최근 수정 파일
             </button>
           </div>
-          <AgentComposer prompt={prompt} setPrompt={setPrompt} history={chatHistory} paths={requestAttachments}
+          <AgentComposer planOnly={planOnly} planRevision={planRevision} prompt={prompt} setPrompt={setPrompt} history={chatHistory} paths={requestAttachments}
             liveTokens={liveTokens} onSend={assist} onSettings={onConnectionSettings} onMessage={setMessage}
             ready={sessionHydrated} busy={isLoading} applying={isApplying}
             thinkingLevel={thinkingLevel} setThinkingLevel={setThinkingLevel} />
-          <p role="status" className="mt-2 min-h-4 text-[11px] text-[#aaa]">{message || "편집 요청은 즉시 저장됩니다. 답변에서 요청 전체를 되돌릴 수 있습니다."}</p>
+          <p role="status" className="mt-2 min-h-4 text-[11px] text-[#aaa]">{message || (planOnly ? "기획만 저장합니다. 게임을 구현하려면 ‘기획만’을 꺼 주세요." : "편집 요청은 즉시 저장됩니다. 답변에서 요청 전체를 되돌릴 수 있습니다.")}</p>
         </div>
       </footer>
       {libraryModalOpen && createPortal(

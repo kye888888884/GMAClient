@@ -3,7 +3,7 @@ import { Download, Image, Sparkles } from "lucide-react";
 
 import { pixelRequest, submitPixelJob, fetchImageCredits } from "./pixelJobs";
 
-export default function PixelArtTab({ baseUrl, apiKey, refreshJobs }) {
+export default function PixelArtTab({ baseUrl, apiKey }) {
   const [prompt, setPrompt] = useState("");
   const [size, setSize] = useState("128");
   const [style, setStyle] = useState("classic pixel art");
@@ -42,7 +42,6 @@ export default function PixelArtTab({ baseUrl, apiKey, refreshJobs }) {
         if (job.status === "error") throw new Error(job.log || "이미지 생성에 실패했습니다.");
         setMessage(job.status === "queued" ? "생성 대기 중..." : "이미지 생성 중...");
       }
-      refreshJobs();
     } catch (error) {
       setMessage(error.message);
     }

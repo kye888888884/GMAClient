@@ -10,6 +10,8 @@ export function cacheRelative(section) {
   return ".gm_cache/" + section;
 }
 
+export const gamePlanPath = cacheRelative("history") + "/game_plan.json";
+
 export function cachePath(root, section, ...parts) {
   const dir = path.join(root, cacheRelative(section));
   const target = path.resolve(dir, ...parts);

@@ -1,4 +1,4 @@
-import { cachePath } from "../projectCache.js";
+import { cachePath, gamePlanPath } from "../projectCache.js";
 import fs from "node:fs";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
@@ -18,7 +18,7 @@ export function safeRelative(relative) {
 }
 
 export function projectFile(ctx, relative) {
-  if (!allowed.test(safeRelative(relative))) throw new Error("도구가 접근할 수 없는 경로입니다.");
+  if (relative !== gamePlanPath && !allowed.test(safeRelative(relative))) throw new Error("도구가 접근할 수 없는 경로입니다.");
   const file = ctx.assertSafeProjectPath(path.join(ctx.projectRoot, relative));
   const stat = fs.lstatSync(file, { throwIfNoEntry: false });
   if (stat?.isFile() && stat.nlink !== 1) throw new Error("공유된 파일 링크는 지원하지 않습니다.");
@@ -102,6 +102,8 @@ export function transaction(ctx, owner) {
       }
       const dirs = new Set();
       for (const target of paths) {
+        // prepareCache owns the history directory. Never grant tools access to its other files.
+        if (target === gamePlanPath) continue;
         let dir = path.posix.dirname(target);
         while (dir !== "." && dir !== ".gm_cache" && !fs.existsSync(projectFile(ctx, dir))) {
           dirs.add(dir);

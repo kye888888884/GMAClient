@@ -15,6 +15,29 @@ const modelResponse = parts => ({
   usage: { promptTokens: 100, outputTokens: 10, totalTokens: 110 }
 });
 
+test("planning mode exposes only inspection and game design, and rejects undeclared writes", async t => {
+  const ctx = agentFixture();
+  const notify = t.mock.fn();
+  ctx.planChanged = notify;
+  const blocked = t.mock.method(registry.get("script_upsert"), "handler", async () => ({}));
+  t.mock.method(registry.get("game_plan_update"), "handler", async () => ({ updated: true }));
+  const result = await runAgent(ctx, { prompt: "기획 정리", planOnly: true }, () => {}, async ({ contents, tools }) => {
+    const { planOnly, gamePlan } = JSON.parse(contents[0].parts[0].text);
+    assert.equal(planOnly, true);
+    assert.deepEqual(gamePlan, {});
+    const names = tools[0].functionDeclarations.map(d => d.name);
+    assert.ok(names.includes("project_overview") && names.includes("game_plan_update"));
+    assert.ok(names.every(name => name === "game_plan_update" || registry.get(name).readOnly));
+    return contents.length === 1 ? modelResponse([
+      { functionCall: { name: "game_plan_update", args: { controls: ["WASD"] } } },
+      { functionCall: { name: "script_upsert", args: {} } }
+    ]) : modelResponse([{ text: "완료" }]);
+  });
+  assert.equal(notify.mock.callCount(), 1);
+  assert.equal(blocked.mock.callCount(), 0);
+  assert.deepEqual(result.toolTrace.map(t => t.ok), [true, false]);
+});
+
 test("long tool loops retain the tools, thought signatures and latest prompt count", async t => {
   t.mock.method(registry.get("project_overview"), "handler", async () => ({ ok: true }));
   let round = 0;

@@ -40,12 +40,12 @@ import {
   Sparkles,
   FolderOpen
 } from "lucide-react";
-import JobQueuePanel from "./components/JobQueuePanel";
+import GamePlanPanel from "./components/GamePlanPanel";
 import CodeEditorSettingsPanel from "./components/CodeEditorSettingsPanel";
 import GeminiSettings from "./components/GeminiSettings";
 import { saveGeminiSettings } from "./auth/gemini";
 import { useAuth } from "./auth/AuthContext";
-import { assetRequest, centralUrl } from "./auth/remote";
+import { centralUrl } from "./auth/remote";
 import AuthHeader from "./components/AuthHeader";
 import { formatGmFileLabel } from "./utils/gmFileLabel";
 
@@ -181,14 +181,15 @@ function Editor({ workspace, switchProject }) {
   );
   const [apiKey, setApiKey] = useState(() => localStorage.getItem("gm_asset_apiKey") || "");
   const [showSettings, setShowSettings] = useState(false);
-  const [online, setOnline] = useState(false);
-  const [rejected, setRejected] = useState(false);
-  const [jobs, setJobs] = useState([]);
+  const planModeKey = "gm_plan_only_" + workspace.workspaceId;
+  const [planOnly, setPlanOnly] = useState(() => sessionStorage.getItem(planModeKey) === "true");
+  useEffect(() => sessionStorage.setItem(planModeKey, String(planOnly)), [planModeKey, planOnly]);
+  const [planRevision, setPlanRevision] = useState("");
   const [syncStatus, setSyncStatus] = useState("Synchronizing...");
   const [recentFile, setRecentFile] = useState("");
   const [gmCliStatus, setGmCliStatus] = useState(null);
   const [leftOpen, setLeftOpen] = useState(() => localStorage.getItem("gm_studio_leftOpen") !== "false");
-  const [rightOpen, setRightOpen] = useState(() => (localStorage.getItem("gm_studio_rightOpen") ?? String(window.innerWidth > 1440)) !== "false");
+  const [rightOpen, setRightOpen] = useState(() => (localStorage.getItem("gm_studio_planOpen") ?? String(window.innerWidth >= 1180)) !== "false");
   const [gameStatus, setGameStatus] = useState({ status: "idle", lastExitCode: null, pid: null });
   const [gameLogs, setGameLogs] = useState([]);
   const [cleaning, setCleaning] = useState(false);
@@ -222,10 +223,9 @@ function Editor({ workspace, switchProject }) {
   const previousLogsRef = useRef([]);
 
   const baseUrl = serverUrl.trim().replace(/\/+$/, "");
-  const canPoll = !rejected && (baseUrl === centralUrl ? authenticated : Boolean(apiKey && apiKey !== "dev-api-key" && baseUrl));
 
   useEffect(() => localStorage.setItem("gm_studio_leftOpen", String(leftOpen)), [leftOpen]);
-  useEffect(() => localStorage.setItem("gm_studio_rightOpen", String(rightOpen)), [rightOpen]);
+  useEffect(() => localStorage.setItem("gm_studio_planOpen", String(rightOpen)), [rightOpen]);
   useEffect(() => localStorage.setItem("gm_studio_outputOpen", String(outputOpen)), [outputOpen]);
   useEffect(() => localStorage.setItem("gm_studio_activeTab", activeTab), [activeTab]);
 
@@ -239,38 +239,15 @@ function Editor({ workspace, switchProject }) {
     setApiKey(key);
     localStorage.setItem("gm_asset_serverUrl", url);
     localStorage.setItem("gm_asset_apiKey", key);
-    setRejected(false);
     setShowSettings(false);
   }
 
-  async function refresh(signal) {
-    if (!canPoll) return;
-    try {
-      const response = await assetRequest(baseUrl, apiKey, "/api/jobs", { signal, priority: "low" });
-      if (!response.ok) throw Object.assign(new Error("작업 목록 조회 실패"), { status: response.status });
-      const data = await response.json();
-      if (signal?.aborted) return;
-      setOnline(true);
-      setJobs(Array.isArray(data.jobs) ? data.jobs : []);
-    } catch (error) {
-      if (signal?.aborted) return;
-      setOnline(false);
-      if (error.status === 401) {
-        setJobs([]);
-        if (baseUrl !== centralUrl) setRejected(true);
-      }
-      if (signal) throw error;
-    }
+  async function startPlanning() {
+    if (activeTab !== "agent" && !await beforeChange()) return;
+    activateTab("agent");
+    setPlanOnly(true);
+    if (window.innerWidth < 1180) setRightOpen(false);
   }
-
-  useEffect(() => {
-    if (!canPoll) {
-      setOnline(false);
-      setJobs([]);
-      return;
-    }
-    return pollVisible(refresh, 1000);
-  }, [canPoll, baseUrl, apiKey]);
 
   useEffect(() => pollVisible(async signal => {
     const status = await backgroundJson("/api/local/gm-cli/status", signal);
@@ -280,6 +257,7 @@ function Editor({ workspace, switchProject }) {
   useEffect(() => subscribeProject(state => {
     if (state.workspaceId !== workspace.workspaceId) { setStale(true); return; }
     publishAgentChange(state);
+    if (state.planRevision) setPlanRevision(state.planRevision);
     setSyncStatus(state.status === "synchronized" ? "동기화됨" : state.status);
     setRecentFile(state.recentlyModified?.[0] || "");
   }, () => setSyncStatus("동기화 대기 중")), []);
@@ -474,9 +452,7 @@ function Editor({ workspace, switchProject }) {
   }
 
   const spriteActions = useStableHandlers({ attachSpriteToAgent, openSpriteEditor });
-  const { refreshJobs } = useStableHandlers({ refreshJobs: () => refresh() });
   const activeTabMeta = tabs.find((tab) => tab.id === activeTab) || tabs[0];
-  const activityCount = jobs.filter((job) => job.status === "done" || job.status === "running" || job.status === "queued" || job.status === "processing").length;
 
   return (
     <div className="h-screen overflow-hidden bg-[#1B1B1B] text-[#DCDCDC] flex flex-col">
@@ -550,20 +526,10 @@ function Editor({ workspace, switchProject }) {
             <span className="mr-1.5 inline-block h-1.5 w-1.5 rounded-full bg-[#36A364]" />
             gm-cli {gmCliStatus?.available ? `ready · ${gmCliStatus.version}` : "unavailable"}
           </div>
-          <div className="flex items-center gap-2 rounded-[2px] border border-[#424242] bg-[#2B2B2B] px-3 py-1.5 text-xs text-[#9E9E9E]">
-            <span className={`h-1.5 w-1.5 rounded-full ${!canPoll ? "bg-[#aaa]" : online ? "bg-[#36A364]" : "bg-[#BE4141]"}`} />
-            {!canPoll ? checkingLogin ? "연결 확인 중" : baseUrl === centralUrl ? "작업 목록 · 로그인 필요" : "API 키 확인 필요" : online ? "Server online" : "Server offline"}
-          </div>
-          <button
-            type="button"
-            onClick={() => setRightOpen((open) => !open)}
-            className="relative grid h-9 w-9 place-items-center rounded-[3px] border border-[#424242] bg-[#333333] text-[#9E9E9E] hover:bg-[#3D3D3D] hover:text-[#DCDCDC]"
-            title={rightOpen ? "ACTIVITY 패널 접기" : "ACTIVITY 패널 펼치기"}
-          >
-            {rightOpen ? <PanelRightClose size={17} /> : <PanelRightOpen size={17} />}
-            {!rightOpen && activityCount > 0 && (
-              <span className="absolute -right-1 -top-1 grid min-w-4 place-items-center rounded-[2px] bg-[#2D8A56] px-1 text-[9px] font-bold text-white">{activityCount}</span>
-            )}
+          <button type="button" onClick={() => setRightOpen(open => !open)} aria-expanded={rightOpen}
+            title={rightOpen ? "기획 패널 접기" : "기획 패널 펼치기"}
+            className="flex h-9 items-center gap-2 rounded-[3px] border border-[#424242] bg-[#333] px-3 text-xs hover:bg-[#3D3D3D] aria-expanded:border-[#407b56] aria-expanded:text-[#83dfa7]">
+            {rightOpen ? <PanelRightClose size={16} /> : <PanelRightOpen size={16} />} 기획
           </button>
           <button onClick={() => setShowSettings(true)} className="grid h-9 w-9 place-items-center rounded-[3px] border border-[#424242] bg-[#333333] text-[#9E9E9E] hover:bg-[#3D3D3D] hover:text-[#DCDCDC]" title="Settings">
             <Settings size={17} />
@@ -572,7 +538,7 @@ function Editor({ workspace, switchProject }) {
       </header>
 
       <div className="flex min-h-0 flex-1 flex-col">
-        <div className="flex min-h-0 flex-1">
+        <div className="relative flex min-h-0 flex-1">
         <aside className={`flex shrink-0 flex-col overflow-hidden border-r border-[#141414] bg-[#282828] transition-all duration-200 ${leftOpen ? "w-[210px] p-2" : "w-14 p-2"}`}>
           {leftOpen ? (
             <div className="mb-2 flex h-9 items-center justify-between px-1">
@@ -634,11 +600,11 @@ function Editor({ workspace, switchProject }) {
           <div className={activeTab === "sequences" ? "h-full w-full min-w-0 overflow-hidden" : "hidden h-full w-full min-w-0"}><WorkspaceTab component={SequencesTab} active={activeTab === "sequences"} /></div>
           <div className={activeTab === "models3d" ? "h-full w-full min-w-0 overflow-hidden" : "hidden h-full w-full min-w-0"}><WorkspaceTab component={Models3DTab} active={activeTab === "models3d"} flushRef={modelFlush} /></div>
           <div className={activeTab === "rooms" ? "h-full" : "hidden h-full"}><WorkspaceTab component={RoomsTab} active={activeTab === "rooms"} flushRef={roomFlush} /></div>
-          {PIXEL_ART_TAB_ENABLED && <div className={activeTab === "pixel" ? "h-full" : "hidden h-full"}><WorkspaceTab component={PixelArtTab} active={activeTab === "pixel"} baseUrl={baseUrl} apiKey={apiKey} refreshJobs={refreshJobs} {...spriteActions} /></div>}
-          <div className={activeTab === "agent" ? "h-full" : "hidden h-full"}><WorkspaceTab component={AgentTab} active={activeTab === "agent"} initialPrompt={agentPrompt} initialAttachedPaths={agentInitialAttachedPaths} onConnectionSettings={() => setShowSettings(true)} /></div>
+          {PIXEL_ART_TAB_ENABLED && <div className={activeTab === "pixel" ? "h-full" : "hidden h-full"}><WorkspaceTab component={PixelArtTab} active={activeTab === "pixel"} baseUrl={baseUrl} apiKey={apiKey} {...spriteActions} /></div>}
+          <div className={activeTab === "agent" ? "h-full" : "hidden h-full"}><WorkspaceTab component={AgentTab} planOnly={planOnly} setPlanOnly={setPlanOnly} planRevision={planRevision} active={activeTab === "agent"} initialPrompt={agentPrompt} initialAttachedPaths={agentInitialAttachedPaths} onConnectionSettings={() => setShowSettings(true)} /></div>
         </main>
 
-        <JobQueuePanel jobs={jobs} baseUrl={baseUrl} open={rightOpen} />
+        {rightOpen && <GamePlanPanel project={workspace.activeProject.name} revision={planRevision} onPlan={startPlanning} onClose={() => setRightOpen(false)} />}
         </div>
 
         {outputOpen && (
