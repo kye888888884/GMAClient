@@ -252,6 +252,10 @@ function ToolCards({ trace, restored = false, stopped = false }) {
             {tool.ok == null ? stopped ? "중단" : "실행 중" : !tool.ok ? "실패" : restored ? "실행 기록" : tool.saved ? "저장" : "완료"}
           </span> · <code>{tool.name}</code> {tool.ms != null && <span className="text-[#999]"> · {tool.ms} ms</span>}
         </summary>
+        {tool.image?.data && <figure className="mx-2 mb-3">
+          <img className="max-w-full rounded" src={"data:image/png;base64,"+tool.image.data} alt={tool.image.label}/>
+          <figcaption className="mt-1 text-[#bbb]">{tool.image.label}</figcaption>
+        </figure>}
         {[["입력",tool.args ?? tool.argsSummary],["결과",tool.result ?? tool.resultSummary]].map(([label, value]) =>
           value && <div className="mx-2 mb-2" key={label}>
             <span className="text-[#AAAAAA]">{label}</span>
@@ -283,6 +287,7 @@ function ResponseMeta({ turn }) {
 
 export default function AgentTab({ planOnly, setPlanOnly, planRevision, initialPrompt = "", initialAttachedPaths = [], onConnectionSettings }) {
   const [compile, setCompile] = useState(false);
+  const [playtest, setPlaytest] = useState(false);
   const { authenticated, loading: checkingLogin } = useAuth();
   const [prompt, setPrompt] = useState("");
   const [projectMap, setProjectMap] = useState(null);
@@ -567,6 +572,7 @@ export default function AgentTab({ planOnly, setPlanOnly, planRevision, initialP
     const userId = `${Date.now()}-user`;
     if (!compact) {
       setCompile(false);
+      setPlaytest(false);
       setConversation(current => [...current, { role: "user", content: requestText, attachments: files, planOnly, id: userId }]);
       setSuggestion(null);
     }
@@ -590,7 +596,7 @@ export default function AgentTab({ planOnly, setPlanOnly, planRevision, initialP
       const response = await geminiRequest(compact ? "/api/local/agent/compact" : "/api/local/agent/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json", "Accept": "text/event-stream" },
-        body: JSON.stringify({ thinkingLevel, chatHistory, ...(!compact && { prompt: requestText, attachedPaths: files, planOnly, compile:compile && !planOnly, userMessageId: userId }) }),
+        body: JSON.stringify({ thinkingLevel, chatHistory, ...(!compact && { prompt: requestText, attachedPaths: files, planOnly, compile:compile && !planOnly, playtest:playtest && !planOnly, userMessageId: userId }) }),
         signal: controller.signal
       });
       if (!response.ok) throw new Error((await fetchJsonResponse(response)).error || "요청을 시작하지 못했습니다.");
@@ -1363,6 +1369,11 @@ export default function AgentTab({ planOnly, setPlanOnly, planRevision, initialP
               <span className={planOnly ? "h-2 w-2 rounded-full bg-[#5CD68D]" : "h-2 w-2 rounded-full border border-[#888]"} />기획만
             </button>
             {!planOnly && <label className="flex h-7 items-center gap-1.5 px-1 text-[11px] text-[#bbb]"
+              title="이번 요청에서 변경된 코드까지 임시 복사본으로 실행합니다. 신뢰하는 게임에만 사용하세요.">
+              <input type="checkbox" className="accent-[#368856]" disabled={isLoading || isApplying} checked={playtest}
+                onChange={e=>setPlaytest(e.target.checked)} />플레이 검사
+            </label>}
+            {!planOnly && <label className="flex h-7 items-center gap-1.5 px-1 text-[11px] text-[#bbb]"
               title="게임 파일 변경 후 로컬 gm-cli로 Windows VM 컴파일을 검사합니다. 신뢰하는 프로젝트에만 사용하세요.">
               <input type="checkbox" className="accent-[#368856]" disabled={isLoading || isApplying} checked={compile}
                 onChange={e=>setCompile(e.target.checked)} />VM 컴파일
@@ -1374,7 +1385,8 @@ export default function AgentTab({ planOnly, setPlanOnly, planRevision, initialP
               <FileCode2 size={12} /> 최근 수정 파일
             </button>
           </div>
-          <AgentComposer planOnly={planOnly} planRevision={planRevision} prompt={prompt} setPrompt={setPrompt} history={chatHistory} paths={requestAttachments}
+          {playtest && !planOnly && <p className="mb-2 text-xs text-[#e2b678]">신뢰하는 게임만 선택하세요. 변경된 코드가 PC에서 실행되며 게임 저장 데이터에 영향을 줄 수 있습니다. 화면 2장은 채팅에 저장되며 BYOK는 이미지와 측정값을, 서버 요청은 측정값을 Gemini에 보냅니다.</p>}
+          <AgentComposer playtest={playtest} planOnly={planOnly} planRevision={planRevision} prompt={prompt} setPrompt={setPrompt} history={chatHistory} paths={requestAttachments}
             liveTokens={liveTokens} onSend={assist} onSettings={onConnectionSettings} onMessage={setMessage}
             ready={sessionHydrated} busy={isLoading} applying={isApplying}
             thinkingLevel={thinkingLevel} setThinkingLevel={setThinkingLevel} />

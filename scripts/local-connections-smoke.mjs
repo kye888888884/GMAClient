@@ -11,6 +11,58 @@ import { TURN_TIMEOUT_MS } from "../project/agentConfig.js";
 import { registry } from "../project/mcpTools/index.js";
 import { chatWindow, contextHistory } from "../project/agentContext.js";
 
+test("sphere preview and editable mesh have identical outward geometry", async () => {
+  const {buildMeshes,compileMeshes,newPart}=await import("../src/components/models3d/geometry.js");
+  const {toEditable}=await import("../src/components/models3d/editableMesh.js");
+  const {renderModel,previewImage}=await import("../project/agentVisual.js");
+  const {Vector3}=await import("three");
+  for (const segments of [4,16,23,64]) {
+    const part={...newPart("Sphere"),segments};
+    let original;
+    for (const edit of [false,true]) {
+      if (edit) part.editableMesh=toEditable(part);
+      const meshes=buildMeshes({parts:[part]});
+      const geometry=meshes[0].geometry;
+      const {position}=geometry.attributes;
+      for (let i=0;i<position.count;i+=3) {
+        const [a,b,c]=[0,1,2].map(j=>new Vector3().fromBufferAttribute(position,i+j));
+        assert.ok(b.sub(a).cross(c.sub(a)).dot(a)>0);
+      }
+      const r=renderModel(compileMeshes(meshes,{}));
+      assert.equal(r.triangleCount,2*segments*(Math.ceil(segments/2)-1));
+      assert.ok(r[previewImage].data.startsWith("iVBOR"));
+      if (edit) assert.deepEqual(r.views.front.silhouette,original);
+      original=r.views.front.silhouette;
+      geometry.dispose();
+    }
+  }
+});
+
+test("playtest is opt-in, unavailable in plan mode, once per turn, and images stay out of server payloads", async t => {
+  const {compareFrames}=await import("../project/agentPlaytest.js");
+  const tool=registry.get("game_playtest");
+  await assert.rejects(tool.handler(agentFixture()),/플레이 검사/);
+  const testImage=compareFrames([Buffer.alloc(128*72*4),Buffer.alloc(128*72*4,200)]);
+  assert.equal(testImage.changedPixels,128*72);
+  const mocked=t.mock.method(tool,"handler",async ctx=>{
+    assert.equal(ctx.playtestAuthorized,true);
+    return testImage;
+  });
+  for (const [planOnly,playtest,vision] of [[false,false,false],[true,true,true],[false,true,false],[false,true,true]]) {
+    const enabled=!planOnly && playtest;
+    const result=await runAgent({...agentFixture(),vision},{prompt:"플레이 검사",planOnly,playtest},()=>{},async ({tools,contents})=>{
+      assert.equal(tools[0].functionDeclarations.some(d=>d.name===tool.name),enabled);
+      if (contents.length===1) return modelResponse([1,2].map(()=>({functionCall:{name:tool.name,args:{}}})));
+      assert.equal(contents.at(-1).parts.some(p=>p.inlineData),enabled&&vision);
+      assert.equal(JSON.stringify(contents).includes("iVBOR"),enabled&&vision);
+      return modelResponse([{text:"확인"}]);
+    });
+    assert.deepEqual(result.toolTrace.map(item=>item.ok),[enabled,false]);
+    assert.equal(!!result.toolTrace[0].image,enabled);
+  }
+  assert.equal(mocked.mock.callCount(),2);
+});
+
 test("dependency graph distinguishes local IDs, inferred symbols, stale models and missing references", async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(),"gma-graph-"));
   t.after(()=>fs.rmSync(root,{recursive:true,force:true,maxRetries:5}));

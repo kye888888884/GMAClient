@@ -20,9 +20,9 @@ export function validateModel(input, sourceBytes) {
       !Number.isSafeInteger(f.size) || f.size < 0) || files.reduce((n,f) => n + f.size, 0) !== sourceBytes ||
       (mode === "import") !== (sourceBytes > 0)) invalid("원본 파일을 확인하세요.");
   if (!Array.isArray(parts) || parts.length > 5000 || parts.some(p =>
-      !p || !["Box","Plane","Ramp","Cylinder"].includes(p.type) || typeof p.name !== "string" ||
+      !p || !["Box","Plane","Ramp","Cylinder","Sphere"].includes(p.type) || typeof p.name !== "string" ||
       !Number.isInteger(p.materialSlot) || p.materialSlot < 0 || !Number.isInteger(p.segments) ||
-      p.segments < 3 || p.segments > 256 || ![p.x,p.y,p.z,p.rotX,p.rotY,p.rotZ,p.minT].every(Number.isFinite) ||
+      (p.type==="Sphere" && (p.segments<4 || p.segments>64)) || p.segments < 3 || p.segments > 256 || ![p.x,p.y,p.z,p.rotX,p.rotY,p.rotZ,p.minT].every(Number.isFinite) ||
       ![p.width,p.depth,p.height,p.texSize].every(n => Number.isFinite(n) && n > 0))) invalid("파츠 설정을 확인하세요.");
   if (!materials || typeof materials !== "object" || Array.isArray(materials) ||
       Object.values(materials).some(m => !m || typeof m !== "object" ||

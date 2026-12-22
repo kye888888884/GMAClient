@@ -49,7 +49,7 @@ function Parts({model,change,index,select,selection,objectSelection}) {
   return <>
     <h3>Block Builder <small>{parts.length}</small></h3>
     <div className="m3-line m3-add">
-      {["Box","Plane","Ramp","Cylinder"].map(type=><button key={type} onClick={()=>add(newPart(type,parts.length))}>+ {type}</button>)}
+      {["Box","Plane","Ramp","Cylinder","Sphere"].map(type=><button key={type} onClick={()=>add(newPart(type,parts.length))}>+ {type}</button>)}
     </div>
     <div className="m3-parts">{parts.map((item,i)=>
       <div key={i} className="m3-line" aria-current={selection.objects.includes(i)}>
@@ -71,7 +71,7 @@ function Parts({model,change,index,select,selection,objectSelection}) {
         {["x","y","z","width","depth","height","rotX","rotY","rotZ"].map((key,i)=>
           <Field key={key} label={key} value={part[key]} onCommit={n=>update({[key]:n})}
             min={i>=3 && i<6 ? 0.01 : undefined}/>)}
-        {part.type === "Cylinder" && !part.editableMesh && <Field label="Segments" integer min={3} max={256} value={part.segments} onCommit={segments=>update({segments})}/>}
+        {["Cylinder","Sphere"].includes(part.type) && !part.editableMesh && <Field label="Segments" integer min={part.type==="Sphere"?4:3} max={part.type==="Sphere"?64:256} value={part.segments} onCommit={segments=>update({segments})}/>}
       </div>
       <Toggle value={part.texRepeat} onChange={texRepeat=>update({texRepeat})}>UV 타일링</Toggle>
       <div className="m3-fields">

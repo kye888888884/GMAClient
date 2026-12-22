@@ -15,6 +15,24 @@ export function toEditable(part) {
   } else if (part.type==="Ramp") {
     vertices=[...ring(-z),[x,y,z],[-x,y,z]];
     polygons=[[3,2,1,0],[2,3,5,4],[0,1,4,5],[1,2,4],[5,3,0]];
+  } else if (part.type==="Sphere") {
+    // Use the same longitude, latitude and triangle diagonal as SphereGeometry.
+    const n=part.segments, rows=Math.ceil(n/2);
+    vertices=[[0,z,0]];
+    polygons=[];
+    for (let j=1;j<rows;j++) {
+      const theta=Math.PI*j/rows;
+      for (let i=0;i<n;i++) {
+        const phi=2*Math.PI*i/n;
+        vertices.push([-x*Math.cos(phi)*Math.sin(theta),z*Math.cos(theta),y*Math.sin(phi)*Math.sin(theta)]);
+      }
+    }
+    const bottom=vertices.push([0,-z,0])-1;
+    const at=(j,i)=>j===0 ? 0 : j===rows ? bottom : 1+(j-1)*n+i%n;
+    for (let j=0;j<rows;j++) for (let i=0;i<n;i++) {
+      const a=at(j,i+1), b=at(j,i), c=at(j+1,i), d=at(j+1,i+1);
+      polygons.push(j===0 ? [b,c,d] : j===rows-1 ? [a,b,d] : [b,c,d,a]);
+    }
   } else if (part.type==="Cylinder") {
     const n=part.segments;
     vertices=[];
@@ -32,7 +50,7 @@ export function toEditable(part) {
     vertices=[...ring(-z),...ring(z)];
     polygons=[[3,2,1,0],[4,5,6,7],[0,1,5,4],[1,2,6,5],[2,3,7,6],[3,0,4,7]];
   }
-  if (part.type!=="Plane") vertices=vertices.map(([a,b,c])=>[a,-c,b]);
+  if (part.type!=="Plane" && part.type!=="Sphere") vertices=vertices.map(([a,b,c])=>[a,-c,b]);
   return {vertices,faces:polygons.map(indices=>({indices,materialSlot:part.materialSlot}))};
 }
 

@@ -81,7 +81,7 @@ function geminiSchema(schema) {
 
 export function declarations(tools) {
   return tools.map(({ name, description, inputSchema, readOnly }) => ({
-    name, description: (readOnly ? "[조회] " : "[편집 가능] ") + description, parametersJsonSchema: geminiSchema(inputSchema)
+    name, description: (name==="game_playtest" ? "[게임 실행] " : readOnly ? "[조회] " : "[편집 가능] ") + description, parametersJsonSchema: geminiSchema(inputSchema)
   }));
 }
 

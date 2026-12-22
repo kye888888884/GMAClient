@@ -9,6 +9,7 @@ import { gamePlanUpdate, readGamePlan, taskProgress } from "./mcpTools/gamePlan.
 import { validateDocument } from "./mcpTools/registry.js";
 import { validateProject, validationText } from "./mcpTools/validation.js";
 import { gamePlanPath } from "./projectCache.js";
+import { previewImage } from "./agentVisual.js";
 import { projectFile, rollbackTransaction, transaction } from "./mcpTools/transaction.js";
 
 function preview(value, limit = 2400) {
@@ -82,8 +83,10 @@ export async function runAgent(ctx, body, emit, generate = callGeminiGenerateCon
   const input = contextMessage(ctx, body);
   if (input.gamePlan?.tasks?.length) input.taskProgress = await taskProgress(ctx,input.gamePlan.tasks);
   const groups = chooseGroups(body,input);
+  let playStarted = false;
   const contents = [{ role: "user", parts: [{ text: JSON.stringify(input) }] }];
   const trace = [];
+  let imageBytes = 0;
   let validation, checkedRevision, repairs = 0;
   const usage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
   for (let step = 1; ; step++) {
@@ -139,6 +142,7 @@ export async function runAgent(ctx, body, emit, generate = callGeminiGenerateCon
     // Preserve the model's complete turn including thought signatures and ordered parallel calls.
     contents.push(content);
     const parts = [];
+    const images = [];
     for (const call of calls) {
       ctx.signal.throwIfAborted();
       const tool = registry.get(call.name);
@@ -157,8 +161,19 @@ export async function runAgent(ctx, body, emit, generate = callGeminiGenerateCon
         }
         const group = groupOf(call.name);
         if (group !== "core" && !groups.has(group)) throw new Error("load_tool_group으로 추가하세요. " + group);
+        if (group==="play") {
+          if (input.planOnly || body.playtest!==true || playStarted || repairs) throw Error("플레이 검사는 허용한 요청당 한 번만 가능합니다.");
+          playStarted = true;
+          emit("status",{phase:"play",message:"임시 프로젝트에서 Windows VM 실행 및 두 프레임 검사 중…"});
+        }
         const previous = ctx.tx.revision;
-        const result = await tool.handler(ctx, call.args);
+        const result = await tool.handler(group==="play" ? {...ctx,playtestAuthorized:true} : ctx, call.args);
+        const image = result?.[previewImage];
+        if (image && imageBytes + image.data.length <= 400000) {
+          imageBytes += image.data.length;
+          item.image = image;
+          if (ctx.vision) images.push({inlineData:{mimeType:"image/png",data:image.data}});
+        }
         if (tool === loadTools) for (const group of result.groups) groups.add(group);
         if (ctx.tx.revision !== previous) {
           item.saved = true;
@@ -176,7 +191,7 @@ export async function runAgent(ctx, body, emit, generate = callGeminiGenerateCon
       trace.push(item);
       parts.push({ functionResponse: { name: call.name, ...(call.id ? { id: call.id } : {}), response } });
     }
-    contents.push({ role: "user", parts });
+    contents.push({ role: "user", parts:[...parts,...images] });
   }
 }
 
@@ -245,7 +260,7 @@ export function registerAgent(app, services) {
     };
     try {
       const execute = compact ? compactAgent : runAgent;
-      const result = await execute({ ...base, tx, signal, owner }, req.body, emit,
+      const result = await execute({ ...base, tx, signal, owner, vision:Boolean(connection.apiKey) }, req.body, emit,
         options => callGeminiGenerateContentWithUsage({ ...options, ...connection }));
       signal.throwIfAborted();
       const warning = refresh();

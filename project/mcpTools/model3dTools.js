@@ -10,6 +10,7 @@ import { identifier, tool } from "./registry.js";
 import { dataOf, num, optional, uint } from "./resources.js";
 import { projectFile } from "./transaction.js";
 import { describePart, operate, orientedMesh } from "./model3dMesh.js";
+import { renderModel } from "../agentVisual.js";
 
 const name = z.string().min(1).max(80);
 const partName = z.string().min(1).max(100);
@@ -18,7 +19,7 @@ const vec = z.array(num).length(3);
 const ids = z.array(uint).min(1).max(1024);
 const common = { ...optional("x y z rotX rotY rotZ"), texRepeat:z.boolean().optional(), texSize:num.positive().optional(),
   minT:num.nonnegative().optional(),materialSlot:slot.optional() };
-const part = z.strictObject({name:partName,type:z.enum(["Box","Plane","Ramp","Cylinder"]),
+const part = z.strictObject({name:partName,type:z.enum(["Box","Plane","Ramp","Cylinder","Sphere"]),
   ...common,...optional("width height depth",num.positive()),segments:uint.min(3).max(256).optional()});
 const bevel = {width:num.positive(),segments:uint.min(1).max(8).optional()};
 const operation = z.discriminatedUnion("type",[
@@ -134,6 +135,11 @@ async function compile(ctx,model,limit) {
 }
 
 export const model3dTools = [
+  tool("model3d_preview","컴파일한 GMVB의 정면·위·사선 형상과 윤곽(# 내부, + 경계, . 배경) 검사. 텍스처 제외.",{name},null,async (ctx,{name})=>{
+    const row=(await list(ctx)).find(m=>m.name===name);
+    if (row?.state!=="built") throw Error("최신 모델을 먼저 컴파일하세요.");
+    return renderModel(existingBinary(ctx,name));
+  }),
   tool("model3d_ensure_runtime","두 GMA 스크립트, 프롭과 카메라 확인 및 안전한 설치·갱신. 사용자 수정은 보호.",{},
     () => templates.map(t => t.dir),async ctx => {
       const status = await runtime(ctx);
@@ -154,7 +160,7 @@ export const model3dTools = [
     return {name,mode:model.mode,materials:model.materials,...stats,partCount:model.parts.length,
       parts:model.parts.slice(offset,offset+100).map(({editableMesh,...p})=>({...p,editable:!!editableMesh}))};
   }),
-  tool("model3d_create_block_model","GM 단위로 블록 파츠 생성. 중심 좌표 +X 오른쪽, -Y 위, -Z 앞. width=X height=Y depth=Z, 회전은 도. 기존 모델에는 append=true로 추가.",{
+  tool("model3d_create_block_model","GM 단위로 블록 파츠 생성. 공은 Sphere, 지름을 세 축에 동일하게 지정. Sphere segments는 4~64, 4의 배수 권장. 중심 좌표 +X 오른쪽, -Y 위, -Z 앞. width=X height=Y depth=Z, 회전은 도. 기존 모델에는 append=true로 추가.",{
     name,parts:z.array(part).min(1).max(500),append:z.boolean().optional()
   },writes,async (ctx,{name,parts,append}) => {
     const model = await load(ctx,name,true);

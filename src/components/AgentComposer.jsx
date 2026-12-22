@@ -11,7 +11,7 @@ const commands = [
 ];
 const number = n => n.toLocaleString("ko-KR");
 
-function ContextMeter({ planOnly, planRevision, history, paths, prompt, busy, liveTokens, open, setOpen }) {
+function ContextMeter({ playtest, planOnly, planRevision, history, paths, prompt, busy, liveTokens, open, setOpen }) {
   const [estimate, setEstimate] = useState(null);
   const files = JSON.stringify(paths);
   useTabEffect(() => {
@@ -21,14 +21,14 @@ function ContextMeter({ planOnly, planRevision, history, paths, prompt, busy, li
       try {
         const response = await fetch("/api/local/agent/context", {
           method: "POST", signal: controller.signal, headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ planOnly, prompt, chatHistory: history, attachedPaths: JSON.parse(files) })
+          body: JSON.stringify({ playtest, planOnly, prompt, chatHistory: history, attachedPaths: JSON.parse(files) })
         });
         const data = await response.json();
         if (!controller.signal.aborted) setEstimate(response.ok ? data : { failed: true });
       } catch { if (!controller.signal.aborted) setEstimate({ failed: true }); }
     }, 350);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [history, files, busy, planOnly, planRevision, prompt]);
+  }, [history, files, busy, playtest, planOnly, planRevision, prompt]);
 
   const draft = busy || prompt.startsWith("/") ? 0 : estimateTokens(prompt.trim());
   const actual = busy && liveTokens > 0;
@@ -59,7 +59,7 @@ function ContextMeter({ planOnly, planRevision, history, paths, prompt, busy, li
   </div>;
 }
 
-export default function AgentComposer({ planOnly, planRevision, prompt, setPrompt, history, paths, liveTokens, onSend, onSettings,
+export default function AgentComposer({ playtest, planOnly, planRevision, prompt, setPrompt, history, paths, liveTokens, onSend, onSettings,
   onMessage, ready, busy, applying, thinkingLevel, setThinkingLevel }) {
   const [open, setOpen] = useState(false);
   const [hidden, setHidden] = useState(false);
@@ -135,7 +135,7 @@ export default function AgentComposer({ planOnly, planRevision, prompt, setPromp
           </button>)}
       </div>
       <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
-        <ContextMeter planOnly={planOnly} planRevision={planRevision} history={history} paths={paths} prompt={prompt} busy={busy} liveTokens={liveTokens} open={open} setOpen={setOpen}/>
+        <ContextMeter playtest={playtest} planOnly={planOnly} planRevision={planRevision} history={history} paths={paths} prompt={prompt} busy={busy} liveTokens={liveTokens} open={open} setOpen={setOpen}/>
         <button type="button" onClick={() => submit(matches[selected]?.[0] || query)} disabled={!ready || busy || applying}
           className="primary-button disabled:cursor-not-allowed disabled:opacity-70">
           {busy ? <><Loader2 size={16} className="animate-spin" /> 응답 생성 중...</> : <><Bot size={16} /> 요청 보내기 <span className="ml-1 text-[10px] opacity-60">Enter</span></>}

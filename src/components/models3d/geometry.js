@@ -57,11 +57,14 @@ function primitive(part) {
   const { width:w, depth:d, height:h, texRepeat, texSize, minT, type } = part;
   let geo;
   if (type === "Ramp") geo = ramp(w,d,h);
+  else if (type === "Sphere") {
+    geo = new THREE.SphereGeometry(0.5,part.segments,Math.ceil(part.segments/2)).scale(w,h,d);
+  }
   else if (type === "Plane") geo = new THREE.PlaneGeometry(w,h).scale(1,-1,-1);
   else if (type === "Cylinder") {
     geo = new THREE.CylinderGeometry(0.5,0.5,h,part.segments).rotateX(Math.PI/2).scale(w,d,1);
   } else geo = new THREE.BoxGeometry(w,d,h);
-  if (type!=="Plane") geo.rotateX(Math.PI/2);
+  if (type!=="Plane" && type!=="Sphere") geo.rotateX(Math.PI/2);
   if (geo.index) geo = geo.toNonIndexed();
   // Derive metres per UV unit from each triangle's tangent vectors, including slopes.
   const { position, uv } = geo.attributes;
@@ -110,6 +113,13 @@ function transformGeometry(source, options) {
 
 export function buildMeshes(model, imported = []) {
   if (!model) return [];
+  let sphereTriangles = 0;
+  for (const part of model.parts ?? []) if (part.type==="Sphere" && !part.editableMesh) {
+    const n = part.segments;
+    if (!Number.isInteger(n) || n<4 || n>64 || (sphereTriangles+=2*n*(Math.ceil(n/2)-1))>250000) {
+      throw new Error("Sphere 분할은 4~64, 모델당 구체 삼각형은 25만 개 이내로 지정하세요.");
+    }
+  }
   if (model.mode === "import") return imported.map(({name,geometry}, i) => ({
     key: "mesh" + i, name, geometry: transformGeometry(geometry, model.transform)
   }));

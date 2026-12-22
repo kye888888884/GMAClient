@@ -21,10 +21,12 @@ export function chooseGroups(body, message) {
   for (const [group,re] of Object.entries(groups)) if (re.test(text)) selected.add(group);
   if (selected.has("model")) selected.add("room");
   if (!selected.size && !message.planOnly) selected.add("code");
+  if (!message.planOnly && body.playtest===true) selected.add("play");
   return selected;
 }
 
 export function groupOf(name) {
+  if (name==="game_playtest") return "play";
   if (/^(project_|game_plan_|resource_|load_tool_group)/.test(name)) return "core";
   if (/^(script_|object_|gml_)/.test(name)) return "code";
   if (name.startsWith("room_")) return "room";

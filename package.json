@@ -12,6 +12,7 @@
     "smoke:routes": "node scripts/route-smoke.js",
     "smoke:bridge": "node scripts/local-bridge-smoke.mjs",
     "smoke:connections": "node scripts/local-connections-smoke.mjs",
+    "bench:agent": "node scripts/agent-benchmark.mjs",
     "smoke:upsert": "node scripts/upsert-smoke.js",
     "smoke:sound-wav": "node --experimental-strip-types scripts/sound-wav-smoke.cjs",
     "smoke:sound-upload": "node scripts/sound-upload-smoke.cjs",

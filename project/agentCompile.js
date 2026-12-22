@@ -8,7 +8,7 @@ const run = promisify(execFile);
 
 // Use the CLI already installed by the launcher. Never execute a project-local
 // binary, accept command arguments from the model or start the game runner.
-async function findCli() {
+export async function findCli() {
   const cache = process.env.npm_config_cache || path.join(process.env.LOCALAPPDATA || path.join(os.homedir(),"AppData","Local"),"npm-cache");
   if (!path.isAbsolute(cache)) return;
   const root = path.join(cache,"_npx");
