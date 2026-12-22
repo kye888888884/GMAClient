@@ -1,11 +1,35 @@
+import { openSession, sealSession } from "./desktopSession";
+
 export const centralUrl = String(import.meta.env.VITE_REMOTE_API_URL ||
   import.meta.env.VITE_ASSET_SERVER_URL).trim().replace(/\/+$/, "");
 const tokenKey = "gm_desktop_token:" + centralUrl;
 const verifierKey = "gm_login_verifier:" + centralUrl;
+export const sessionKey = "gm_desktop_session:" + centralUrl;
+let active = null;
+let expiryTimer;
 
-export const currentToken = () => sessionStorage.getItem(tokenKey);
+function activate(session, saved) {
+  clearTimeout(expiryTimer);
+  active = session ? { ...session, saved } : null;
+  if (session) expiryTimer = setTimeout(() => clearToken(session.token), Math.max(0, session.expiresAt - Date.now()));
+}
+
+export async function restoreLogin() {
+  const saved = localStorage.getItem(sessionKey);
+  activate(null);
+  if (!saved) return;
+  const session = await openSession(sessionKey, saved).catch(() => null);
+  if (saved !== localStorage.getItem(sessionKey)) return;
+  if (!session) { localStorage.removeItem(sessionKey); return; }
+  sessionStorage.removeItem(tokenKey);
+  activate(session, saved);
+}
+
+export const currentToken = () => active?.token || sessionStorage.getItem(tokenKey);
 export function clearToken(token) {
   if (token && token !== currentToken()) return;
+  if (active?.saved && active.saved === localStorage.getItem(sessionKey)) localStorage.removeItem(sessionKey);
+  activate(null);
   sessionStorage.removeItem(tokenKey);
   window.dispatchEvent(new Event("gm-logout"));
 }
@@ -24,7 +48,7 @@ export async function login() {
 
 export async function finishLogin() {
   const code = new URLSearchParams(location.hash.slice(1)).get("gma_code");
-  if (!code) return;
+  if (!code) return restoreLogin();
   history.replaceState(history.state, "", location.pathname + location.search);
   const verifier = sessionStorage.getItem(verifierKey);
   sessionStorage.removeItem(verifierKey);
@@ -32,11 +56,21 @@ export async function finishLogin() {
   const response = await fetch(centralUrl + "/auth/desktop/exchange", {
     method: "POST", credentials: "omit", redirect: "error",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ code, verifier })
+    body: JSON.stringify({ code, verifier, remember: true })
   });
   const data = await response.json();
-  if (!response.ok || !data.token) throw new Error("로그인을 다시 시작하세요.");
-  sessionStorage.setItem(tokenKey, data.token);
+  if (!response.ok || !data.token || !Number.isSafeInteger(data.expiresAt)) throw new Error("로그인을 다시 시작하세요.");
+  sessionStorage.removeItem(tokenKey);
+  let saved;
+  try {
+    saved = await sealSession(sessionKey, data.token, data.expiresAt);
+    localStorage.setItem(sessionKey, saved);
+  } catch {
+    localStorage.removeItem(sessionKey);
+    sessionStorage.setItem(tokenKey, data.token);
+    saved = null;
+  }
+  activate(data, saved);
 }
 
 export async function remoteRequest(path, options = {}) {

@@ -540,7 +540,6 @@ export default function AgentTab({ planOnly, setPlanOnly, planRevision, initialP
     try { geminiCredentials(); }
     catch (error) {
       setMessage(error.message);
-      onConnectionSettings?.();
       return;
     }
     const files = requestOverride == null ? requestAttachments : [...new Set([

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useAuth } from "../auth/AuthContext";
 
 import { remoteRequest } from "../auth/remote";
@@ -7,21 +7,42 @@ export default function AuthHeader() {
   const { authenticated, user, loading, logout, login, message } = useAuth();
   const [imageFailed, setImageFailed] = useState(false);
   const [credits, setCredits] = useState(null);
+  const [creditStatus, setCreditStatus] = useState("사용량 확인 중…");
+  const badge = useRef(null);
+  const panel = useRef(null);
+  const panelId = useId();
+
+  // The native popover lives in the browser top layer, outside editor clipping and stacking contexts.
+  function placePanel() {
+    if (!badge.current || !panel.current) return;
+    const rect = badge.current.getBoundingClientRect();
+    const width = Math.min(280, window.innerWidth - 16);
+    Object.assign(panel.current.style, {
+      left: Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8)) + "px",
+      top: rect.bottom + 8 + "px",
+      maxHeight: Math.max(0, window.innerHeight - rect.bottom - 16) + "px"
+    });
+  }
+  useEffect(() => {
+    window.addEventListener("resize", placePanel);
+    return () => window.removeEventListener("resize", placePanel);
+  }, []);
 
   useEffect(() => {
     setImageFailed(false);
   }, [user?.picture]);
 
   useEffect(() => {
-    if (!authenticated || loading) { setCredits(null); return; }
+    if (!authenticated || loading) { setCredits(null); setCreditStatus("사용량 확인 중…"); return; }
     let cancelled = false;
     const refreshCredits = async () => {
       try {
         const response = await remoteRequest("/ai/credits");
         const data = await response.json();
-        if (!cancelled && data.ok) setCredits(data);
+        if (!response.ok || !data.ok) throw new Error();
+        if (!cancelled) setCredits(data);
       } catch {
-        if (!cancelled) setCredits(null);
+        if (!cancelled) { setCredits(null); setCreditStatus("사용량을 불러오지 못했습니다."); }
       }
     };
     void refreshCredits();
@@ -30,7 +51,7 @@ export default function AuthHeader() {
       cancelled = true;
       window.removeEventListener("ai-credits-refresh", refreshCredits);
     };
-  }, [authenticated, loading]);
+  }, [authenticated, loading, user?.id]);
 
   const formatNumber = (value, fractionDigits = 0) => new Intl.NumberFormat("ko-KR", {
     maximumFractionDigits: fractionDigits
@@ -92,9 +113,10 @@ export default function AuthHeader() {
   };
 
   const creditBadge = (
-    <div className="relative z-[60] group">
+    <>
       <button
         type="button"
+        ref={badge} popoverTarget={panelId} onClick={placePanel}
         className="flex h-9 items-center gap-1.5 rounded-[3px] border border-[#424242] bg-[#2B2B2B] px-2.5 text-[10px] font-bold text-[#BFDAC8] hover:border-[#5A8A70]"
         aria-label="AI 크레딧 잔여 현황"
       >
@@ -116,8 +138,9 @@ export default function AuthHeader() {
           />
         </svg>
       </button>
-      {credits && (
-        <div className="invisible absolute right-0 top-full mt-2 w-[280px] rounded-[6px] border border-[#4A4A4A] bg-[#202020] p-3 text-xs text-[#E1E1E1] opacity-0 shadow-[0_12px_32px_rgba(0,0,0,0.45)] transition-opacity duration-150 group-hover:visible group-hover:opacity-100 group-focus-within:visible group-focus-within:opacity-100">
+      <div ref={panel} id={panelId} popover="auto" role="region" aria-label="AI 사용량"
+        className="fixed inset-auto m-0 w-[280px] max-w-[calc(100vw-16px)] overflow-y-auto whitespace-normal rounded-[6px] border border-[#4A4A4A] bg-[#202020] p-3 text-xs text-[#E1E1E1] shadow-[0_12px_32px_rgba(0,0,0,0.45)]">
+        {!credits ? <p role="status">{creditStatus}</p> : <>
           <div className="mb-2.5">
             <div className="font-bold text-[#F1F1F1]">이번 주 AI 잔여 크레딧</div>
             <div className="mt-0.5 text-[9px] text-[#999]">매주 월요일 초기화</div>
@@ -152,16 +175,15 @@ export default function AuthHeader() {
               </div>
             </div>
           </div>
-        </div>
-      )}
-    </div>
+        </>}
+      </div>
+    </>
   );
 
   if (loading) {
     return (
       <div className="flex items-center gap-2">
-        {creditBadge}
-        <div className="h-9 rounded-[3px] border border-[#424242] bg-[#2B2B2B] px-3 py-2 text-xs text-[#777]">
+        <div className="h-9 rounded-[3px] border border-[#424242] bg-[#2B2B2B] px-3 py-2 text-xs text-[#aaa]">
           로그인 확인 중
         </div>
       </div>
@@ -171,10 +193,11 @@ export default function AuthHeader() {
   if (!authenticated) {
     return (
       <div className="flex items-center gap-2">
-        {message && <span role="status" className="max-w-48 truncate text-xs text-amber-300" title={message}>{message}</span>}
+        {message && <span role="status" className="hidden max-w-36 truncate text-xs text-amber-300 xl:block" title={message}>{message}</span>}
         <button
           type="button"
           onClick={login}
+          title={message || "Google 로그인"}
           className="h-9 rounded-[3px] border border-[#4A7D60] bg-[#2D6C4B] px-3 text-xs font-bold text-white hover:bg-[#348158]"
         >
           Google 로그인
@@ -187,6 +210,7 @@ export default function AuthHeader() {
     <div className="flex items-center gap-2">
       {creditBadge}
       <div className="flex h-9 items-center gap-2 rounded-[3px] border border-[#424242] bg-[#2B2B2B] px-2">
+        <span className="hidden sm:block">
         {user?.picture && !imageFailed ? (
           <img
             src={user.picture}
@@ -200,6 +224,7 @@ export default function AuthHeader() {
             G
           </div>
         )}
+        </span>
         <button
           type="button"
           onClick={logout}

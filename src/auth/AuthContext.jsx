@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
-import { clearToken, currentToken, finishLogin, login, remoteRequest } from "./remote";
+import { clearToken, currentToken, finishLogin, login, remoteRequest, restoreLogin, sessionKey } from "./remote";
 
 const AuthContext = createContext(null);
 // One exchange per page, including React StrictMode remounts.
@@ -14,30 +14,48 @@ export function AuthProvider({ children }) {
     const controller = new AbortController();
     const signedOut = () => { setUser(null); setMessage("다시 로그인하세요."); };
     window.addEventListener("gm-logout", signedOut);
-    (async () => {
+    let revision = 0;
+    async function check(start) {
+      const id = ++revision;
+      const stale = () => controller.signal.aborted || id !== revision;
+      setLoading(true);
+      setUser(null);
+      setMessage("");
       try {
-        await (exchange ??= finishLogin());
-        if (controller.signal.aborted || !currentToken()) return;
+        await start;
+        const token = currentToken();
+        if (stale() || !token) return;
         const response = await remoteRequest("/auth/me", { signal: controller.signal });
         if (!response.ok) throw new Error("로그인 상태를 확인하지 못했습니다.");
         const data = await response.json();
-        if (controller.signal.aborted) return;
-        if (data.authenticated && data.user && currentToken()) setUser(data.user);
-        else clearToken();
+        if (stale() || token !== currentToken()) return;
+        if (data.authenticated && data.user) setUser(data.user);
+        else clearToken(token);
       } catch (error) {
-        if (!controller.signal.aborted) setMessage(error.message);
+        if (!stale()) setMessage(error.message);
       } finally {
-        if (!controller.signal.aborted) setLoading(false);
+        if (!stale()) setLoading(false);
       }
-    })();
+    }
+    void check(exchange ??= finishLogin());
+    const onStorage = event => {
+      if (event.storageArea === localStorage && (event.key === sessionKey || event.key === null)) {
+        void check(restoreLogin());
+      }
+    };
+    const reconnect = () => { if (currentToken()) void check(); };
+    window.addEventListener("storage", onStorage);
+    window.addEventListener("online", reconnect);
     return () => {
       controller.abort();
+      window.removeEventListener("storage", onStorage);
+      window.removeEventListener("online", reconnect);
       window.removeEventListener("gm-logout", signedOut);
     };
   }, []);
 
   const logout = useCallback(() => {
-    if (currentToken()) void remoteRequest("/auth/logout", { method: "POST" }).catch(() => {});
+    if (currentToken()) void remoteRequest("/auth/logout", { method: "POST", keepalive: true }).catch(() => {});
     clearToken();
     setMessage("");
   }, []);
