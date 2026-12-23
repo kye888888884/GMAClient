@@ -61,6 +61,7 @@ import {
   writeGmYy
 } from "./project/gmYySchema.js";
 import { assetKeyframe, keyframeStore } from "./project/sequenceKeyframes.js";
+import { spriteSequence, missingSequenceVersion } from "./project/spriteIntegrity.js";
 import { sequenceTrack } from "./project/sequenceTracks.js";
 import {
   analyzeTimelineOrder,
@@ -2176,9 +2177,9 @@ function createSpriteMetadata(name, width, height, folderPath) {
     visible: true
   }];
 
-  if (!base.sequence || typeof base.sequence !== "object") base.sequence = {};
-  base.sequence["%Name"] = name;
-  base.sequence.name = name;
+  if (!base.sequence || missingSequenceVersion(base)) base.sequence = spriteSequence();
+  base.sequence["%Name"] = "";
+  base.sequence.name = "";
   base.sequence.length = 1.0;
   base.sequence.playbackSpeed = 15.0;
   base.sequence.playbackSpeedType = 0;
@@ -11361,9 +11362,8 @@ function syncSpriteTimeline(sprite, name, frameIds) {
   sprite.frames = frameIds.map((id) => oldFrames.get(id) ?? {
     "$GMSpriteFrame": "v1", "%Name": id, name: id, resourceType: "GMSpriteFrame", resourceVersion: "2.0"
   });
-  const sequence = sprite.sequence ??= {
-    "$GMSequence": "v1", "%Name": name, name, resourceType: "GMSequence", resourceVersion: "2.0"
-  };
+  if (!sprite.sequence || missingSequenceVersion(sprite)) sprite.sequence = spriteSequence(sprite.sequence);
+  const sequence = sprite.sequence;
   sequence.length = frameIds.length;
   const tracks = sequence.tracks ??= [];
   const existing = tracks.findIndex((track) => track.resourceType === "GMSpriteFramesTrack" || "$GMSpriteFramesTrack" in track);
@@ -11481,7 +11481,7 @@ async function writeSpriteFrameFiles(writes, backupRoot, spriteDir, layerRoot, y
   }
 }
 
-app.put("/local/sprites/:name/frames", async (req, res) => {
+controllers.routes.put("/local/sprites/:name/frames", async (req, res) => {
   const name = req.params.name;
   if (!/^[A-Za-z0-9_.-]+$/.test(name) || name === ".." || name === ".") {
     return res.status(400).json({ error: "Invalid sprite name" });

@@ -5,6 +5,7 @@ import { appendIncludedFile } from "../models3d/routes.js";
 import { identifier, project, tool } from "./registry.js";
 import { projectFile, safeRelative } from "./transaction.js";
 import { colour, num, optional, ref, uint, update, upsert } from "./resources.js";
+import { pixelTools } from "./spritePixels.js";
 
 const bool = z.boolean();
 const text = z.string();
@@ -45,6 +46,7 @@ function included(ctx, input) {
 }
 
 export const assetTools = [
+  ...pixelTools,
   upsert("sprites","sprite_inspect_or_update","이름만 전달하면 조회. 생성 시 width/height. separateTexturePage는 For3D.",{
     ...optional("width height",uint.min(1).max(2048)), separateTexturePage:bool.optional(),
     origin:z.strictObject({...optional("x y preset")}).optional(),

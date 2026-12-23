@@ -86,6 +86,7 @@ export async function runAgent(ctx, body, emit, generate = callGeminiGenerateCon
   let playStarted = false;
   const contents = [{ role: "user", parts: [{ text: JSON.stringify(input) }] }];
   const trace = [];
+  const rejectedTextures = new Set();
   let imageBytes = 0;
   let validation, checkedRevision, repairs = 0;
   const usage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
@@ -126,16 +127,22 @@ export async function runAgent(ctx, body, emit, generate = callGeminiGenerateCon
         ctx.signal.throwIfAborted();
         const buildError = validation.build?.errors?.some(line=>files.some(f=>line.includes(f.split("/")[1])));
         const codeIssue = validation.issues.some(i=>edited.includes(i.file) && /^(scripts|objects|timelines|rooms)\//.test(i.file));
-        if (repairs < 2 && (validation.errors || buildError || codeIssue)) {
+        const textureError = validation.issues.some(i=>i.code==="FULLY_TRANSPARENT_TEXTURE" &&
+          edited.some(f=>f.startsWith("sprites/"+i.sprite+"/")));
+        if (repairs < 2 && (validation.errors || buildError || codeIssue || textureError)) {
           repairs++;
-          groups.add("code");
+          if (textureError) { groups.add("assets"); groups.add("model"); }
+          if (validation.errors || buildError || codeIssue) groups.add("code");
           emit("status",{phase:"repair",message:"변경 파일 오류를 재검토하고 있습니다. "+repairs+"/2"});
           contents.push(content,{role:"user",parts:[{text:JSON.stringify({bridgeValidation:validation,edited:edited.slice(0,100),
             request:"현재 요청의 변경에서 생긴 오류만 수정 후 보고하세요. 변경 범위를 넓히지 마세요."})}]});
           continue;
         }
       }
-      return { reply: message + (validation ? validationText(validation) : ""), validation, model: GEMINI_CODE_MODEL, thinkingLevel, toolTrace: trace, totalUsage: usage,
+      const pending = rejectedTextures.size
+        ? "텍스처 작업 미완료 · "+[...rejectedTextures].join(", ")+"\n빈 텍스처 또는 프레임 오류로 거부된 작업이 있습니다. 픽셀을 확인하고 다시 연결·컴파일하세요."
+        : message;
+      return { reply: pending + (validation ? validationText(validation) : ""), validation, model: GEMINI_CODE_MODEL, thinkingLevel, toolTrace: trace, totalUsage: usage,
         executedSteps: step, totalMs: Date.now() - started, transactionId: ctx.tx.id, changedPaths: ctx.tx.paths };
     }
     if (message) emit("status", { phase: "plan", message });
@@ -156,8 +163,11 @@ export async function runAgent(ctx, body, emit, generate = callGeminiGenerateCon
         if (repairs && !tool.readOnly) {
           const name = call.args?.name;
           const type = {script_upsert:"scripts",object_upsert:"objects",timeline_upsert:"timelines",room_upsert:"rooms"}[call.name];
-          const allowed = type && name && ctx.tx.paths.some(file=>file.startsWith(type+"/"+name+"/"));
-          if (!allowed || call.args.events?.some(e=>e.remove)) throw new Error("자동 수정은 이번에 변경한 코드 리소스만 가능합니다.");
+          const repairTexture = call.name==="sprite_fill_empty" && validation?.issues.some(i=>
+            i.code==="FULLY_TRANSPARENT_TEXTURE" && i.sprite===name && i.subimg===(call.args.subimg??0));
+          const dir = repairTexture ? "sprites" : type;
+          const allowed = dir && name && ctx.tx.paths.some(file=>file.startsWith(dir+"/"+name+"/"));
+          if (!allowed || call.args.events?.some(e=>e.remove)) throw new Error("자동 수정은 이번에 변경한 코드나 검증에 실패한 빈 텍스처만 가능합니다.");
         }
         const group = groupOf(call.name);
         if (group !== "core" && !groups.has(group)) throw new Error("load_tool_group으로 추가하세요. " + group);
@@ -168,6 +178,9 @@ export async function runAgent(ctx, body, emit, generate = callGeminiGenerateCon
         }
         const previous = ctx.tx.revision;
         const result = await tool.handler(group==="play" ? {...ctx,playtestAuthorized:true} : ctx, call.args);
+        if (call.name==="model3d_assign_textures" || call.name==="model3d_compile_and_inspect") {
+          rejectedTextures.delete(call.name+" · "+call.args.name);
+        }
         const image = result?.[previewImage];
         if (image && imageBytes + image.data.length <= 400000) {
           imageBytes += image.data.length;
@@ -184,6 +197,10 @@ export async function runAgent(ctx, body, emit, generate = callGeminiGenerateCon
         response = { ok: true, result: text.length > 48000 ? { truncated: true, excerpt: text.slice(0,48000) } : result };
       } catch (error) {
         if (error.rollbackFailed) throw error;
+        if (error.textureIssue) {
+          rejectedTextures.add(call.name+" · "+call.args.name);
+          groups.add("assets");
+        }
         response = { ok: false, error: String(error.message).slice(0, 1500) };
       }
       Object.assign(item, { ok: response.ok, result: preview(response), ms: Date.now() - start });

@@ -10,6 +10,7 @@ import path from "node:path";
 import { parseGmJson } from "../project/gmYySchema.js";
 import { decodeGmvb } from "../src/shared/gmvbCodec.js";
 import { GEMINI_CODE_MODEL } from "../project/geminiClient.js";
+import { PNG } from "pngjs";
 
 const args=process.argv.slice(2);
 const live=args.includes("--live");
@@ -18,6 +19,23 @@ const key=live ? process.env.GEMINI_API_KEY?.trim() : "offline";
 if (!key) throw Error("--live requires GEMINI_API_KEY in the environment.");
 const planFile=".gm_cache/history/game_plan.json";
 const cases=[
+  {
+    id:"texture",prompt:"3D 모델 mTile에 Box 하나를 만들고 sprTile 16x16 스프라이트를 #36AAFF 단색으로 채워 픽셀 확인 후 슬롯 0에 연결하고 컴파일해 줘. 기획 변경은 생략해.",
+    calls:[["sprite_inspect_or_update",{name:"sprTile",width:16,height:16,separateTexturePage:true}],
+      ["sprite_fill_empty",{name:"sprTile",color:"#36AAFF"}],["sprite_inspect_pixels",{name:"sprTile"}],
+      ["model3d_create_block_model",{name:"mTile",parts:[{name:"tile",type:"Box",materialSlot:0}]}],
+      ["model3d_assign_textures",{name:"mTile",mappings:[{materialSlot:0,spriteName:"sprTile"}]}],
+      ["model3d_compile_and_inspect",{name:"mTile"}]],
+    score:({read,result,registered})=>{
+      const sprite=read("sprites/sprTile/sprTile.yy"), id=sprite.frames[0].name;
+      const seq=sprite.sequence;
+      const pixels=file=>PNG.sync.read(read("sprites/sprTile/"+file+".png")).data.equals(Buffer.alloc(1024,Buffer.from("36aaffff","hex")));
+      return {registered:registered("sprites","sprTile"),sequence:seq.$GMSequence==="v1" && seq.resourceType==="GMSequence" && seq.resourceVersion==="2.0",
+        composite:pixels(id),layer:pixels("layers/"+id+"/"+sprite.layers[0].name),
+        mapped:decodeGmvb(read("datafiles/gma_3d/mTile.gmvb")).submeshes[0].spriteName==="sprTile",
+        validated:result.validation?.issues.length===0 && !result.validation.incomplete};
+    }
+  },
   {
     id:"inspect", prompt:"project_dependency_graph로 첫 룸 이름만 확인해 답해 줘. 파일은 수정하지 마.",
     calls:[["project_dependency_graph",{}]], reply:"Room1",
@@ -62,7 +80,7 @@ const cases=[
     }
   }
 ];
-const suite=selected ? selected.map(id=>cases.find(c=>c.id===id)) : live ? cases.slice(0,3) : cases;
+const suite=selected ? selected.map(id=>cases.find(c=>c.id===id)) : live ? cases.filter(c=>["inspect","plan","script"].includes(c.id)) : cases;
 if (suite.some(c=>!c) || new Set(suite).size!==suite.length) throw Error("Invalid --case selection");
 const maxCalls=live ? 8 : 32;
 
@@ -127,7 +145,7 @@ async function evaluate(test) {
   const read=f=>{
     const file=path.join(root,f);
     if (!fs.existsSync(file)) return null;
-    if (f.endsWith(".gmvb")) return fs.readFileSync(file);
+    if (/\.(gmvb|png)$/.test(f)) return fs.readFileSync(file);
     const s=fs.readFileSync(file,"utf8");
     return f.endsWith(".gml")?s:parseGmJson(s);
   };

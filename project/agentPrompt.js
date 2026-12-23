@@ -28,9 +28,11 @@ const room = `룸 배치
 - room_inspect로 실제 레이어와 인스턴스를 확인한다. 위치 변경은 기존 instanceName을 지정한다. 생성 순서와 좌표계를 유지하고 변경 후 배치를 다시 조회한다.`;
 
 const assets = `에셋 편집
+- 새 스프라이트의 초기 PNG는 완전히 투명하다. 단색 텍스처는 sprite_fill_empty로 채우고 sprite_inspect_pixels로 확인한다. 의도적인 빈 프레임을 임의로 칠하지 않는다.
 - 기존 스프라이트의 원점과 충돌 마스크, 타일셋과 시퀀스의 연결을 먼저 확인한다. 전용 도구의 지원 범위 밖인 수정은 사용자에게 알린다.`;
 
 const model = `GMA 3D 런타임
+- 텍스처 사용 시 assets 그룹을 로드하고 sprite_inspect_pixels로 해당 프레임을 확인한다. 새 빈 텍스처는 sprite_fill_empty로 먼저 채운다. 형상 미리보기만으로 재질이나 게임 표시가 정상이라고 보고하지 않는다.
 - 전 구간 +X 오른쪽, -Y 위쪽, -Z 앞쪽이다. 각도는 도 단위이며 yaw 0은 -Z를 바라본다. 화면 표시를 위한 축 반전을 모델에 적용하지 않는다.
 - 설치나 배치가 필요한 경우 model3d_ensure_runtime으로 버전과 충돌을 점검한다. 사용자 수정본을 덮어쓰지 않는다. 실제 설치된 scr_gma_3d와 scr_gma_3d_collision의 정의를 먼저 확인한다.
 - gma_3d_model_get(name, keepCollisionTris)는 모델을 캐시한다. 유효한 모델에서 submit(x,y,z,rx,ry,rz,sx,sy,sz)으로 그린다. 캐시 정리는 gma_3d_model_clear_cache()다.

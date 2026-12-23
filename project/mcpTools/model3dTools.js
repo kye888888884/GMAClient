@@ -11,6 +11,7 @@ import { dataOf, num, optional, uint } from "./resources.js";
 import { projectFile } from "./transaction.js";
 import { describePart, operate, orientedMesh } from "./model3dMesh.js";
 import { renderModel } from "../agentVisual.js";
+import { textureIssue } from "./spritePixels.js";
 
 const name = z.string().min(1).max(80);
 const partName = z.string().min(1).max(100);
@@ -97,9 +98,17 @@ function mappedSprite(ctx,value) {
 
 function textureWarnings(ctx,submeshes) {
   const warnings = new Set();
+  const checked = new Set();
   for (const value of submeshes) {
     if (!value.spriteName) continue;
-    if (!mappedSprite(ctx,value).For3D && value.texRepeat) warnings.add(value.spriteName + " · Separate Texture Page가 꺼져 있습니다.");
+    const sprite = mappedSprite(ctx,value);
+    if (!sprite.For3D && value.texRepeat) warnings.add(value.spriteName + " · Separate Texture Page가 꺼져 있습니다.");
+    const index = value.subimg ?? 0;
+    const key = value.spriteName+"["+index+"]";
+    if (checked.has(key)) continue;
+    checked.add(key);
+    const issue = textureIssue(ctx,sprite,index);
+    if (issue) throw Object.assign(Error(issue+" · "+key+" · 픽셀을 확인한 뒤 연결하세요. 새 빈 프레임은 sprite_fill_empty로 채울 수 있습니다."),{textureIssue:issue});
   }
   return [...warnings];
 }

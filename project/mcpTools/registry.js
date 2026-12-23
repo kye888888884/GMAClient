@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { parseGmJson } from "../gmYySchema.js";
+import { missingSequenceVersion } from "../spriteIntegrity.js";
 import { safeRelative } from "./transaction.js";
 import fs from "node:fs";
 
@@ -21,6 +22,9 @@ export function validateDocument(relative, data) {
     return;
   }
   const [dir, name] = relative.split("/");
+  if (dir === "sprites" && data && missingSequenceVersion(data)) {
+    throw Error("스프라이트 내부 GMSequence 버전 누락 · " + relative);
+  }
   if (relative !== `${dir}/${name}/${name}.yy` || !resourceTypes[dir] || (requiredLists[dir] ?? []).some(key => !Array.isArray(data?.[key])) || data?.resourceType !== resourceTypes[dir] || data.resourceVersion !== "2.0" ||
       typeof data["$" + data.resourceType] !== "string" || data.name !== name || data["%Name"] !== name ||
       (dir === "sequences" && data.$GMSequence !== "v1")) throw new Error("GameMaker 스키마를 확인하세요. " + relative);

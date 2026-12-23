@@ -6,11 +6,12 @@ import { cacheRelative } from "../projectCache.js";
 import { mapGmObjectEvent } from "../gmObjectEvents.js";
 import { project, resourceTypes, tool } from "./registry.js";
 import { projectFile } from "./transaction.js";
+import { missingSequenceVersion } from "../spriteIntegrity.js";
 
 // A snapshot is deliberately short lived. IDE edits need no cache invalidation.
 export async function scanDependencies(ctx, focus) {
   const data = project(ctx);
-  const nodes = new Map(), edges = [], issues = [], sources = new Map();
+  const nodes = new Map(), edges = [], issues = [], sources = new Map(), textures = [];
   const seen = new Set(), functions = new Map();
   let bytes = 0, incomplete = false;
   function issue(file, reason) {
@@ -76,7 +77,11 @@ export async function scanDependencies(ctx, focus) {
         if (model) link(from,"model:"+String(model).replace(/^"|"$/g,""),"prop",file);
       }
     }
-    if (from.startsWith("model:") && typeof value.spriteName === "string") link(from,value.spriteName,"texture",file);
+    if (from.startsWith("model:") && typeof value.spriteName === "string" && value.spriteName) {
+      link(from,value.spriteName,"texture",file);
+      if (textures.length < 30000) textures.push({file,name:value.spriteName,index:value.subimg ?? 0});
+      else incomplete = true;
+    }
     for (const [k,v] of Object.entries(value)) if (v && typeof v === "object") walk(from,file,v,k,depth+1);
   }
   for (const node of nodes.values()) {
@@ -91,6 +96,10 @@ export async function scanDependencies(ctx, focus) {
       }
       const doc = parseGmJson(await read(file));
       if (type !== "model" && (doc.name !== name || doc.resourceType !== resourceTypes[type])) throw Error("schema");
+      if (type === "sprites") {
+        if (missingSequenceVersion(doc)) issue(file,"스프라이트 내부 GMSequence 버전 누락");
+        node.bitmap = {name,width:doc.width,height:doc.height,frames:doc.frames};
+      }
       if (type === "objects") {
         node.events = (doc.eventList ?? []).map(e=>mapGmObjectEvent(e).fileName);
       }
@@ -129,7 +138,7 @@ export async function scanDependencies(ctx, focus) {
     }
   }
   ctx.signal?.throwIfAborted();
-  return {nodes,edges,rooms,issues,incomplete,sources};
+  return {nodes,edges,rooms,issues,incomplete,sources,textures};
 }
 
 export const dependencyGraph = tool("project_dependency_graph",
@@ -154,7 +163,7 @@ export const dependencyGraph = tool("project_dependency_graph",
     const links = start ? [...selected] : edges;
     return { firstRoom:rooms[0], incomplete, issues:issues.slice(0,20), count:keys.size, linkCount:links.length,
       nodes:[...keys].slice(offset,offset+60).map(k=>{
-        const {events,...item} = nodes.get(k) ?? {name:k,missing:true};
+        const {events,bitmap,...item} = nodes.get(k) ?? {name:k,missing:true};
         return item;
       }),
       edges:links.slice(offset,offset+60), nextOffset:Math.max(keys.size,links.length)>offset+60 ? offset+60 : null };
