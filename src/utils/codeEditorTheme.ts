@@ -11,7 +11,7 @@ export const gmCodeEditorTheme = EditorView.theme({
     color: "#DADADA"
   },
   ".cm-content": {
-    minHeight: "210px",
+    minHeight: "100%",
     padding: "8px 0",
     fontFamily: "var(--gm-code-font-family)",
     fontSize: "var(--gm-code-font-size)",

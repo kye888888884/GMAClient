@@ -2812,6 +2812,134 @@ app.post("/local/explorer/move", (req, res) => {
   }
 });
 
+function normalizeOrderFolderPath(rawPath) {
+  return String(rawPath || "")
+    .trim()
+    .replace(/\\/g, "/")
+    .replace(/^folders\//i, "")
+    .replace(/\.yy$/i, "")
+    .split("/")
+    .filter(Boolean)
+    .join("/");
+}
+
+function normalizeOrderResourcePath(rawPath) {
+  return String(rawPath || "").trim().replace(/\\/g, "/").replace(/^\/+/, "");
+}
+
+app.get("/local/explorer/order", (_req, res) => {
+  try {
+    const orderPath = gmCli.findResourceOrderPath();
+    if (!orderPath || !fs.existsSync(orderPath)) {
+      return res.json({ ok: true, exists: false, folders: {}, resources: {} });
+    }
+    const order = parseGmJson(fs.readFileSync(orderPath, "utf8"));
+    const folders = {};
+    for (const entry of Array.isArray(order?.FolderOrderSettings) ? order.FolderOrderSettings : []) {
+      const value = Number(entry?.order);
+      if (!Number.isFinite(value)) continue;
+      const folderPath = normalizeOrderFolderPath(entry?.path || entry?.name);
+      if (folderPath) folders[folderPath] = value;
+    }
+    const resources = {};
+    for (const entry of Array.isArray(order?.ResourceOrderSettings) ? order.ResourceOrderSettings : []) {
+      const value = Number(entry?.order);
+      if (!Number.isFinite(value)) continue;
+      const resourcePath = normalizeOrderResourcePath(entry?.path).toLowerCase();
+      if (resourcePath) resources[resourcePath] = value;
+    }
+    res.json({ ok: true, exists: true, folders, resources });
+  } catch (error) {
+    res.status(error.status || 500).json({ error: error.message || "Failed to read .resource_order" });
+  }
+});
+
+app.post("/local/explorer/order", (req, res) => {
+  try {
+    const resourceType = req.body?.resourceType ? String(req.body.resourceType) : "";
+    if (resourceType && !explorerResourceDirs.has(resourceType)) {
+      return res.status(400).json({ error: "Unsupported explorer resourceType" });
+    }
+    const folderOrders = Array.isArray(req.body?.folderOrders) ? req.body.folderOrders : [];
+    const resourceOrders = Array.isArray(req.body?.resourceOrders) ? req.body.resourceOrders : [];
+    if (!folderOrders.length && !resourceOrders.length) {
+      return res.json({ ok: true, updated: 0 });
+    }
+    if (resourceOrders.length > 0 && !resourceType) {
+      return res.status(400).json({ error: "resourceType is required for resourceOrders" });
+    }
+    const resourceDir = resourceType ? explorerResourceDirs.get(resourceType) : "";
+
+    const validFolderOrders = folderOrders.map((item) => {
+      const folderPath = normalizeVirtualFolderPath(item?.folderPath ?? "");
+      const value = Number(item?.order);
+      if (!folderPath || !Number.isInteger(value) || value < 0) {
+        throw Object.assign(new Error("Invalid folder order entry"), { status: 400 });
+      }
+      return { folderPath, order: value, yyPath: `folders/${folderPath}.yy` };
+    });
+
+    const validResourceOrders = resourceOrders.map((item) => {
+      const name = assertResourceIdentifier(item?.name, "name");
+      const value = Number(item?.order);
+      if (!Number.isInteger(value) || value < 0) {
+        throw Object.assign(new Error("Invalid resource order entry"), { status: 400 });
+      }
+      return { name, order: value, yyPath: `${resourceDir}/${name}/${name}.yy` };
+    });
+
+    const yypPath = requireProjectYyp();
+    const orderPath = getProjectResourceOrderPath(yypPath);
+    const updated = withProjectBackup([orderPath], () => {
+      const yyp = parseGmJson(fs.readFileSync(yypPath, "utf8"));
+      initializeResourceOrder(orderPath, yyp);
+      const order = parseGmJson(fs.readFileSync(orderPath, "utf8"));
+      const folderSettings = Array.isArray(order.FolderOrderSettings) ? [...order.FolderOrderSettings] : [];
+      const resourceSettings = Array.isArray(order.ResourceOrderSettings) ? [...order.ResourceOrderSettings] : [];
+      let count = 0;
+
+      for (const next of validFolderOrders) {
+        const lowerPath = next.yyPath.toLowerCase();
+        const index = folderSettings.findIndex((entry) =>
+          normalizeOrderResourcePath(entry?.path).toLowerCase() === lowerPath
+        );
+        const leafName = next.folderPath.split("/").pop() || next.folderPath;
+        if (index >= 0) {
+          folderSettings[index] = { ...folderSettings[index], order: next.order };
+        } else {
+          folderSettings.push({ name: leafName, order: next.order, path: next.yyPath });
+        }
+        count += 1;
+      }
+
+      for (const next of validResourceOrders) {
+        const lowerPath = next.yyPath.toLowerCase();
+        const index = resourceSettings.findIndex((entry) =>
+          normalizeOrderResourcePath(entry?.path).toLowerCase() === lowerPath
+        );
+        if (index >= 0) {
+          resourceSettings[index] = { ...resourceSettings[index], order: next.order };
+        } else {
+          resourceSettings.push({ name: next.name, order: next.order, path: next.yyPath });
+        }
+        count += 1;
+      }
+
+      const nextDoc = {
+        ...order,
+        FolderOrderSettings: folderSettings,
+        ResourceOrderSettings: resourceSettings
+      };
+      writeJsonAtomic(orderPath, nextDoc);
+      return count;
+    });
+
+    res.json({ ok: true, updated });
+  } catch (error) {
+    res.status(error.status || 500).json({ error: error.message || "Failed to update .resource_order" });
+  }
+});
+
 const shaderVertexSource = `//
 // Simple passthrough vertex shader
 //

@@ -487,6 +487,25 @@ export const GmGmlEditor = forwardRef<GmGmlEditorHandle, GmGmlEditorProps>(funct
     });
     const state = suspended.current?.state ?? createState(valueRef.current);
     const view = new EditorView({ state, parent: hostRef.current });
+    const onScrollMouseDown = (event: MouseEvent) => {
+      if (event.button !== 0 || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return;
+      const target = event.target as HTMLElement | null;
+      if (!target || target.closest(".cm-gutters, .cm-tooltip, .cm-panels")) return;
+      const scrollRect = view.scrollDOM.getBoundingClientRect();
+      // Ignore native scrollbar track clicks.
+      if (event.clientX >= scrollRect.left + view.scrollDOM.clientWidth) return;
+      if (event.clientY >= scrollRect.top + view.scrollDOM.clientHeight) return;
+      const lastLineBottom = view.documentTop + view.lineBlockAt(view.state.doc.length).bottom;
+      if (event.clientY > lastLineBottom) {
+        event.preventDefault();
+        view.focus();
+        view.dispatch({
+          selection: { anchor: view.state.doc.length },
+          scrollIntoView: true
+        });
+      }
+    };
+    view.scrollDOM.addEventListener("mousedown", onScrollMouseDown);
     // Keep the DOM and observers, isolate undo history, selections and diagnostics.
     resetDocument.current = (value) => {
       window.clearTimeout(signatureTimer.current);
@@ -517,6 +536,7 @@ export const GmGmlEditor = forwardRef<GmGmlEditorHandle, GmGmlEditorProps>(funct
       window.clearTimeout(signatureTimer.current);
       diagnosticsController.current?.abort();
       suspended.current = { state: view.state, top: view.scrollDOM.scrollTop, left: view.scrollDOM.scrollLeft };
+      view.scrollDOM.removeEventListener("mousedown", onScrollMouseDown);
       view.destroy();
       viewRef.current = null;
     };

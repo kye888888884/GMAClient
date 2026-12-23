@@ -25,3 +25,11 @@ export function deleteExplorerFolder(resourceType, folderPath, deleteContainedRe
 export function moveExplorerResource(item, targetFolderPath) {
   return explorerRequest("/local/explorer/move", { itemType: item.itemType, sourcePath: item.sourcePath, targetFolderPath });
 }
+
+export function loadExplorerOrder(signal) {
+  return explorerRequest("/local/explorer/order", undefined, signal);
+}
+
+export function saveExplorerOrder(payload) {
+  return explorerRequest("/local/explorer/order", payload);
+}

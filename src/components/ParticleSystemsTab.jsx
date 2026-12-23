@@ -28,6 +28,7 @@ import {
   Zap
 } from "lucide-react";
 import ResourceExplorerTree, { ResourceExplorerDialog, resourceNameError } from "./ResourceExplorerTree";
+import FolderTreePicker from "./FolderTreePicker";
 import {
   createExplorerFolder,
   deleteExplorerFolder,
@@ -1580,12 +1581,15 @@ export default function ParticleSystemsTab({ active }) {
                 onChange={(event) => setCreate({ ...create, name: event.target.value })} />
               {nameError && <div className="mt-1 text-[10px] text-[#FF9C9C]">{nameError}</div>}
             </label>
-            <label className="block">
+            <div className="block">
               <span className="field-label mb-1.5">폴더</span>
-              <select className="field h-9" value={create.folderPath} onChange={(event) => setCreate({ ...create, folderPath: event.target.value })}>
-                {create.options.map((path) => <option key={path} value={path}>{path || "(루트)"}</option>)}
-              </select>
-            </label>
+              <FolderTreePicker
+                folders={create.options}
+                value={create.folderPath}
+                onChange={(folderPath) => setCreate({ ...create, folderPath })}
+                placeholder="폴더 검색..."
+              />
+            </div>
           </div>
         </ResourceExplorerDialog>
       )}

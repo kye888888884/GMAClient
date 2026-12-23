@@ -4,13 +4,43 @@ import { useTabEffect } from "../utils/tabActivity";
 import { useStableHandlers } from "../utils/useStableHandlers";
 import { memo, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import type { DragEvent, FormEvent, MouseEvent, PointerEvent as ReactPointerEvent, ReactNode, Ref } from "react";
-import { AlertTriangle, ChevronLeft, ChevronRight, Copy, Folder, FolderOpen, Loader2, Plus, Trash2, X } from "lucide-react";
+import { AlertTriangle, ArrowUpDown, ChevronLeft, ChevronRight, Copy, Folder, FolderOpen, Loader2, Plus, Trash2, X } from "lucide-react";
 import PanelResizeHandle from "./PanelResizeHandle";
+import { loadExplorerOrder, saveExplorerOrder } from "./resourceExplorerApi";
+
+type SortMode = "alpha" | "custom";
+type OrderMaps = { folders: Record<string, number>; resources: Record<string, number> };
+type DropPosition = "before" | "inside" | "after";
+type DropIndicator = { kind: "item"; targetName: string; folderPath: string; position: "before" | "after" }
+  | { kind: "folder"; targetPath: string; position: DropPosition }
+  | null;
+
+const RESOURCE_ORDER_DIR: Record<string, string> = {
+  sprite: "sprites",
+  shader: "shaders",
+  script: "scripts",
+  object: "objects",
+  sound: "sounds",
+  font: "fonts",
+  path: "paths",
+  animcurve: "animcurves",
+  tileset: "tilesets",
+  timeline: "timelines",
+  particle: "particles",
+  sequence: "sequences",
+  extension: "extensions",
+  room: "rooms"
+};
+
+function resourceYyPath(resourceType: string, name: string) {
+  const dir = RESOURCE_ORDER_DIR[resourceType];
+  return dir ? `${dir}/${name}/${name}.yy`.toLowerCase() : "";
+}
 
 type ResourceItem = { name: string; folderPath?: string; folder?: string };
 type ProjectFolder = string | { folderPath: string };
 type FolderNode<T> = { name: string; fullPath: string; children: FolderNode<T>[]; items: T[]; totalItemCount: number };
-type DragItem = { itemType: string; sourcePath: string; name: string; folderPath?: string };
+type DragItem = { itemType: string; sourcePath: string; name: string; folderPath?: string; batchItems?: DragItem[] };
 type FolderContents = { subFolderCount: number; resourceCount: number; otherResourceCount: number };
 type Modal<T> =
   | { kind: "duplicate"; item: T }
@@ -88,8 +118,31 @@ function folderBranches(paths: Iterable<string>) {
 
 export function buildResourceFolderTree<T extends ResourceItem>(
   items: T[], folders: ProjectFolder[], createdEmptyFolders: Set<string>,
-  folderCounts?: Record<string, number> | null, showAllFolders = false
+  folderCounts?: Record<string, number> | null, showAllFolders = false,
+  sortMode: SortMode = "alpha", orderMaps?: OrderMaps | null, resourceType = ""
 ) {
+  const compareItems = (a: T, b: T) => {
+    if (sortMode === "custom" && orderMaps) {
+      const oa = orderMaps.resources[resourceYyPath(resourceType, a.name)];
+      const ob = orderMaps.resources[resourceYyPath(resourceType, b.name)];
+      const hasA = Number.isFinite(oa);
+      const hasB = Number.isFinite(ob);
+      if (hasA && hasB && oa !== ob) return oa - ob;
+      if (hasA !== hasB) return hasA ? -1 : 1;
+    }
+    return naturalCompare(a.name, b.name);
+  };
+  const compareFolders = (a: FolderNode<T>, b: FolderNode<T>) => {
+    if (sortMode === "custom" && orderMaps) {
+      const oa = orderMaps.folders[a.fullPath];
+      const ob = orderMaps.folders[b.fullPath];
+      const hasA = Number.isFinite(oa);
+      const hasB = Number.isFinite(ob);
+      if (hasA && hasB && oa !== ob) return oa - ob;
+      if (hasA !== hasB) return hasA ? -1 : 1;
+    }
+    return naturalCompare(a.name, b.name);
+  };
   const nodeFor = (name: string, fullPath: string): FolderNode<T> => ({
     name, fullPath, children: [], items: [], totalItemCount: 0
   });
@@ -112,8 +165,8 @@ export function buildResourceFolderTree<T extends ResourceItem>(
   }
   const retained = folderBranches(createdEmptyFolders);
   const prepare = (node: FolderNode<T>) => {
-    node.items.sort((a, b) => naturalCompare(a.name, b.name));
-    node.children.sort((a, b) => naturalCompare(a.name, b.name));
+    node.items.sort(compareItems);
+    node.children.sort(compareFolders);
     node.children.forEach(prepare);
     // A paginated listing can supply totals for folders whose items have yet to load.
     const directCountFromTotals = folderCounts
@@ -219,28 +272,40 @@ type ItemRowProps<T extends ResourceItem> = Pick<Props<T>, "resourceType" | "ren
   item: T;
   depth: number;
   selected: boolean;
+  primarySelected: boolean;
+  dropLine: "before" | "after" | null;
   actions: {
     startDrag: (event: DragEvent, item: DragItem) => void;
-    dragOver: (event: DragEvent, path: string) => void;
-    drop: (event: DragEvent, path: string) => void;
+    dragOverItem: (event: DragEvent, item: T, path: string) => void;
+    dropOnItem: (event: DragEvent, item: T, path: string) => void;
     openContext: (event: MouseEvent, path: string, item: T) => void;
-    select: (item: T, path: string) => void;
+    select: (event: MouseEvent, item: T, path: string) => void;
     open: (item: T) => void;
   };
 };
 
-function ItemRow<T extends ResourceItem>({ item, depth, selected, resourceType, renderItemIcon, renderItemMeta, actions }: ItemRowProps<T>) {
-  const { startDrag, dragOver, drop, openContext } = actions;
+function ItemRow<T extends ResourceItem>({ item, depth, selected, primarySelected, dropLine, resourceType, renderItemIcon, renderItemMeta, actions }: ItemRowProps<T>) {
+  const { startDrag, dragOverItem, dropOnItem, openContext } = actions;
   const path = itemFolder(item);
+  const borderHint = dropLine === "before"
+    ? "border-t-2 border-t-[#5CD68D]"
+    : dropLine === "after"
+      ? "border-b-2 border-b-[#5CD68D]"
+      : "";
   return (
     <button type="button" draggable
       onDragStart={(event) => startDrag(event, { itemType: resourceType, sourcePath: item.name, name: item.name, folderPath: path })}
-      onDragOver={(event) => dragOver(event, path)}
-      onDrop={(event) => drop(event, path)}
-      onClick={(event) => { event.stopPropagation(); actions.select(item, path); }}
+      onDragOver={(event) => dragOverItem(event, item, path)}
+      onDrop={(event) => dropOnItem(event, item, path)}
+      onClick={(event) => { event.stopPropagation(); actions.select(event, item, path); }}
       onDoubleClick={() => actions.open(item)}
       onContextMenu={(event) => openContext(event, path, item)}
-      className={`group flex h-8 w-full items-center gap-2 border-l-2 text-left ${selected ? "border-[#36A364] bg-[#303D36]" : "border-transparent hover:bg-[#2D2D2D]"}`}
+      aria-selected={selected}
+      className={`group flex h-8 w-full items-center gap-2 border-l-2 text-left ${borderHint} ${
+        primarySelected ? "border-l-[#36A364] bg-[#303D36]"
+          : selected ? "border-l-[#5CD68D]/70 bg-[#2A3A31]"
+            : "border-l-transparent hover:bg-[#2D2D2D]"
+      }`}
       style={indent(depth)} title={`${item.name} · ${path || "(루트)"}`}>
       {renderItemIcon(item)}
       <span className="min-w-0 flex-1 truncate text-[11px] text-[#DCDCDC]" title={item.name}>{item.name}</span>
@@ -251,32 +316,40 @@ function ItemRow<T extends ResourceItem>({ item, depth, selected, resourceType, 
 
 const MemoItemRow = memo(ItemRow) as typeof ItemRow;
 
-const FolderRow = memo(function FolderRow({ node, depth, expanded, focused, target, actions }: {
+const FolderRow = memo(function FolderRow({ node, depth, expanded, focused, target, dropLine, actions }: {
   node: FolderNode<unknown>;
   depth: number;
   expanded: boolean;
   focused: boolean;
   target: boolean;
-  actions: Pick<ItemRowProps<ResourceItem>["actions"], "startDrag" | "dragOver" | "drop"> & {
+  dropLine: "before" | "after" | null;
+  actions: Pick<ItemRowProps<ResourceItem>["actions"], "startDrag"> & {
+    dragOverFolder: (event: DragEvent, path: string) => void;
+    dropOnFolder: (event: DragEvent, path: string) => void;
     toggle: (path: string, expanded: boolean) => void;
     openContext: (event: MouseEvent, path: string) => void;
   };
 }) {
   const path = node.fullPath;
-  const { startDrag, dragOver, drop, openContext } = actions;
+  const { startDrag, dragOverFolder, dropOnFolder, openContext } = actions;
   const Icon = expanded ? FolderOpen : Folder;
+  const borderHint = dropLine === "before"
+    ? "border-t-2 border-t-[#5CD68D]"
+    : dropLine === "after"
+      ? "border-b-2 border-b-[#5CD68D]"
+      : "";
   return (
       <button type="button" draggable aria-expanded={expanded}
         onDragStart={(event) => startDrag(event, { itemType: "folder", sourcePath: path, name: node.name })}
-        onDragOver={(event) => dragOver(event, path)}
-        onDrop={(event) => drop(event, path)}
+        onDragOver={(event) => dragOverFolder(event, path)}
+        onDrop={(event) => dropOnFolder(event, path)}
         onClick={(event) => {
           event.stopPropagation();
           actions.toggle(path, expanded);
         }}
         onContextMenu={(event) => openContext(event, path)}
         style={indent(depth)}
-        className={`flex h-7 w-full items-center gap-1.5 text-left text-[11px] text-[#DCDCDC] hover:bg-[#2D2D2D] ${focused ? "border-l-2 border-[#36A364] bg-[#303D36]" : ""} ${target ? "ring-1 ring-inset ring-[#5CD68D]" : ""}`}>
+        className={`flex h-7 w-full items-center gap-1.5 text-left text-[11px] text-[#DCDCDC] hover:bg-[#2D2D2D] ${borderHint} ${focused ? "border-l-2 border-l-[#36A364] bg-[#303D36]" : ""} ${target ? "ring-1 ring-inset ring-[#5CD68D]" : ""}`}>
         <span className="w-3 shrink-0 text-[10px] text-[#AFAFAF]">{expanded ? "▾" : "▸"}</span>
         <Icon size={14} className="shrink-0 text-[#C5A96A]" />
         <span className="min-w-0 truncate font-semibold" title={path}>{node.name}</span>
@@ -299,6 +372,9 @@ export default function ResourceExplorerTree<T extends ResourceItem>({
 }: Props<T>) {
   const splitContainerRef = useRef<HTMLDivElement | null>(null);
   const leftPanelRef = useRef<HTMLElement | null>(null);
+  const treeScrollRef = useRef<HTMLDivElement | null>(null);
+  const autoScrollRafRef = useRef<number>(0);
+  const dragClientYRef = useRef<number | null>(null);
   const verticalResizeRef = useRef<{ startY: number; startRatio: number; containerHeight: number } | null>(null);
   const verticalWindowMoveRef = useRef<((event: PointerEvent) => void) | null>(null);
   const verticalWindowUpRef = useRef<((event: PointerEvent) => void) | null>(null);
@@ -310,6 +386,14 @@ export default function ResourceExplorerTree<T extends ResourceItem>({
   const [showAllFolders, setShowAllFolders] = useState(() => {
     try { return localStorage.getItem(storageKey + "-show-all") === "true"; } catch { return false; }
   });
+  const [sortMode, setSortMode] = useState<SortMode>(() => {
+    try { return localStorage.getItem(storageKey + "-sort-mode") === "custom" ? "custom" : "alpha"; } catch { return "alpha"; }
+  });
+  const [orderMaps, setOrderMaps] = useState<OrderMaps | null>(null);
+  const [selectedNames, setSelectedNames] = useState<string[]>(() => selectedName ? [selectedName] : []);
+  const anchorNameRef = useRef<string | null>(selectedName ?? null);
+  const [dropIndicator, setDropIndicator] = useState<DropIndicator>(null);
+  const canCustomSort = Boolean(RESOURCE_ORDER_DIR[resourceType]);
   const [createdEmptyFolders, setCreatedEmptyFolders] = useState(new Set<string>());
   const [focusedFolderPath, setFocusedFolderPath] = useState<string | null>(null);
   const [query, setQuery] = useState("");
@@ -411,8 +495,8 @@ export default function ResourceExplorerTree<T extends ResourceItem>({
   }, []);
 
   const { root, folderOptions } = useMemo(
-    () => buildResourceFolderTree(items, folders, createdEmptyFolders, folderCounts, showAllFolders),
-    [items, folders, createdEmptyFolders, folderCounts, showAllFolders]
+    () => buildResourceFolderTree(items, folders, createdEmptyFolders, folderCounts, showAllFolders, sortMode, orderMaps, resourceType),
+    [items, folders, createdEmptyFolders, folderCounts, showAllFolders, sortMode, orderMaps, resourceType]
   );
   const visibleFolders = useMemo(() => listFolders(root), [root]);
   const search = debouncedQuery.trim().toLocaleLowerCase();
@@ -453,8 +537,47 @@ export default function ResourceExplorerTree<T extends ResourceItem>({
     try {
       if (expandedFolders) localStorage.setItem(storageKey, JSON.stringify(expandedFolders));
       localStorage.setItem(storageKey + "-show-all", String(showAllFolders));
+      localStorage.setItem(storageKey + "-sort-mode", sortMode);
     } catch {}
-  }, [storageKey, expandedFolders, showAllFolders]);
+  }, [storageKey, expandedFolders, showAllFolders, sortMode]);
+  useEffect(() => {
+    if (!selectedName) {
+      setSelectedNames((current) => current.length ? [] : current);
+      return;
+    }
+    setSelectedNames((current) => current.includes(selectedName) ? current : [selectedName]);
+    if (!anchorNameRef.current) anchorNameRef.current = selectedName;
+  }, [selectedName]);
+  useEffect(() => {
+    const valid = new Set(items.map((item) => item.name));
+    setSelectedNames((current) => {
+      const next = current.filter((name) => valid.has(name));
+      return next.length === current.length ? current : next;
+    });
+  }, [items]);
+  useEffect(() => {
+    if (sortMode !== "custom" || !canCustomSort) return;
+    const controller = new AbortController();
+    loadExplorerOrder(controller.signal)
+      .then((data) => {
+        if (!controller.signal.aborted && data?.ok) {
+          setOrderMaps({
+            folders: data.folders || {},
+            resources: data.resources || {}
+          });
+        }
+      })
+      .catch((error) => {
+        if (!controller.signal.aborted) {
+          onNotice(error instanceof Error ? error.message : "정렬 순서를 불러오지 못했습니다.");
+        }
+      });
+    return () => controller.abort();
+  }, [sortMode, canCustomSort, items, folders]);
+  useEffect(() => () => {
+    if (autoScrollRafRef.current) cancelAnimationFrame(autoScrollRafRef.current);
+    autoScrollRafRef.current = 0;
+  }, []);
   useTabEffect(() => {
     if (!contextMenu) return;
     const close = () => setContextMenu(null);
@@ -577,30 +700,202 @@ export default function ResourceExplorerTree<T extends ResourceItem>({
     }
   }
 
+  const flatVisibleItems = useMemo(() => {
+    const out: T[] = [];
+    const walk = (node: FolderNode<T>) => {
+      const expanded = !node.fullPath || Boolean(search || isExpanded(node.fullPath));
+      if (!expanded) return;
+      for (const child of node.children) walk(child);
+      for (const item of node.items) out.push(item);
+    };
+    walk(displayRoot);
+    return out;
+  }, [displayRoot, search, expandedFolders]);
+
+  const activeScrollEl = () => treeScrollRef.current ?? leftPanelRef.current;
+
+  function stopAutoScroll() {
+    dragClientYRef.current = null;
+    if (autoScrollRafRef.current) {
+      cancelAnimationFrame(autoScrollRafRef.current);
+      autoScrollRafRef.current = 0;
+    }
+  }
+
+  function updateAutoScroll(clientY: number) {
+    dragClientYRef.current = clientY;
+    if (autoScrollRafRef.current) return;
+    const step = () => {
+      const el = activeScrollEl();
+      const y = dragClientYRef.current;
+      if (!el || y === null || !dragRef.current) {
+        autoScrollRafRef.current = 0;
+        return;
+      }
+      const rect = el.getBoundingClientRect();
+      const threshold = 42;
+      let delta = 0;
+      if (y < rect.top + threshold && y >= rect.top - 24) {
+        const ratio = Math.min(1, Math.max(0, (rect.top + threshold - y) / threshold));
+        delta = -Math.max(2, Math.round(ratio * 14));
+      } else if (y > rect.bottom - threshold && y <= rect.bottom + 24) {
+        const ratio = Math.min(1, Math.max(0, (y - (rect.bottom - threshold)) / threshold));
+        delta = Math.max(2, Math.round(ratio * 14));
+      }
+      if (delta !== 0) {
+        el.scrollTop += delta;
+      }
+      autoScrollRafRef.current = requestAnimationFrame(step);
+    };
+    autoScrollRafRef.current = requestAnimationFrame(step);
+  }
+
+  function findFolderNode(node: FolderNode<T>, path: string): FolderNode<T> | null {
+    if (node.fullPath === path) return node;
+    for (const child of node.children) {
+      const found = findFolderNode(child, path);
+      if (found) return found;
+    }
+    return null;
+  }
+
   function canDrop(item: DragItem | null, target: string): item is DragItem {
     if (!item?.sourcePath) return false;
     if (item.itemType === "folder") return !inBranch(target, item.sourcePath) && parentFolder(item.sourcePath) !== target;
+    if (item.batchItems?.length) return item.itemType === resourceType && item.batchItems.some((entry) => entry.folderPath !== target);
     return item.itemType === resourceType && item.folderPath !== target;
   }
 
   function startDrag(event: DragEvent, item: DragItem) {
     event.stopPropagation();
-    dragRef.current = item;
+    let payload: DragItem = item;
+    if (item.itemType !== "folder" && selectedNames.length > 1 && selectedNames.includes(item.name)) {
+      const batchItems = selectedNames
+        .map((selName) => items.find((entry) => entry.name === selName))
+        .filter((entry): entry is T => Boolean(entry))
+        .map((entry) => ({
+          itemType: resourceType,
+          sourcePath: entry.name,
+          name: entry.name,
+          folderPath: itemFolder(entry)
+        }));
+      if (batchItems.length > 1) payload = { ...item, batchItems };
+    }
+    dragRef.current = payload;
     event.dataTransfer.effectAllowed = "move";
-    event.dataTransfer.setData("application/x-gm-explorer-item", JSON.stringify(item));
+    event.dataTransfer.setData("application/x-gm-explorer-item", JSON.stringify(payload));
+  }
+
+  function resetDrag() {
+    stopAutoScroll();
+    dragRef.current = null;
+    setDropTargetFolder(null);
+    setDropIndicator(null);
   }
 
   function dragOver(event: DragEvent, target: string) {
     event.preventDefault();
     event.stopPropagation();
+    updateAutoScroll(event.clientY);
     const valid = canDrop(dragRef.current, target);
     event.dataTransfer.dropEffect = valid ? "move" : "none";
+    setDropIndicator(null);
     setDropTargetFolder(valid ? target : null);
   }
 
-  function resetDrag() {
-    dragRef.current = null;
-    setDropTargetFolder(null);
+  function dragOverItem(event: DragEvent, targetItem: T, targetFolder: string) {
+    event.preventDefault();
+    event.stopPropagation();
+    updateAutoScroll(event.clientY);
+    const drag = dragRef.current;
+    if (!drag || drag.itemType === "folder" || drag.itemType !== resourceType) {
+      dragOver(event, targetFolder);
+      return;
+    }
+    if (sortMode === "custom" && canCustomSort && !search) {
+      const rect = event.currentTarget.getBoundingClientRect();
+      const position: "before" | "after" = event.clientY < rect.top + rect.height / 2 ? "before" : "after";
+      event.dataTransfer.dropEffect = "move";
+      setDropTargetFolder(null);
+      setDropIndicator({ kind: "item", targetName: targetItem.name, folderPath: targetFolder, position });
+      return;
+    }
+    dragOver(event, targetFolder);
+  }
+
+  function dragOverFolder(event: DragEvent, targetPath: string) {
+    event.preventDefault();
+    event.stopPropagation();
+    updateAutoScroll(event.clientY);
+    const drag = dragRef.current;
+    if (!drag) {
+      event.dataTransfer.dropEffect = "none";
+      return;
+    }
+    if (sortMode === "custom" && canCustomSort && !search && drag.itemType === "folder" && drag.sourcePath !== targetPath && !inBranch(targetPath, drag.sourcePath)) {
+      const rect = event.currentTarget.getBoundingClientRect();
+      const relY = (event.clientY - rect.top) / Math.max(1, rect.height);
+      if (relY < 0.25 || relY > 0.75) {
+        event.dataTransfer.dropEffect = "move";
+        setDropTargetFolder(null);
+        setDropIndicator({ kind: "folder", targetPath, position: relY < 0.25 ? "before" : "after" });
+        return;
+      }
+    }
+    dragOver(event, targetPath);
+  }
+
+  async function persistItemOrder(folderPath: string, movingNames: string[], targetName: string, position: "before" | "after") {
+    const node = findFolderNode(root, folderPath);
+    const existingNames = node ? node.items.map((item) => item.name) : [];
+    const movingSet = new Set(movingNames);
+    const remaining = existingNames.filter((n) => !movingSet.has(n));
+    const orderedMoving = movingNames;
+    const targetIdx = remaining.indexOf(targetName);
+    let nextNames: string[];
+    if (targetIdx < 0) {
+      nextNames = [...remaining, ...orderedMoving];
+    } else {
+      const insertAt = position === "before" ? targetIdx : targetIdx + 1;
+      nextNames = [...remaining.slice(0, insertAt), ...orderedMoving, ...remaining.slice(insertAt)];
+    }
+    const previous = orderMaps;
+    const nextResources = { ...(orderMaps?.resources || {}) };
+    const resourceOrders = nextNames.map((entryName, order) => {
+      nextResources[resourceYyPath(resourceType, entryName)] = order;
+      return { name: entryName, order };
+    });
+    setOrderMaps({ folders: orderMaps?.folders || {}, resources: nextResources });
+    try {
+      await saveExplorerOrder({ resourceType, resourceOrders });
+    } catch (error) {
+      setOrderMaps(previous);
+      throw error;
+    }
+  }
+
+  async function persistFolderOrder(movingPath: string, targetPath: string, position: "before" | "after") {
+    const targetParent = parentFolder(targetPath);
+    const parentNode = findFolderNode(root, targetParent);
+    if (!parentNode) return;
+    const siblings = parentNode.children.map((c) => c.fullPath).filter((p) => p !== movingPath);
+    const targetIdx = siblings.indexOf(targetPath);
+    if (targetIdx < 0) return;
+    const insertAt = position === "before" ? targetIdx : targetIdx + 1;
+    const nextPaths = [...siblings.slice(0, insertAt), movingPath, ...siblings.slice(insertAt)];
+    const previous = orderMaps;
+    const nextFolders = { ...(orderMaps?.folders || {}) };
+    const folderOrders = nextPaths.map((folderPath, order) => {
+      nextFolders[folderPath] = order;
+      return { folderPath, order };
+    });
+    setOrderMaps({ folders: nextFolders, resources: orderMaps?.resources || {} });
+    try {
+      await saveExplorerOrder({ folderOrders });
+    } catch (error) {
+      setOrderMaps(previous);
+      throw error;
+    }
   }
 
   async function drop(event: DragEvent, target: string) {
@@ -611,6 +906,23 @@ export default function ResourceExplorerTree<T extends ResourceItem>({
     if (!canDrop(item, target)) return;
     try {
       if (!await beforeChange()) return;
+      if (item.itemType !== "folder" && item.batchItems && item.batchItems.length > 1) {
+        const candidates = item.batchItems.filter((entry) => entry.folderPath !== target);
+        if (!candidates.length) return;
+        let movedCount = 0;
+        for (const entry of candidates) {
+          const result = await onMove(entry, target);
+          if (result.moved) movedCount += 1;
+        }
+        if (movedCount > 0) {
+          const nextPaths = { ...effectiveExpansion() };
+          for (const path of folderBranches([target])) nextPaths[path] = true;
+          setExpandedFolders(nextPaths);
+          setFocusedFolderPath(target || null);
+          onNotice(target ? `${movedCount}개 리소스를 "${target}"로 이동했습니다.` : `${movedCount}개 리소스를 루트로 이동했습니다.`);
+        }
+        return;
+      }
       const result = await onMove(item, target);
       if (!result.moved) return;
       const nextPaths = { ...effectiveExpansion() };
@@ -632,10 +944,109 @@ export default function ResourceExplorerTree<T extends ResourceItem>({
     }
   }
 
+  async function dropOnItem(event: DragEvent, targetItem: T, targetFolder: string) {
+    event.preventDefault();
+    event.stopPropagation();
+    const drag = dragRef.current;
+    const indicator = dropIndicator;
+    resetDrag();
+    if (!drag || drag.itemType === "folder" || drag.itemType !== resourceType) {
+      if (drag && canDrop(drag, targetFolder)) {
+        dragRef.current = drag;
+        await drop(event, targetFolder);
+      }
+      return;
+    }
+    if (indicator?.kind === "item" && sortMode === "custom" && canCustomSort && !search) {
+      const movingItems = drag.batchItems?.length ? drag.batchItems : [drag];
+      const movingNames = movingItems.map((m) => m.name);
+      if (movingNames.length === 1 && movingNames[0] === targetItem.name) return;
+      try {
+        if (!await beforeChange()) return;
+        const needMove = movingItems.filter((m) => m.folderPath !== targetFolder);
+        for (const m of needMove) {
+          await onMove(m, targetFolder);
+        }
+        await persistItemOrder(targetFolder, movingNames, targetItem.name, indicator.position);
+        const nextPaths = { ...effectiveExpansion() };
+        for (const path of folderBranches([targetFolder])) nextPaths[path] = true;
+        setExpandedFolders(nextPaths);
+        setFocusedFolderPath(targetFolder || null);
+        onNotice(movingNames.length > 1 ? `${movingNames.length}개 리소스 순서를 변경했습니다.` : `"${movingNames[0]}" 순서를 변경했습니다.`);
+      } catch (error) {
+        onNotice(error instanceof Error ? error.message : String(error));
+      }
+      return;
+    }
+    if (canDrop(drag, targetFolder)) {
+      dragRef.current = drag;
+      await drop(event, targetFolder);
+    }
+  }
+
+  async function dropOnFolder(event: DragEvent, targetPath: string) {
+    event.preventDefault();
+    event.stopPropagation();
+    const drag = dragRef.current;
+    const indicator = dropIndicator;
+    resetDrag();
+    if (!drag) return;
+    if (indicator?.kind === "folder" && drag.itemType === "folder" && sortMode === "custom" && canCustomSort && !search) {
+      const targetParent = parentFolder(targetPath);
+      const sourceParent = parentFolder(drag.sourcePath);
+      try {
+        if (!await beforeChange()) return;
+        let movingPath = drag.sourcePath;
+        if (sourceParent !== targetParent) {
+          const moved = await onMove(drag, targetParent);
+          if (!moved.moved) return;
+          if (moved.targetBase) movingPath = moved.targetBase;
+        }
+        await persistFolderOrder(movingPath, targetPath, indicator.position === "before" ? "before" : "after");
+        onNotice(`"${drag.name}" 폴더 순서를 변경했습니다.`);
+      } catch (error) {
+        onNotice(error instanceof Error ? error.message : String(error));
+      }
+      return;
+    }
+    if (canDrop(drag, targetPath)) {
+      dragRef.current = drag;
+      await drop(event, targetPath);
+    }
+  }
+
   const actions = useStableHandlers({
-    startDrag, dragOver, drop, openContext,
-    select: async (item: T, path: string) => {
+    startDrag, dragOverItem, dropOnItem, dragOverFolder, dropOnFolder, openContext,
+    select: async (event: MouseEvent, item: T, path: string) => {
+      const isCtrl = event.ctrlKey || event.metaKey;
+      const isShift = event.shiftKey;
+      if (isShift) {
+        const orderedNames = flatVisibleItems.map((entry) => entry.name);
+        const anchor = anchorNameRef.current && orderedNames.includes(anchorNameRef.current)
+          ? anchorNameRef.current
+          : (selectedName && orderedNames.includes(selectedName) ? selectedName : item.name);
+        const a = orderedNames.indexOf(anchor);
+        const b = orderedNames.indexOf(item.name);
+        if (a >= 0 && b >= 0) {
+          const [start, end] = a <= b ? [a, b] : [b, a];
+          setSelectedNames(orderedNames.slice(start, end + 1));
+          setFocusedFolderPath(path || null);
+          return;
+        }
+      }
+      if (isCtrl) {
+        setSelectedNames((current) => {
+          const base = current.length ? current : (selectedName ? [selectedName] : []);
+          const next = base.includes(item.name) ? base.filter((n) => n !== item.name) : [...base, item.name];
+          return next;
+        });
+        anchorNameRef.current = item.name;
+        setFocusedFolderPath(path || null);
+        return;
+      }
       if (!await beforeChange()) return;
+      anchorNameRef.current = item.name;
+      setSelectedNames([item.name]);
       onSelect(item);
       setFocusedFolderPath(path || null);
     },
@@ -647,17 +1058,25 @@ export default function ResourceExplorerTree<T extends ResourceItem>({
   });
 
   function renderItem(item: T, depth: number) {
-    return <MemoItemRow key={item.name} item={item} depth={depth} selected={selectedName === item.name}
+    const isMultiSelected = selectedNames.includes(item.name);
+    const dropLine = dropIndicator?.kind === "item" && dropIndicator.targetName === item.name ? dropIndicator.position : null;
+    return <MemoItemRow key={item.name} item={item} depth={depth}
+      selected={isMultiSelected || selectedName === item.name}
+      primarySelected={selectedName === item.name}
+      dropLine={dropLine}
       resourceType={resourceType} actions={actions} renderItemIcon={renderItemIcon} renderItemMeta={renderItemMeta}/>;
   }
 
   function renderFolder(node: FolderNode<T>, depth: number): ReactNode {
     const path = node.fullPath;
     const expanded = Boolean(search || isExpanded(path));
+    const dropLine = dropIndicator?.kind === "folder" && dropIndicator.targetPath === path && (dropIndicator.position === "before" || dropIndicator.position === "after")
+      ? dropIndicator.position
+      : null;
     return (
       <div key={path}>
         <FolderRow node={node} depth={depth} expanded={expanded} focused={focusedFolderPath === path}
-          target={dropTargetFolder === path} actions={actions}/>
+          target={dropTargetFolder === path} dropLine={dropLine} actions={actions}/>
         {expanded && (
           <div className="relative">
             <div aria-hidden="true" className="pointer-events-none absolute bottom-0 top-0 border-l border-white/10" style={{ left: depth * 14 + 15 }} />
@@ -672,7 +1091,7 @@ export default function ResourceExplorerTree<T extends ResourceItem>({
   const treeRows = useMemo(() => displayRoot.fullPath ? renderFolder(displayRoot, 0) : <>
     {displayRoot.children.map(child => renderFolder(child, 0))}
     {displayRoot.items.map(item => renderItem(item, 0))}
-  </>, [displayRoot, search, expandedFolders, focusedFolderPath, dropTargetFolder, selectedName,
+  </>, [displayRoot, search, expandedFolders, focusedFolderPath, dropTargetFolder, dropIndicator, selectedName, selectedNames,
     resourceType, renderItemIcon, renderItemMeta, actions]);
   const paths = useMemo(() => [...(displayRoot === root ? visibleFolders : listFolders(displayRoot)).keys()],
     [root, displayRoot, visibleFolders]);
@@ -708,6 +1127,20 @@ export default function ResourceExplorerTree<T extends ResourceItem>({
           className={controlClass + (showAllFolders ? " !border-[#36A364] !bg-[#303D36] !text-[#DCDCDC]" : "")}>
           {showAllFolders ? "빈 폴더 숨김" : "모든 폴더 보기"}
         </button>
+        {canCustomSort && (
+          <button type="button"
+            aria-pressed={sortMode === "custom"}
+            title={sortMode === "custom" ? "임의 순서 지정 중 (.resource_order 동기화 · 드래그로 순서 변경)" : "가나다순 정렬 중 (클릭 시 임의 순서 지정으로 전환)"}
+            onClick={() => setSortMode((current) => current === "custom" ? "alpha" : "custom")}
+            className={controlClass + (sortMode === "custom" ? " !border-[#36A364] !bg-[#303D36] !text-[#DCDCDC]" : "")}>
+            <ArrowUpDown size={11} className="mr-1 inline" />{sortMode === "custom" ? "순서: 임의" : "순서: 가나다"}
+          </button>
+        )}
+        {selectedNames.length > 1 && (
+          <span className="shrink-0 rounded-[3px] border border-[#36A364] bg-[#263B30] px-1.5 py-1 text-[10px] text-[#98DDB3]">
+            {selectedNames.length}개 선택
+          </span>
+        )}
         {splitPanelWidth != null && onSplitPanelCollapsedChange && (
           <button
             type="button"
@@ -738,7 +1171,10 @@ export default function ResourceExplorerTree<T extends ResourceItem>({
           ref={leftPanelRef}
           className={`min-w-0 ${verticalSplitRatio != null && onVerticalSplitRatioChange ? "flex flex-col overflow-hidden" : "overflow-y-auto pr-2"} ${splitPanelWidth == null ? "flex-1" : "shrink-0"} ${dropTargetFolder === "" ? "ring-1 ring-inset ring-[#5CD68D] bg-[#26352D]" : ""}`}
           style={splitPanelWidth == null ? undefined : { width: splitPanelWidth, flex: `0 0 ${splitPanelWidth}px`, flexBasis: splitPanelWidth, minWidth: splitPanelMinWidth }}
-          onClick={() => setFocusedFolderPath(null)}
+          onClick={() => {
+            setFocusedFolderPath(null);
+            if (selectedNames.length > 1) setSelectedNames(selectedName ? [selectedName] : []);
+          }}
           onContextMenu={(event) => openContext(event)}
           onDragOver={(event) => dragOver(event, "")}
           onDragLeave={(event) => {
@@ -746,13 +1182,16 @@ export default function ResourceExplorerTree<T extends ResourceItem>({
             const bounds = event.currentTarget.getBoundingClientRect();
             if (!event.relatedTarget && event.clientX >= bounds.left && event.clientX < bounds.right
               && event.clientY >= bounds.top && event.clientY < bounds.bottom) return;
+            stopAutoScroll();
             setDropTargetFolder(null);
+            setDropIndicator(null);
           }}
           onDrop={(event) => drop(event, "")}
           onDragEnd={resetDrag}>
           {verticalSplitRatio != null && onVerticalSplitRatioChange ? (
             <>
               <div
+                ref={treeScrollRef}
                 className="min-h-[120px] overflow-y-auto pr-2"
                 style={{ flex: `${normalizedVerticalRatio} 1 0` }}
               >

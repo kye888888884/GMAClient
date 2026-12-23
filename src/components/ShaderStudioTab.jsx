@@ -9,6 +9,7 @@ import { convertShadertoyToGm } from "../utils/shadertoyToGm";
 import { GmGlslEditor } from "./GmGlslEditor";
 import GmShaderAiPanel from "./GmShaderAiPanel";
 import PanelResizeHandle from "./PanelResizeHandle";
+import ResourceTreePicker from "./ResourceTreePicker";
 import { useCodeEditorSettings } from "../utils/codeEditorSettings";
 import { useAutoSaveResource } from "../utils/useAutoSaveResource";
 
@@ -168,12 +169,112 @@ function hexToRgb(hex) {
   ];
 }
 
-function createBuiltInCanvas() {
+const BUILTIN_TEXTURES = [
+  { id: "built-in", label: "기본 테스트 카드" },
+  { id: "built-in:uv-checker", label: "UV 체커보드 (왜곡·타일)" },
+  { id: "built-in:noise", label: "심리스 노이즈 (디졸브·안개)" },
+  { id: "built-in:radial", label: "방사형 RGB 링 (블룸·색수차)" }
+];
+
+function isBuiltInTexture(choice) {
+  return typeof choice === "string" && choice.startsWith("built-in");
+}
+
+function createBuiltInCanvas(kind = "built-in") {
   const canvas = document.createElement("canvas");
   canvas.width = 256;
   canvas.height = 256;
   const context = canvas.getContext("2d");
   if (!context) return canvas;
+
+  if (kind === "built-in:uv-checker") {
+    const cell = 32;
+    for (let y = 0; y < 8; y += 1) {
+      for (let x = 0; x < 8; x += 1) {
+        const dark = (x + y) % 2 === 0;
+        const r = Math.round((x / 7) * 200) + (dark ? 20 : 55);
+        const g = Math.round(((7 - y) / 7) * 200) + (dark ? 20 : 55);
+        const b = dark ? 48 : 210;
+        context.fillStyle = `rgb(${Math.min(255, r)}, ${Math.min(255, g)}, ${b})`;
+        context.fillRect(x * cell, y * cell, cell, cell);
+      }
+    }
+    context.strokeStyle = "rgba(255,255,255,0.65)";
+    context.lineWidth = 2;
+    context.strokeRect(1, 1, 254, 254);
+    context.fillStyle = "rgba(0,0,0,0.55)";
+    context.font = "bold 16px monospace";
+    context.textAlign = "center";
+    context.textBaseline = "middle";
+    context.fillText("UV (0..1)", 128, 128);
+    return canvas;
+  }
+
+  if (kind === "built-in:noise") {
+    const image = context.createImageData(256, 256);
+    const data = image.data;
+    const hash = (ix, iy, p) => {
+      const x = ((ix % p) + p) % p;
+      const y = ((iy % p) + p) % p;
+      const n = Math.sin(x * 127.1 + y * 311.7 + p * 19.19) * 43758.5453123;
+      return n - Math.floor(n);
+    };
+    const valueNoise = (u, v, period) => {
+      const x = u * period;
+      const y = v * period;
+      const ix = Math.floor(x);
+      const iy = Math.floor(y);
+      const fx = x - ix;
+      const fy = y - iy;
+      const sx = fx * fx * (3 - 2 * fx);
+      const sy = fy * fy * (3 - 2 * fy);
+      const a = hash(ix, iy, period);
+      const b = hash(ix + 1, iy, period);
+      const c = hash(ix, iy + 1, period);
+      const d = hash(ix + 1, iy + 1, period);
+      return (a + (b - a) * sx) + ((c + (d - c) * sx) - (a + (b - a) * sx)) * sy;
+    };
+    for (let y = 0; y < 256; y += 1) {
+      for (let x = 0; x < 256; x += 1) {
+        const u = x / 256;
+        const v = y / 256;
+        const n = valueNoise(u, v, 4) * 0.5 + valueNoise(u, v, 8) * 0.28 +
+          valueNoise(u, v, 16) * 0.14 + valueNoise(u, v, 32) * 0.08;
+        const byte = Math.max(0, Math.min(255, Math.round(n * 255)));
+        const idx = (y * 256 + x) * 4;
+        data[idx] = byte;
+        data[idx + 1] = byte;
+        data[idx + 2] = byte;
+        data[idx + 3] = 255;
+      }
+    }
+    context.putImageData(image, 0, 0);
+    return canvas;
+  }
+
+  if (kind === "built-in:radial") {
+    context.fillStyle = "#10141E";
+    context.fillRect(0, 0, 256, 256);
+    const glow = context.createRadialGradient(128, 128, 8, 128, 128, 120);
+    glow.addColorStop(0, "#FFFFFF");
+    glow.addColorStop(0.25, "#FFE066");
+    glow.addColorStop(0.55, "#FF5D8F");
+    glow.addColorStop(0.82, "#4CC9F0");
+    glow.addColorStop(1, "rgba(16,20,30,0)");
+    context.fillStyle = glow;
+    context.beginPath();
+    context.arc(128, 128, 120, 0, Math.PI * 2);
+    context.fill();
+    for (const [radius, color] of [[36, "#FFFFFF"], [68, "#4CC9F0"], [98, "#FF5D8F"]]) {
+      context.strokeStyle = color;
+      context.lineWidth = 4;
+      context.beginPath();
+      context.arc(128, 128, radius, 0, Math.PI * 2);
+      context.stroke();
+    }
+    return canvas;
+  }
+
   const gradient = context.createLinearGradient(0, 0, 256, 256);
   gradient.addColorStop(0, "#182033");
   gradient.addColorStop(0.35, "#43A7A0");
@@ -249,6 +350,8 @@ export default function ShaderStudioTab({
   const elapsedRef = useRef(0);
   const [elapsedText, setElapsedText] = useState("0.00");
   const [spriteItems, setSpriteItems] = useState([]);
+  const [spriteFolders, setSpriteFolders] = useState([]);
+  const [builtInChoice, setBuiltInChoice] = useState("built-in");
   const [textureChoice, setTextureChoice] = useState("built-in");
   const [spriteDetail, setSpriteDetail] = useState(null);
   const [frameIndex, setFrameIndex] = useState(0);
@@ -291,7 +394,7 @@ export default function ShaderStudioTab({
     if (aspectPreset === "free") return null;
     if (aspectPreset === "800:608") return { width: 800, height: 608 };
     if (aspectPreset === "sprite") {
-      if (textureChoice !== "built-in" && spriteDetail?.width && spriteDetail?.height) {
+      if (!isBuiltInTexture(textureChoice) && spriteDetail?.width && spriteDetail?.height) {
         return { width: Math.max(16, Math.round(spriteDetail.width)), height: Math.max(16, Math.round(spriteDetail.height)) };
       }
       return { width: 512, height: 512 };
@@ -336,10 +439,15 @@ export default function ShaderStudioTab({
 
   useEffect(() => {
     const controller = new AbortController();
-    fetch("/local/sprites?limit=120", { cache: "no-store", signal: controller.signal })
+    fetch("/local/sprites?limit=500", { cache: "no-store", signal: controller.signal })
       .then((response) => response.json())
-      .then(data => { if (!controller.signal.aborted) setSpriteItems(resourceItems(data.items)); })
-      .catch(() => { if (!controller.signal.aborted) setSpriteItems([]); });
+      .then(data => {
+        if (!controller.signal.aborted) {
+          setSpriteItems(resourceItems(data.items));
+          setSpriteFolders(Array.isArray(data.folders) ? data.folders : Array.isArray(data.virtualFolders) ? data.virtualFolders : []);
+        }
+      })
+      .catch(() => { if (!controller.signal.aborted) { setSpriteItems([]); setSpriteFolders([]); } });
     return () => controller.abort();
   }, []);
 
@@ -461,8 +569,8 @@ export default function ShaderStudioTab({
 
   useEffect(() => {
     if (!engineReady || !engineRef.current) return;
-    if (textureChoice === "built-in") {
-      const image = createBuiltInCanvas();
+    if (isBuiltInTexture(textureChoice)) {
+      const image = createBuiltInCanvas(textureChoice);
       engineRef.current.setTexture(image, 256, 256);
       requestPreview.current?.();
       setSpriteDetail(null);
@@ -482,7 +590,7 @@ export default function ShaderStudioTab({
   }, [textureChoice, engineReady]);
 
   useEffect(() => {
-    if (!engineReady || !spriteDetail || textureChoice === "built-in") return;
+    if (!engineReady || !spriteDetail || isBuiltInTexture(textureChoice)) return;
     let cancelled = false;
     const count = Math.max(0, Number(spriteDetail.frameCount || spriteDetail.frameIds?.length || 0));
     const index = count ? frameIndex % count : 0;
@@ -502,7 +610,7 @@ export default function ShaderStudioTab({
   }, [spriteDetail, frameIndex, textureChoice, engineReady]);
 
   useTabEffect(() => {
-    if (!spriteDetail || textureChoice === "built-in" || !spritePlaying) return;
+    if (!spriteDetail || isBuiltInTexture(textureChoice) || !spritePlaying) return;
     const count = Math.max(0, Number(spriteDetail.frameCount || spriteDetail.frameIds?.length || 0));
     if (count < 2) return;
     const fps = spriteDetail.playbackSpeedType === 1
@@ -708,12 +816,31 @@ export default function ShaderStudioTab({
 
       <div className="grid min-h-[330px] flex-1 grid-cols-[minmax(260px,1fr)_220px] gap-2 p-2">
         <section className="flex min-h-0 min-w-0 flex-col">
-          <div className="mb-2 flex shrink-0 flex-wrap gap-2">
-            <select className="field h-8 min-w-[150px] flex-1 !py-1 text-[10px]" value={textureChoice} onChange={(event) => setTextureChoice(event.target.value)}>
-              <option value="built-in">내장 테스트 이미지</option>
-              {spriteItems.map((sprite) => <option key={sprite.name} value={sprite.name}>{sprite.name}</option>)}
+          <div className="mb-2 flex shrink-0 flex-wrap items-center gap-2">
+            <select
+              aria-label="내장 테스트 이미지"
+              className="field h-8 min-w-[150px] flex-1 !py-1 text-[10px]"
+              value={builtInChoice}
+              onChange={(event) => {
+                const next = event.target.value;
+                setBuiltInChoice(next);
+                setTextureChoice(next);
+              }}
+            >
+              {BUILTIN_TEXTURES.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
             </select>
-            {textureChoice !== "built-in" && spriteDetail?.frameIds?.length > 1 && (
+            <div className="min-w-[160px] flex-1">
+              <ResourceTreePicker
+                kind="sprite"
+                items={spriteItems}
+                folders={spriteFolders}
+                selectedName={isBuiltInTexture(textureChoice) ? null : textureChoice}
+                defaultLabel="내장 이미지 사용"
+                placeholder="테스트 스프라이트 검색..."
+                onChange={(name) => setTextureChoice(name || builtInChoice)}
+              />
+            </div>
+            {!isBuiltInTexture(textureChoice) && spriteDetail?.frameIds?.length > 1 && (
               <button type="button" onClick={() => setSpritePlaying((current) => !current)} className="secondary-button !h-8 !min-h-8 !px-2 text-[10px]" title={spritePlaying ? "스프라이트 프레임 정지" : "스프라이트 프레임 재생"}>
                 {spritePlaying ? <Pause size={12} /> : <Play size={12} />}
               </button>
@@ -756,7 +883,7 @@ export default function ShaderStudioTab({
                   if (event.currentTarget.hasPointerCapture?.(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
                 }}
               />
-              {textureChoice !== "built-in" && spriteDetail?.frameIds?.length > 1 && (
+              {!isBuiltInTexture(textureChoice) && spriteDetail?.frameIds?.length > 1 && (
                 <span className="absolute bottom-2 left-2 rounded-[2px] bg-black/70 px-1.5 py-1 text-[9px] text-white">{frameIndex + 1}/{spriteDetail.frameIds.length}</span>
               )}
               <div className="absolute bottom-2 right-2 flex items-center gap-1 rounded-[3px] border border-black/30 bg-black/70 p-1">

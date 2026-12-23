@@ -50,23 +50,23 @@ import AuthHeader from "./components/AuthHeader";
 import { formatGmFileLabel } from "./utils/gmFileLabel";
 
 const PixelArtTab = lazyPanel(() => import("./components/PixelArtTab"), "픽셀 아트");
-const SpritesTab = lazyPanel(() => import("./components/SpritesTab"), "Sprites");
-const ShadersTab = lazyPanel(() => import("./components/ShadersTab"), "쉐이더");
-const ScriptsTab = lazyPanel(() => import("./components/ScriptsTab"), "Scripts");
+const SpritesTab = lazyPanel(() => import("./components/SpritesTab"), "스프라이트");
+const ShadersTab = lazyPanel(() => import("./components/ShadersTab"), "셰이더");
+const ScriptsTab = lazyPanel(() => import("./components/ScriptsTab"), "스크립트");
 const ObjectsTab = lazyPanel(() => import("./components/ObjectsTab"), "오브젝트");
 const SoundsTab = lazyPanel(() => import("./components/SoundsTab"), "사운드");
-const FontsTab = lazyPanel(() => import("./components/FontsTab"), "Fonts");
-const PathsTab = lazyPanel(() => import("./components/PathsTab"), "Paths");
-const AnimCurvesTab = lazyPanel(() => import("./components/AnimCurvesTab"), "Anim Curves");
-const RoomsTab = lazyPanel(() => import("./components/RoomsTab"), "Rooms");
-const TilesetsTab = lazyPanel(() => import("./components/TilesetsTab"), "Tilesets");
+const FontsTab = lazyPanel(() => import("./components/FontsTab"), "폰트");
+const PathsTab = lazyPanel(() => import("./components/PathsTab"), "패스");
+const AnimCurvesTab = lazyPanel(() => import("./components/AnimCurvesTab"), "애니메이션 커브");
+const RoomsTab = lazyPanel(() => import("./components/RoomsTab"), "룸");
+const TilesetsTab = lazyPanel(() => import("./components/TilesetsTab"), "타일셋");
 const TimelinesTab = lazyPanel(() => import("./components/TimelinesTab"), "타임라인");
 const ExtensionsTab = lazyPanel(() => import("./components/ExtensionsTab"), "익스텐션");
-const ParticleSystemsTab = lazyPanel(() => import("./components/ParticleSystemsTab"), "Particle Systems");
-const SequencesTab = lazyPanel(() => import("./components/SequencesTab"), "Sequences");
-const Models3DTab = lazyPanel(() => import("./components/Models3DTab"), "3D Models");
-const IncludedFilesTab = lazyPanel(() => import("./components/IncludedFilesTab"), "Included Files");
-const AgentTab = lazyPanel(() => import("./components/AgentTab"), "Project Agent");
+const ParticleSystemsTab = lazyPanel(() => import("./components/ParticleSystemsTab"), "파티클");
+const SequencesTab = lazyPanel(() => import("./components/SequencesTab"), "시퀀스");
+const Models3DTab = lazyPanel(() => import("./components/Models3DTab"), "3D 모델");
+const IncludedFilesTab = lazyPanel(() => import("./components/IncludedFilesTab"), "포함된 파일");
+const AgentTab = lazyPanel(() => import("./components/AgentTab"), "프로젝트 에이전트");
 const SpriteEditorWindow = lazyPanel(() => import("./components/SpriteEditorWindow"), "스프라이트 편집기");
 
 // Defer the first mount, then retain each tab's draft, selection and undo history.
@@ -98,23 +98,27 @@ const WorkspaceTab = memo(function WorkspaceTab({ component: Component, active, 
 const PIXEL_ART_TAB_ENABLED = false;
 
 const tabs = [
-  { id: "sprites", label: "Sprites", icon: Image },
-  { id: "objects", label: "오브젝트", icon: Box },
-  { id: "scripts", label: "Scripts", icon: FileCode2 },
-  { id: "shaders", label: "쉐이더", icon: Braces },
+  { id: "sprites", label: "스프라이트", icon: Image },
+  { id: "tilesets", label: "타일셋", icon: Grid3X3 },
+  { id: "models3d", label: "3D 모델", icon: Boxes },
   { id: "sounds", label: "사운드", icon: AudioLines },
-  { id: "fonts", label: "Fonts", icon: Type },
-  { id: "included-files", label: "Included Files", icon: FolderOpen },
-  { id: "paths", label: "Paths", icon: Route },
-  { id: "animcurves", label: "Anim Curves", icon: Activity },
-  { id: "tilesets", label: "Tilesets", icon: Grid3X3 },
+  { id: "fonts", label: "폰트", icon: Type },
+  { id: "divider-1", divider: true },
+  { id: "animcurves", label: "애니메이션 커브", icon: Activity },
+  { id: "paths", label: "패스", icon: Route },
+  { id: "particles", label: "파티클", icon: Sparkles },
+  { id: "sequences", label: "시퀀스", icon: Activity },
+  { id: "divider-2", divider: true },
+  { id: "shaders", label: "셰이더", icon: Braces },
+  { id: "scripts", label: "스크립트", icon: FileCode2 },
   { id: "timelines", label: "타임라인", icon: Clock3 },
+  { id: "objects", label: "오브젝트", icon: Box },
+  { id: "divider-3", divider: true },
+  { id: "rooms", label: "룸", icon: Square },
+  { id: "included-files", label: "포함된 파일", icon: FolderOpen },
   { id: "extensions", label: "익스텐션", icon: Puzzle },
-  { id: "particles", label: "Particle Systems", icon: Sparkles },
-  { id: "sequences", label: "Sequences", icon: Activity },
-  { id: "models3d", label: "3D Models", icon: Boxes },
-  { id: "rooms", label: "Rooms", icon: Square },
-  { id: "agent", label: "Project Agent", icon: Bot }
+  { id: "divider-4", divider: true },
+  { id: "agent", label: "프로젝트 에이전트", icon: Bot }
 ];
 
 async function extractErrorAttachments(tail) {
@@ -567,6 +571,9 @@ function Editor({ workspace, switchProject }) {
           )}
           <nav className="min-h-0 space-y-1 overflow-y-auto">
             {tabs.map((tab) => {
+              if (tab.divider) {
+                return <div key={tab.id} role="separator" aria-orientation="horizontal" className={leftOpen ? "mx-2 my-2 border-t border-[#383838]" : "mx-1 my-2 border-t border-[#383838]"} />;
+              }
               const Icon = tab.icon;
               const active = activeTab === tab.id;
               return (

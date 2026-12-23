@@ -859,7 +859,7 @@ export default function AnimCurvesTab({ active }) {
               ctx.stroke();
               ctx.fillStyle = "#FFCC66";
               ctx.beginPath();
-              ctx.arc(leftHandle.x, leftHandle.y, 8.5, 0, Math.PI * 2);
+              ctx.arc(leftHandle.x, leftHandle.y, 4.25, 0, Math.PI * 2);
               ctx.fill();
               ctx.strokeStyle = "#3A2E16";
               ctx.lineWidth = 1;
@@ -874,7 +874,7 @@ export default function AnimCurvesTab({ active }) {
               ctx.stroke();
               ctx.fillStyle = "#FFCC66";
               ctx.beginPath();
-              ctx.arc(rightHandle.x, rightHandle.y, 8.5, 0, Math.PI * 2);
+              ctx.arc(rightHandle.x, rightHandle.y, 4.25, 0, Math.PI * 2);
               ctx.fill();
               ctx.strokeStyle = "#3A2E16";
               ctx.lineWidth = 1;
@@ -1116,7 +1116,7 @@ export default function AnimCurvesTab({ active }) {
         const pointScreen = graphToScreen(point.x, point.y);
         const leftScreen = graphToScreen(point.x + finiteNumber(point.th0), point.y + finiteNumber(point.tv0));
         const rightScreen = graphToScreen(point.x + finiteNumber(point.th1), point.y + finiteNumber(point.tv1));
-        if (selectedPoint > 0 && Math.hypot(local.screenX - leftScreen.x, local.screenY - leftScreen.y) <= 10) {
+        if (selectedPoint > 0 && Math.hypot(local.screenX - leftScreen.x, local.screenY - leftScreen.y) <= 8) {
           dragRef.current = {
             kind: "handle",
             index: selectedPoint,
@@ -1126,7 +1126,7 @@ export default function AnimCurvesTab({ active }) {
           canvasRef.current?.setPointerCapture(event.pointerId);
           return;
         }
-        if (selectedPoint < points.length - 1 && Math.hypot(local.screenX - rightScreen.x, local.screenY - rightScreen.y) <= 10) {
+        if (selectedPoint < points.length - 1 && Math.hypot(local.screenX - rightScreen.x, local.screenY - rightScreen.y) <= 8) {
           dragRef.current = {
             kind: "handle",
             index: selectedPoint,
