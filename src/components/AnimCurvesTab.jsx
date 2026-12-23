@@ -1477,7 +1477,7 @@ export default function AnimCurvesTab({ active }) {
           try { localStorage.setItem("gm_animcurves_explorer_width", String(width)); } catch {}
         }}
       >
-        <section className="flex min-w-0 flex-1 flex-col overflow-hidden">
+        <section className="gm-animcurve-editor flex min-w-0 flex-1 flex-col overflow-hidden">
           {selectedName && draft ? (
             <>
               <header className="paths-toolbar shrink-0 border-b border-[#141414] bg-[#292929]">
@@ -1533,7 +1533,7 @@ export default function AnimCurvesTab({ active }) {
                   >
                     <Redo2 size={14} /> 다시실행
                   </button>
-                  <span className="ml-1 whitespace-nowrap text-[11px] text-[#AFAFAF]">t: {playTime.toFixed(3)}</span>
+                  <span className="ml-1 inline-flex h-[30px] items-center whitespace-nowrap text-[11px] leading-none tabular-nums text-[#AFAFAF]">t: {playTime.toFixed(3)}</span>
                 </div>
                 <div className="paths-toolbar-controls">
                   <span
@@ -1690,15 +1690,17 @@ export default function AnimCurvesTab({ active }) {
 
                   <div className="mb-3">
                     <span className="field-label mb-1">프리셋</span>
-                    <div className="grid grid-cols-2 gap-1">
+                    <div className="grid grid-cols-2 gap-1.5">
                       {["Linear", "Ease In", "Ease Out", "Ease In-Out", "Sine Wave", "Bounce"].map((preset) => (
                         <button
                           type="button"
                           key={preset}
                           onClick={() => applyPreset(preset)}
-                          className="secondary-button !h-8 !min-h-8 whitespace-nowrap !px-2 text-[10px]"
+                          title={`${preset} 프리셋 적용`}
+                          className="secondary-button !h-9 !min-h-9 !justify-start gap-2 whitespace-nowrap !px-2 !font-medium"
                         >
-                          {preset}
+                          <PresetCurveIcon name={preset} />
+                          <span className="truncate text-[10px]">{preset}</span>
                         </button>
                       ))}
                     </div>
@@ -1790,6 +1792,32 @@ export default function AnimCurvesTab({ active }) {
         </div>
       )}
     </div>
+  );
+}
+
+function PresetCurveIcon({ name }) {
+  const path = useMemo(() => {
+    const pts = createPreset(name);
+    const samples = 24;
+    const coords = [];
+    for (let i = 0; i <= samples; i += 1) {
+      const t = i / samples;
+      const y = clamp(linearValue(pts, t), 0, 1);
+      const sx = 2 + t * 20;
+      const sy = 14 - y * 12;
+      coords.push(`${sx.toFixed(1)},${sy.toFixed(1)}`);
+    }
+    return coords.join(" ");
+  }, [name]);
+
+  return (
+    <span className="grid h-5 w-6 shrink-0 place-items-center rounded-[2px] border border-[#3E3E3E] bg-[#1C1C1C]" aria-hidden="true">
+      <svg viewBox="0 0 24 16" width="22" height="14" className="block">
+        <line x1="2" y1="14" x2="22" y2="14" stroke="#363636" strokeWidth="1" />
+        <line x1="2" y1="2" x2="22" y2="2" stroke="#2D2D2D" strokeWidth="1" strokeDasharray="2 2" />
+        <polyline points={path} fill="none" stroke="#5CD68D" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+    </span>
   );
 }
 

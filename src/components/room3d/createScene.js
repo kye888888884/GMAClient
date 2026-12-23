@@ -43,6 +43,10 @@ export function createScene(host,props,setMode,report,hud,marker) {
   light.position.set(3,4,6);
   const highlight=new THREE.BoxHelper(undefined,0x69f5ba);
   highlight.visible=false;
+  const mappedBoxWire=new THREE.Mesh(
+    new THREE.BoxGeometry(24,24,24),
+    new THREE.MeshBasicMaterial({wireframe:true,color:0xffa86a,transparent:true,opacity:0.75})
+  );
   scene.add(axes,light,new THREE.AmbientLight(0xffffff,1.4),transform.getHelper(),highlight);
   const entries=new Map(), fly=new Set(), ray=new THREE.Raycaster();
   const snap=createVertexSnap({canvas,camera,world,entries,hud,marker,updateVisual:overlays.transform,request});
@@ -125,7 +129,7 @@ export function createScene(host,props,setMode,report,hud,marker) {
         if (layer.visible===false) continue;
         for (const i of layer.instances??[]) {
           if (isSpatial(i)) visitBounds(i,p.models,add);
-          else if (p.draft.layer3dNames.includes(layer.name)) add(i.x,i.y,0);
+          else if (p.draft.layer3dNames.includes(layer.name) || p.objectMappings?.[i.objectId?.name]?.model) add(i.x,i.y,0);
         }
       }
     }
@@ -163,7 +167,8 @@ export function createScene(host,props,setMode,report,hud,marker) {
       if (layer.resourceType!=="GMRInstanceLayer" || layer.visible===false) continue;
       const spatial=p.draft.layer3dNames.includes(layer.name);
       for (const instance of layer.instances??[]) {
-        if (!spatial && !isSpatial(instance)) continue;
+        const mapped = !isSpatial(instance) ? p.objectMappings?.[instance.objectId?.name] : null;
+        if (!spatial && !isSpatial(instance) && !mapped?.model) continue;
         live.add(instance.name);
         let entry=entries.get(instance.name);
         const cam=isCamera(instance);
@@ -207,14 +212,38 @@ export function createScene(host,props,setMode,report,hud,marker) {
             root.add(entry.cone);
           }
         } else {
-          const model=p.models.get(values.model);
-          const stamp=values.model+":"+(model?.version??model?.build?.mtimeMs??"missing");
+          const modelName = values.model || mapped?.model || "";
+          const model = p.models.get(modelName);
+          const mapKey = mapped ? [
+            mapped.model, mapped.offsetX??0, mapped.offsetY??0, mapped.offsetZ??0,
+            mapped.rotX??0, mapped.rotY??0, mapped.rotZ??0,
+            mapped.scaleX??1, mapped.scaleY??1, mapped.scaleZ??1,
+            mapped.showBounds!==false?1:0
+          ].join(",") : "";
+          const stamp = modelName + ":" + (model?.version??model?.build?.mtimeMs??"missing") + (mapKey ? "|m:" + mapKey : "");
           if (stamp!==entry.stamp) {
             if (snap.source===entry) snap.cancel();
             entry.stamp=stamp;
             entry.visual.userData.resource=null;
             overlays.remove(entry);
-            assets.attach(entry.visual,model,versions,()=>overlays.sync(entry,props.current.colliders));
+            if (mapped?.model && model) {
+              entry.visual.clear();
+              const holder = new THREE.Group();
+              holder.position.set(Number(mapped.offsetX)||0, Number(mapped.offsetY)||0, Number(mapped.offsetZ)||0);
+              holder.rotation.set(-rad(Number(mapped.rotX)||0), -rad(Number(mapped.rotY)||0), -rad(Number(mapped.rotZ)||0), "ZXY");
+              holder.scale.set(Number(mapped.scaleX)||1, Number(mapped.scaleY)||1, Number(mapped.scaleZ)||1);
+              entry.visual.add(holder);
+              if (mapped.showBounds !== false) {
+                entry.visual.add(mappedBoxWire.clone());
+              }
+              assets.attach(holder, model, versions, () => {
+                entry.visual.userData.loaded = holder.userData.loaded;
+                entry.visual.userData.uniqueLocalVertices = holder.userData.uniqueLocalVertices;
+                overlays.sync(entry, props.current.colliders);
+              });
+            } else {
+              assets.attach(entry.visual, model, versions, () => overlays.sync(entry, props.current.colliders));
+            }
           }
           entry.bounds=model?.bounds;
           overlays.sync(entry,p.colliders);
@@ -526,6 +555,8 @@ export function createScene(host,props,setMode,report,hud,marker) {
     floor?.dispose();
     assets.dispose();
     overlays.dispose();
+    mappedBoxWire.geometry.dispose();
+    mappedBoxWire.material.dispose();
     context.dispose();
     renderer.dispose();
     renderer.forceContextLoss();

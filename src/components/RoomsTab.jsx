@@ -11,7 +11,7 @@ import { drawRoomEffect, previewEffects } from "../utils/roomEffects";
 import { useTabEffect } from "../utils/tabActivity";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { lazyPanel } from "./lazyPanel";
-import { Palette3D, SpatialInspector } from "./room3d/Room3DFields";
+import { ObjectModelMappingInspector, Palette3D, SpatialInspector } from "./room3d/Room3DFields";
 import { modelBuiltEvent, modelVersion } from "./models3d/buildEvents";
 import { drawFloorLayer } from "./room3d/floor";
 import { PROP, CAMERA, drawSpatial, footprint, planePose, patchPlane, visitBounds, isSpatial, patchSpatial, valuesOf } from "./room3d/instances";
@@ -387,6 +387,7 @@ const renderItemIcon = () => <Grid3X3 size={14} className="shrink-0 text-[#9EC2A
 export default function RoomsTab({ active, flushRef }) {
   const [view3d,setView3d] = useState(false);
   const [models3d,setModels3d] = useState(new Map());
+  const [objectMappings3d,setObjectMappings3d] = useState({});
   const [runtime3d,setRuntime3d] = useState(null);
   const [buildRevision,setBuildRevision] = useState(0);
   const [placement3d,setPlacement3d] = useState(null);
@@ -692,10 +693,15 @@ export default function RoomsTab({ active, flushRef }) {
       if (!response.ok) throw new Error("3D 모델 목록을 불러오지 못했습니다.");
       return response.json();
     };
-    Promise.all([read("/local/models3d?bounds=1"),read("/local/models3d/runtime-status")]).then(([list,runtime])=>{
+    Promise.all([
+      read("/local/models3d?bounds=1"),
+      read("/local/models3d/runtime-status"),
+      read("/local/models3d/object-mappings").catch(()=>({mappings:{}}))
+    ]).then(([list,runtime,mapRes])=>{
       if (controller.signal.aborted) return;
       setModels3d(new Map(list.models.filter(m=>m.build).map(m=>[m.name,{...m,version:modelVersion(m)}])));
       setRuntime3d(runtime);
+      setObjectMappings3d(mapRes?.mappings && typeof mapRes.mappings === "object" ? mapRes.mappings : {});
     }).catch(error=>{if (!controller.signal.aborted) showNotice(error.message);});
     return ()=>controller.abort();
   },[active,needsModels,showNotice,buildRevision]);
@@ -4044,12 +4050,35 @@ export default function RoomsTab({ active, flushRef }) {
     const instance = layer.instances.pop();
     const values = valuesOf(instance);
     values.z=z;
-    if (object===PROP) values.model=placement3d.model;
+    if (object===PROP) {
+      values.model=placement3d.model;
+      const col=models3d.get(placement3d.model)?.collision;
+      if (col) values.collider=col.enabled===false?"none":(col.mode==="mesh"?"mesh":"aabb");
+    }
     const placed = patchSpatial(instance,values,true);
     layer.instances.push(placed);
     commitDraft(next);
     setPlacement3d(null);
     spatialPick(placed,layer);
+  };
+
+  const saveObjectMapping3d = (objectName, nextMapping) => {
+    setObjectMappings3d(current => {
+      const next = { ...current };
+      if (!nextMapping) delete next[objectName];
+      else next[objectName] = nextMapping;
+      void fetch("/local/models3d/object-mappings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mappings: next })
+      }).then(async res => {
+        if (!res.ok) {
+          const data = await res.json().catch(() => ({}));
+          throw new Error(data.error || "오브젝트 모델 매핑 저장 실패");
+        }
+      }).catch(err => showNotice(err.message));
+      return next;
+    });
   };
 
   const editSpatial = (name,patch) => {
@@ -6451,6 +6480,7 @@ export default function RoomsTab({ active, flushRef }) {
                 <div ref={canvasWrapperRef} className="relative min-h-0 min-w-0 flex-1 overflow-hidden bg-[#171717]" style={{ touchAction: "none" }}>
                   {view3d && <Suspense fallback={<div className="p-4 text-xs text-[#aaa]">3D 뷰 로딩 중…</div>}>
                     <RoomViewport3D key={selectedName} active={active} draft={draft} models={models3d}
+                      objectMappings={objectMappings3d}
                       gameView={detail?.viewSettings?.enableViews ? detail.views?.[0] : null}
                       sprites={spriteItems} selected={selectedInstanceName} placement={layer3d && placement3d}
                       grid={gridSettings} snap={snapEnabled} initialCamera={camera3d.current}
@@ -7215,6 +7245,15 @@ export default function RoomsTab({ active, flushRef }) {
                                   />
                                 </label>
                               </div>}
+                              {!isSpatial(selectedInstance) && selectedInstance.objectId?.name && (
+                                <ObjectModelMappingInspector
+                                  objectName={selectedInstance.objectId.name}
+                                  mapping={objectMappings3d[selectedInstance.objectId.name]}
+                                  models={models3d}
+                                  onSave={saveObjectMapping3d}
+                                  disabled={selectedInstance.frozen || selectedLayer?.hierarchyFrozen}
+                                />
+                              )}
                               <div className="mt-1.5 flex gap-1.5">
                                 <button
                                   type="button"

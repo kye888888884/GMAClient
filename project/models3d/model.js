@@ -12,6 +12,16 @@ export function modelName(name) {
   return name;
 }
 
+export function normalizeCollision(input) {
+  if (input == null) return undefined;
+  if (typeof input !== "object" || Array.isArray(input)) invalid("충돌 설정을 확인하세요.");
+  const enabled = input.enabled !== false;
+  const mode = input.mode === "mesh" ? "mesh" : "aabb";
+  if (input.enabled != null && typeof input.enabled !== "boolean") invalid("충돌 사용 여부를 확인하세요.");
+  if (input.mode != null && !["aabb", "mesh"].includes(input.mode)) invalid("충돌 형태를 확인하세요.");
+  return { enabled, mode };
+}
+
 export function validateModel(input, sourceBytes) {
   const { name, files = [], parts = [], materials = {}, transform = {} } = input;
   const mode = input.mode ?? (input.primitive === "cube" ? "block" : null);
@@ -32,8 +42,9 @@ export function validateModel(input, sourceBytes) {
       !transform || typeof transform !== "object" || (transform.scale != null && !(Number.isFinite(transform.scale) && transform.scale > 0))) {
     invalid("모델 설정을 확인하세요.");
   }
-  if (input.primitive === "cube" && !input.mode) return { name, primitive: "cube", size: 1, version: 1 };
-  return { version: 2, name, mode, files, parts, materials, transform };
+  const collision = normalizeCollision(input.collision);
+  if (input.primitive === "cube" && !input.mode) return { name, primitive: "cube", size: 1, version: 1, ...(collision ? { collision } : {}) };
+  return { version: 2, name, mode, files, parts, materials, transform, ...(collision ? { collision } : {}) };
 }
 
 // Treat the client's bounds as a hint. Compute the persisted AABB from the final float32 bytes.

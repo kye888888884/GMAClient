@@ -95,6 +95,9 @@ const GmSoundWaveformPlayer = forwardRef<GmSoundWaveformPlayerHandle, Props>(fun
   const volumeRef = useRef(volume);
   const bufferRef = useRef<AudioBuffer | null>(audioBuffer);
   const originalRef = useRef<AudioBuffer | null>(audioBuffer);
+  const savedSelfRef = useRef<AudioBuffer | null>(null);
+  const undoStackRef = useRef<AudioBuffer[]>([]);
+  const redoStackRef = useRef<AudioBuffer[]>([]);
   const loadedNameRef = useRef("");
   const animationRef = useRef<number | null>(null);
   const playheadRef = useRef(0);
@@ -196,14 +199,22 @@ const GmSoundWaveformPlayer = forwardRef<GmSoundWaveformPlayerHandle, Props>(fun
   }, [getCurrentTime, startPlayback]);
 
   useEffect(() => {
+    // When autosave writes the active edited buffer back to disk and updates the parent prop,
+    // preserve the current editing buffer and Undo/Redo history instead of wiping it.
+    if (name === loadedNameRef.current && audioBuffer && audioBuffer === savedSelfRef.current) {
+      return;
+    }
     engineRef.current?.stop();
     bufferRef.current = audioBuffer;
     originalRef.current = audioBuffer;
+    savedSelfRef.current = null;
     loadedNameRef.current = name;
     setError("");
     setLoading(Boolean(hasAudioFile && !audioBuffer));
     setSelection(null);
     setZoom(1);
+    undoStackRef.current = [];
+    redoStackRef.current = [];
     setUndoStack([]);
     setRedoStack([]);
     setDirty(false);
@@ -268,7 +279,10 @@ const GmSoundWaveformPlayer = forwardRef<GmSoundWaveformPlayerHandle, Props>(fun
     const current = bufferRef.current;
     if (!current) return;
     stopSource(true);
-    setUndoStack((stack) => [...stack.slice(-19), current]);
+    const nextUndo = [...undoStackRef.current.slice(-19), current];
+    undoStackRef.current = nextUndo;
+    redoStackRef.current = [];
+    setUndoStack(nextUndo);
     setRedoStack([]);
     bufferRef.current = next;
     loadedNameRef.current = name;
@@ -276,50 +290,62 @@ const GmSoundWaveformPlayer = forwardRef<GmSoundWaveformPlayerHandle, Props>(fun
     setStatus("");
     if (clearSelection) setSelection(null);
     setBufferRevision((value) => value + 1);
-  }, [stopSource]);
+  }, [name, stopSource]);
 
   const undo = useCallback(() => {
-    setUndoStack((stack) => {
-      if (!stack.length) return stack;
-      const previous = stack[stack.length - 1];
-      const current = bufferRef.current;
-      if (current) setRedoStack((redo) => [...redo.slice(-19), current]);
-      stopSource(true);
-      bufferRef.current = previous;
-      setSelection(null);
-      setDirty(previous !== originalRef.current);
-      setStatus("");
-      setBufferRevision((value) => value + 1);
-      return stack.slice(0, -1);
-    });
+    const stack = undoStackRef.current;
+    if (!stack.length) return;
+    const previous = stack[stack.length - 1];
+    const current = bufferRef.current;
+    const nextUndo = stack.slice(0, -1);
+    const nextRedo = current ? [...redoStackRef.current.slice(-19), current] : redoStackRef.current;
+    undoStackRef.current = nextUndo;
+    redoStackRef.current = nextRedo;
+    stopSource(true);
+    bufferRef.current = previous;
+    setUndoStack(nextUndo);
+    setRedoStack(nextRedo);
+    setSelection(null);
+    setDirty(previous !== savedSelfRef.current && previous !== originalRef.current);
+    setStatus("실행 취소했습니다.");
+    setBufferRevision((value) => value + 1);
   }, [stopSource]);
 
   const redo = useCallback(() => {
-    setRedoStack((stack) => {
-      if (!stack.length) return stack;
-      const next = stack[stack.length - 1];
-      const current = bufferRef.current;
-      if (current) setUndoStack((undoItems) => [...undoItems.slice(-19), current]);
-      stopSource(true);
-      bufferRef.current = next;
-      setSelection(null);
-      setDirty(next !== originalRef.current);
-      setStatus("");
-      setBufferRevision((value) => value + 1);
-      return stack.slice(0, -1);
-    });
+    const stack = redoStackRef.current;
+    if (!stack.length) return;
+    const next = stack[stack.length - 1];
+    const current = bufferRef.current;
+    const nextRedo = stack.slice(0, -1);
+    const nextUndo = current ? [...undoStackRef.current.slice(-19), current] : undoStackRef.current;
+    redoStackRef.current = nextRedo;
+    undoStackRef.current = nextUndo;
+    stopSource(true);
+    bufferRef.current = next;
+    setRedoStack(nextRedo);
+    setUndoStack(nextUndo);
+    setSelection(null);
+    setDirty(next !== savedSelfRef.current && next !== originalRef.current);
+    setStatus("다시 실행했습니다.");
+    setBufferRevision((value) => value + 1);
   }, [stopSource]);
 
   const restoreOriginal = useCallback(() => {
     const original = originalRef.current;
     if (!original) return;
     const current = bufferRef.current;
+    if (current === original) return;
     stopSource(true);
-    if (current) setUndoStack((stack) => [...stack.slice(-19), current]);
+    if (current) {
+      const nextUndo = [...undoStackRef.current.slice(-19), current];
+      undoStackRef.current = nextUndo;
+      setUndoStack(nextUndo);
+    }
+    redoStackRef.current = [];
     setRedoStack([]);
     bufferRef.current = original;
     setSelection(null);
-    setDirty(false);
+    setDirty(original !== savedSelfRef.current);
     setStatus("원본 오디오로 복원했습니다.");
     setBufferRevision((value) => value + 1);
   }, [stopSource]);
@@ -364,13 +390,14 @@ const GmSoundWaveformPlayer = forwardRef<GmSoundWaveformPlayerHandle, Props>(fun
     }
     setBusy(true);
     try {
+      savedSelfRef.current = buffer;
       await onSaveBuffer(name, buffer);
-      originalRef.current = buffer;
       loadedNameRef.current = name;
       setDirty(bufferRef.current !== buffer);
       setStatus("WAV로 저장했습니다.");
       return true;
     } catch (caught) {
+      savedSelfRef.current = null;
       setError(caught instanceof Error ? caught.message : "오디오를 저장하지 못했습니다.");
       return false;
     } finally {
@@ -389,7 +416,12 @@ const GmSoundWaveformPlayer = forwardRef<GmSoundWaveformPlayerHandle, Props>(fun
       }
       const current = bufferRef.current;
       stopSource(true);
-      if (current) setUndoStack((stack) => [...stack.slice(-19), current]);
+      if (current) {
+        const nextUndo = [...undoStackRef.current.slice(-19), current];
+        undoStackRef.current = nextUndo;
+        setUndoStack(nextUndo);
+      }
+      redoStackRef.current = [];
       setRedoStack([]);
       bufferRef.current = next;
       loadedNameRef.current = name;
@@ -419,7 +451,12 @@ const GmSoundWaveformPlayer = forwardRef<GmSoundWaveformPlayerHandle, Props>(fun
       }
       const current = bufferRef.current;
       stopSource(true);
-      if (current) setUndoStack((stack) => [...stack.slice(-19), current]);
+      if (current) {
+        const nextUndo = [...undoStackRef.current.slice(-19), current];
+        undoStackRef.current = nextUndo;
+        setUndoStack(nextUndo);
+      }
+      redoStackRef.current = [];
       setRedoStack([]);
       bufferRef.current = next;
       loadedNameRef.current = name;
@@ -433,11 +470,14 @@ const GmSoundWaveformPlayer = forwardRef<GmSoundWaveformPlayerHandle, Props>(fun
       setStatus("AI 후보를 WAV로 저장하고 있습니다...");
       setBufferRevision((value) => value + 1);
       try {
+        savedSelfRef.current = next;
         await onSaveBuffer(name, next);
-        originalRef.current = next;
         loadedNameRef.current = name;
-        setDirty(false);
+        setDirty(bufferRef.current !== next);
         setStatus("AI 후보를 적용하고 WAV로 저장했습니다.");
+      } catch (error) {
+        savedSelfRef.current = null;
+        throw error;
       } finally {
         setBusy(false);
       }
@@ -464,6 +504,11 @@ const GmSoundWaveformPlayer = forwardRef<GmSoundWaveformPlayerHandle, Props>(fun
         event.preventDefault();
         if (event.shiftKey) redo();
         else undo();
+        return;
+      }
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "y") {
+        event.preventDefault();
+        redo();
         return;
       }
     };
@@ -822,8 +867,8 @@ const GmSoundWaveformPlayer = forwardRef<GmSoundWaveformPlayerHandle, Props>(fun
         </select>
         <div className="ml-auto flex items-center gap-1">
           {status && <span className="mr-1 text-[9px] text-[#A9DDBC]">{status}</span>}
-          <button type="button" disabled={!undoStack.length || busy} onClick={undo} className="edit-tool" title="Ctrl+Z"><Undo2 size={12} />Undo</button>
-          <button type="button" disabled={!redoStack.length || busy} onClick={redo} className="edit-tool" title="Ctrl+Shift+Z"><Redo2 size={12} />Redo</button>
+          <button type="button" disabled={!undoStack.length || busy} onClick={undo} className="edit-tool" title="실행 취소 (Ctrl+Z)"><Undo2 size={12} />Undo{undoStack.length > 0 ? ` (${undoStack.length})` : ""}</button>
+          <button type="button" disabled={!redoStack.length || busy} onClick={redo} className="edit-tool" title="다시 실행 (Ctrl+Y / Ctrl+Shift+Z)"><Redo2 size={12} />Redo{redoStack.length > 0 ? ` (${redoStack.length})` : ""}</button>
           <button type="button" disabled={!isAudioAvailable || busy} onClick={restoreOriginal} className="edit-tool"><RotateCcw size={12} />원본 복원</button>
           <button type="button" disabled={!isAudioAvailable || busy} onClick={() => void flushAudio()} className="edit-tool border-[#5A8068] text-[#C9E6D4]" title="Ctrl+S"><Save size={12} />저장</button>
           <button type="button" disabled={!isAudioAvailable || busy} onClick={() => setCopyOpen(true)} className="edit-tool"><Copy size={12} />사본으로 저장</button>

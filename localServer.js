@@ -3616,6 +3616,237 @@ Response shape:
   }
 });
 
+app.post("/local/particles/ai-generate", async (req, res) => {
+  try {
+    const prompt = typeof req.body?.prompt === "string" ? req.body.prompt.trim() : "";
+    if (!prompt) {
+      throw Object.assign(new Error("prompt is required"), { status: 400 });
+    }
+    const mode = req.body?.mode === "append" ? "append" : "replace";
+    const availableSprites = Array.isArray(req.body?.availableSprites)
+      ? req.body.availableSprites.filter((name) => typeof name === "string" && name.trim()).slice(0, 120)
+      : [];
+    const connection = geminiConnection(req);
+
+    const systemPrompt = `You are a GameMaker 2024.x particle system designer.
+Design visually compelling GameMaker particle emitters matching the user's request.
+
+Built-in texture indices (0..13):
+0: Pixel, 1: Disk, 2: Square, 3: Line, 4: Star, 5: Circle, 6: Ring, 7: Sphere,
+8: Flare, 9: Spark, 10: Explosion, 11: Cloud, 12: Smoke, 13: Snow
+
+Emitter modes: 0 = Stream (continuous), 1 = Burst (one-shot).
+Shapes: 0 = Rectangle, 1 = Ellipse, 2 = Diamond, 3 = Line.
+Distributions: 0 = Linear, 1 = Gaussian, 2 = InvGaussian.
+Directions: degrees (0=right, 90=up, 180=left, 270=down).
+Speed/lifetime are per-step at 60 FPS (e.g. lifetime 30..90 = 0.5..1.5s).
+Colours MUST be hex strings "#RRGGBB" with separate alpha 0..255 (never uint32!).
+
+Return strict JSON only:
+{
+  "summary": "1-2 concise Korean sentences explaining the particle effect",
+  "drawOrder": 0,
+  "emitters": [
+    {
+      "name": "FlameCore",
+      "mode": 0,
+      "shape": 1,
+      "distribution": 1,
+      "additiveBlend": true,
+      "texture": 7,
+      "spriteName": null,
+      "emitCount": 3,
+      "emitIntervalMin": 0.02,
+      "emitIntervalMax": 0.05,
+      "regionX": 0,
+      "regionY": 0,
+      "regionW": 28,
+      "regionH": 12,
+      "lifetimeMin": 25,
+      "lifetimeMax": 50,
+      "speedMin": 1.2,
+      "speedMax": 2.8,
+      "speedIncrease": -0.02,
+      "speedWiggle": 0.2,
+      "directionMin": 75,
+      "directionMax": 105,
+      "directionIncrease": 0,
+      "directionWiggle": 8,
+      "gravityDirection": 90,
+      "gravityForce": 0.02,
+      "sizeMin": 0.8,
+      "sizeMax": 1.6,
+      "sizeIncrease": -0.015,
+      "sizeWiggle": 0.05,
+      "scaleX": 1,
+      "scaleY": 1,
+      "orientationMin": 0,
+      "orientationMax": 360,
+      "orientationIncrease": 0,
+      "orientationWiggle": 0,
+      "orientationRelative": false,
+      "startColor": "#FFF2A6",
+      "startAlpha": 240,
+      "midColor": "#FF6B1A",
+      "midAlpha": 200,
+      "endColor": "#6B1B0A",
+      "endAlpha": 0
+    }
+  ]
+}
+Keep emitters count between 1 and 5. Keep emitCount realistic (1..80 for Stream, 10..200 for Burst).`;
+
+    const contextParts = [`mode: ${mode}`, `request: ${prompt}`];
+    if (availableSprites.length) {
+      contextParts.push(`availableSprites (optional): ${availableSprites.slice(0, 40).join(", ")}`);
+    }
+    if (req.body?.currentSystem && Array.isArray(req.body.currentSystem.emitters)) {
+      const brief = req.body.currentSystem.emitters.slice(0, 10).map((e) => ({
+        name: e?.name,
+        mode: e?.mode,
+        shape: e?.shape,
+        texture: e?.texture
+      }));
+      contextParts.push(`currentEmitters: ${JSON.stringify(brief)}`);
+    }
+
+    const model = readMainGeminiModel();
+    const thinkingLevel = normalizeGeminiThinkingLevel(req.body?.thinkingLevel);
+    const geminiResult = await callGeminiGenerateContentWithUsage({
+      env: process.env,
+      userKey: getGeminiUsageUserKey(req),
+      feature: "particle_agent",
+      ...connection,
+      model,
+      systemPrompt,
+      userPrompt: contextParts.join("\n\n"),
+      generationConfig: {
+        responseMimeType: "application/json",
+        thinkingConfig: { thinkingLevel: thinkingLevel.toUpperCase() }
+      },
+      timeoutMs: 60_000
+    });
+    const text = geminiResult.data?.candidates?.[0]?.content?.parts?.map((part) => part.text || "").join("") || "";
+    if (!text) throw Object.assign(new Error("Gemini returned an empty particle response"), { status: 502 });
+    const generated = extractJsonObject(text);
+
+    const clamp = (value, min, max, fallback) => {
+      const num = Number(value);
+      return Number.isFinite(num) ? Math.max(min, Math.min(max, num)) : fallback;
+    };
+    const hexAlphaToAbgr = (hex, alpha, fallbackHex = "#FFFFFF", fallbackAlpha = 255) => {
+      const raw = typeof hex === "string" && /^#[0-9a-f]{6}$/i.test(hex.trim()) ? hex.trim() : fallbackHex;
+      const r = Number.parseInt(raw.slice(1, 3), 16);
+      const g = Number.parseInt(raw.slice(3, 5), 16);
+      const b = Number.parseInt(raw.slice(5, 7), 16);
+      const a = Math.round(clamp(alpha, 0, 255, fallbackAlpha));
+      return ((a << 24) | (b << 16) | (g << 8) | r) >>> 0;
+    };
+    const spriteSet = new Set(availableSprites);
+    const rawEmitters = Array.isArray(generated.emitters) ? generated.emitters.slice(0, 5) : [];
+    if (!rawEmitters.length) {
+      throw Object.assign(new Error("AI가 유효한 파티클 에미터를 반환하지 않았습니다."), { status: 502 });
+    }
+
+    const emitters = rawEmitters.map((raw, index) => {
+      const safeName = String(raw?.name || `AI_Emitter${index + 1}`)
+        .replace(/[^_a-zA-Z0-9]/g, "_")
+        .replace(/^(\d)/, "E_$1")
+        .slice(0, 40) || `AI_Emitter${index + 1}`;
+      const emitterMode = Math.round(clamp(raw?.mode, 0, 1, 0));
+      const maxEmit = emitterMode === 1 ? 300 : 80;
+      const lifetimeMin = Math.round(clamp(raw?.lifetimeMin, 1, 600, 40));
+      const lifetimeMax = Math.max(lifetimeMin, Math.round(clamp(raw?.lifetimeMax, 1, 600, 80)));
+      const speedMin = clamp(raw?.speedMin, 0, 60, 1);
+      const speedMax = Math.max(speedMin, clamp(raw?.speedMax, 0, 60, 3));
+      const sizeMin = clamp(raw?.sizeMin, 0.05, 16, 0.6);
+      const sizeMax = Math.max(sizeMin, clamp(raw?.sizeMax, 0.05, 16, 1.4));
+      const dirMin = clamp(raw?.directionMin, -360, 720, 0);
+      const dirMax = Math.max(dirMin, clamp(raw?.directionMax, -360, 720, 360));
+      const emitIntervalMin = clamp(raw?.emitIntervalMin, 0, 10, 0.03);
+      const emitIntervalMax = Math.max(emitIntervalMin, clamp(raw?.emitIntervalMax, 0, 10, 0.06));
+      const spriteName = typeof raw?.spriteName === "string" && spriteSet.has(raw.spriteName) ? raw.spriteName : null;
+      const startColour = hexAlphaToAbgr(raw?.startColor, raw?.startAlpha, "#FFFFFF", 255);
+      const midColour = hexAlphaToAbgr(raw?.midColor, raw?.midAlpha, "#FFD280", 200);
+      const endColour = hexAlphaToAbgr(raw?.endColor, raw?.endAlpha, "#FF5500", 0);
+
+      return {
+        "$GMPSEmitter": "",
+        "%Name": safeName,
+        additiveBlend: raw?.additiveBlend === true,
+        directionIncrease: clamp(raw?.directionIncrease, -30, 30, 0),
+        directionMax: dirMax,
+        directionMin: dirMin,
+        directionWiggle: clamp(raw?.directionWiggle, 0, 90, 0),
+        distribution: Math.round(clamp(raw?.distribution, 0, 2, 0)),
+        editorColour: startColour,
+        editorDrawShape: true,
+        emitCount: Math.round(clamp(raw?.emitCount, 1, maxEmit, emitterMode === 1 ? 24 : 2)),
+        emitDelayMax: clamp(raw?.emitDelayMax, 0, 10, 0),
+        emitDelayMin: clamp(raw?.emitDelayMin, 0, 10, 0),
+        emitDelayUnits: 0,
+        emitIntervalMax,
+        emitIntervalMin,
+        emitIntervalUnits: 0,
+        enabled: true,
+        endColour,
+        GMPresetName: null,
+        gravityDirection: clamp(raw?.gravityDirection, 0, 360, 270),
+        gravityForce: clamp(raw?.gravityForce, 0, 5, 0),
+        headPosition: clamp(raw?.headPosition, 0, 1, 0),
+        lifetimeMax,
+        lifetimeMin,
+        linkedEmitter: null,
+        locked: false,
+        midColour,
+        mode: emitterMode,
+        name: safeName,
+        orientationIncrease: clamp(raw?.orientationIncrease, -30, 30, 0),
+        orientationMax: clamp(raw?.orientationMax, -360, 720, 0),
+        orientationMin: clamp(raw?.orientationMin, -360, 720, 0),
+        orientationRelative: raw?.orientationRelative === true,
+        orientationWiggle: clamp(raw?.orientationWiggle, 0, 90, 0),
+        regionH: clamp(raw?.regionH, 0, 1024, 32),
+        regionW: clamp(raw?.regionW, 0, 1024, 32),
+        regionX: clamp(raw?.regionX, -1024, 1024, 0),
+        regionY: clamp(raw?.regionY, -1024, 1024, 0),
+        resourceType: "GMPSEmitter",
+        resourceVersion: "2.0",
+        scaleX: clamp(raw?.scaleX, 0.05, 16, 1),
+        scaleY: clamp(raw?.scaleY, 0.05, 16, 1),
+        shape: Math.round(clamp(raw?.shape, 0, 3, 1)),
+        sizeIncrease: clamp(raw?.sizeIncrease, -1, 1, 0),
+        sizeMax,
+        sizeMin,
+        sizeWiggle: clamp(raw?.sizeWiggle, 0, 2, 0),
+        spawnOnDeathCount: 1,
+        spawnOnDeathGMPreset: "",
+        spawnOnUpdateCount: 1,
+        spawnOnUpdateGMPreset: "",
+        speedIncrease: clamp(raw?.speedIncrease, -5, 5, 0),
+        speedMax,
+        speedMin,
+        speedWiggle: clamp(raw?.speedWiggle, 0, 10, 0),
+        spriteAnimate: false,
+        spriteId: spriteName ? { name: spriteName, path: `sprites/${spriteName}/${spriteName}.yy` } : null,
+        spriteRandom: false,
+        spriteStretch: true,
+        startColour,
+        texture: Math.round(clamp(raw?.texture, 0, 13, 7))
+      };
+    });
+
+    res.json({
+      ok: true,
+      summary: typeof generated.summary === "string" ? generated.summary : "파티클 시스템을 생성했습니다.",
+      drawOrder: generated.drawOrder === 1 ? 1 : 0,
+      emitters
+    });
+  } catch (error) {
+    sendGeminiRouteError(res, error, "AI particle generation failed");
+  }
+});
+
 app.post("/local/shaders/ai-generate", async (req, res) => {
   try {
     const prompt = typeof req.body?.prompt === "string" ? req.body.prompt.trim() : "";

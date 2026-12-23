@@ -7,12 +7,13 @@ import { insertJsonArrayItem, removeJsonArrayObjects } from "../gmCliBridge.js";
 import express from "express";
 import multer from "multer";
 import { convertBlend } from "./blend.js";
-import { compileModel, validateModel, modelName } from "./model.js";
+import { compileModel, normalizeCollision, validateModel, modelName } from "./model.js";
 import { checkGmYyWrite, parseGmJson, serializeGmYy } from "../gmYySchema.js";
 import { templates, parent, version } from "./templates.js";
 import { unitCube } from "./sample.js";
 
 const sources = cacheRelative("3d_models");
+const objectMappingsPath = cacheRelative("3d_models") + "/object_mappings.json";
 const output = "datafiles/gma_3d";
 const sample = "unit_cube";
 const read = file => fs.readFileSync(file, "utf8");
@@ -209,9 +210,19 @@ function listModels({ file, project }, bounds) {
     for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
       if (!entry.isFile() || !entry.name.toLowerCase().endsWith(ext)) continue;
       const name = entry.name.slice(0, -ext.length);
+      if (ext === ".json" && name === "object_mappings") continue;
       const model = models.get(name) ?? { name };
       const { size, mtimeMs } = fs.statSync(file(dir + "/" + entry.name));
       model[field] = { size, mtimeMs };
+      if (ext === ".json") {
+        try {
+          const parsed = JSON.parse(read(file(dir + "/" + entry.name)));
+          const collision = normalizeCollision(parsed?.collision);
+          if (collision) model.collision = collision;
+        } catch {
+          // Leave collision undefined for unreadable legacy descriptors.
+        }
+      }
       if (bounds && field === "build" && size >= 36) {
         const header = Buffer.alloc(36);
         const fd = fs.openSync(file(dir + "/" + entry.name),"r");
@@ -265,6 +276,43 @@ export function registerModels3d(app, { projectRoot, requireProjectYyp, getProje
       throw Object.assign(new Error("includeCamera와 overwrite는 boolean이어야 합니다."), { status: 400 });
     }
     return install({ ...ctx, orderFile: getProjectResourceOrderPath(ctx.yyp) }, includeCamera, overwrite);
+  }));
+  app.get(base + "/object-mappings", route(({ file }) => {
+    const dest = file(objectMappingsPath);
+    if (!fs.existsSync(dest)) return { mappings: {} };
+    try {
+      const parsed = JSON.parse(read(dest));
+      return { mappings: parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {} };
+    } catch {
+      return { mappings: {} };
+    }
+  }));
+  app.put(base + "/object-mappings", route(({ file }, body) => {
+    const raw = body?.mappings;
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      throw Object.assign(new Error("mappings 객체가 필요합니다."), { status: 400 });
+    }
+    const clean = {};
+    const finiteOr = (v, fallback) => Number.isFinite(Number(v)) ? Number(v) : fallback;
+    for (const [objName, entry] of Object.entries(raw)) {
+      if (!objName || !/^[_a-zA-Z][_a-zA-Z0-9]*$/.test(objName)) continue;
+      if (!entry || typeof entry !== "object" || typeof entry.model !== "string" || !entry.model.trim()) continue;
+      clean[objName] = {
+        model: modelName(entry.model.trim()),
+        offsetX: finiteOr(entry.offsetX, 0),
+        offsetY: finiteOr(entry.offsetY, 0),
+        offsetZ: finiteOr(entry.offsetZ, 0),
+        rotX: finiteOr(entry.rotX, 0),
+        rotY: finiteOr(entry.rotY, 0),
+        rotZ: finiteOr(entry.rotZ, 0),
+        scaleX: finiteOr(entry.scaleX, 1) || 1,
+        scaleY: finiteOr(entry.scaleY, 1) || 1,
+        scaleZ: finiteOr(entry.scaleZ, 1) || 1,
+        showBounds: entry.showBounds !== false
+      };
+    }
+    const dest = file(objectMappingsPath);
+    return new Map([[dest, JSON.stringify(clean, null, 2) + "\n"]]);
   }));
   app.get(base, route((ctx,_,req) => ({ models: listModels(ctx,req.query.bounds === "1") })));
   app.post(base + "/compile-sample", route(compileSample));

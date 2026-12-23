@@ -13,7 +13,7 @@ import {
 
 import { SpriteFxMenu, SpriteFxPanel } from "./SpriteEditorFx";
 import { buildFxPatches, createFxSession, getFxSourceFrame } from "./spriteFxSession";
-import { commitPixelHistory, recordPixelHistory, recordResizeHistory, replayPixelHistory, retainFrameHistory, insertFrameHistory } from "./spriteEditorHistory";
+import { commitPixelHistory, recordLayerHistory, recordPixelHistory, recordResizeHistory, replayPixelHistory, retainFrameHistory, insertFrameHistory } from "./spriteEditorHistory";
 
 import { SpriteEditMenu, SpriteExportPanel, SpriteResizeDialog } from "./SpriteEditorCommands";
 import { getPngExportLayout, originCoordinates, renderPngExport, resizeSpriteGeometry, resizePixels } from "./spriteResize";
@@ -32,6 +32,179 @@ const WINDOW_RESIZE_HANDLES = [
   ["sw", "bottom-0 left-0 h-3 w-3 cursor-nesw-resize"],
   ["se", "bottom-0 right-0 grid h-4 w-4 place-items-center cursor-nwse-resize"],
 ];
+
+const EYEDROPPER_CURSOR = `url("data:image/svg+xml,${encodeURIComponent(
+  '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 20 20">'
+  + '<path d="M2.5 17.5l1.1-3.2L12.8 5.1l2.1 2.1-9.2 9.2-3.2 1.1z" fill="#ffffff" stroke="#111111" stroke-width="1.3" stroke-linejoin="round"/>'
+  + '<path d="M11.6 3.9l2.1-2.1a1.5 1.5 0 012.1 0l1.4 1.4a1.5 1.5 0 010 2.1l-2.1 2.1-3.5-3.5z" fill="#36A364" stroke="#111111" stroke-width="1.2" stroke-linejoin="round"/>'
+  + '</svg>'
+)}") 2 18, crosshair`;
+
+const PICKER_ALT_TOOLS = new Set(["pencil", "fill", "line", "rect", "ellipse", "eraser", "spray", "gradient", "contour", "text"]);
+const SELECTION_MOVE_TOOLS = new Set(["move", "marquee", "lasso", "wand"]);
+const IMAGE_FILE_EXT_RE = /\.(png|jpe?g|webp|gif|bmp|svg|avif|ico)$/i;
+const TEXT_FONT_OPTIONS = [
+  ["Segoe UI", "Segoe UI"],
+  ["Malgun Gothic", "맑은 고딕"],
+  ["Arial", "Arial"],
+  ["Georgia", "Georgia"],
+  ["Courier New", "Courier New"],
+  ["Impact", "Impact"],
+  ["sans-serif", "Sans-Serif"],
+  ["serif", "Serif"],
+  ["monospace", "Monospace"]
+];
+
+function isPointInFloating(floating, x, y, width, height, tiled) {
+  if (!floating) return false;
+  const target = pixelIndexAt(x, y, width, height, tiled);
+  if (target < 0) return false;
+  const tx = target % width;
+  const ty = Math.floor(target / width);
+  const wrapX = tiled === "x" || tiled === "xy";
+  const wrapY = tiled === "y" || tiled === "xy";
+  const dxs = wrapX ? [0, width, -width] : [0];
+  const dys = wrapY ? [0, height, -height] : [0];
+  for (const dy of dys) {
+    const fy = ty + dy - floating.y;
+    if (fy < 0 || fy >= floating.h) continue;
+    for (const dx of dxs) {
+      const fx = tx + dx - floating.x;
+      if (fx >= 0 && fx < floating.w && floating.mask[fy * floating.w + fx]) return true;
+    }
+  }
+  return false;
+}
+
+function isImageFile(file) {
+  if (!file) return false;
+  return (typeof file.type === "string" && file.type.startsWith("image/")) || IMAGE_FILE_EXT_RE.test(file.name || "");
+}
+
+async function decodeImageFileToCanvas(file) {
+  let bitmap = null;
+  let objectUrl = null;
+  try {
+    if (typeof createImageBitmap === "function" && file.type !== "image/svg+xml") {
+      try {
+        bitmap = await createImageBitmap(file);
+        const canvas = makeCanvas(bitmap.width, bitmap.height);
+        canvas.getContext("2d").drawImage(bitmap, 0, 0);
+        return canvas;
+      } catch {
+        // Fallback to <img> decoding below.
+      }
+    }
+    objectUrl = URL.createObjectURL(file);
+    const image = new Image();
+    await new Promise((resolve, reject) => {
+      image.onload = resolve;
+      image.onerror = () => reject(new Error(`"${file.name}" 이미지를 디코딩하지 못했습니다.`));
+      image.src = objectUrl;
+    });
+    const width = image.naturalWidth || image.width;
+    const height = image.naturalHeight || image.height;
+    if (!width || !height) throw new Error(`"${file.name}" 이미지 크기가 올바르지 않습니다.`);
+    const canvas = makeCanvas(width, height);
+    canvas.getContext("2d").drawImage(image, 0, 0, width, height);
+    return canvas;
+  } finally {
+    bitmap?.close?.();
+    if (objectUrl) URL.revokeObjectURL(objectUrl);
+  }
+}
+
+function renderTextFloating(draft, options, foreground) {
+  const rawText = draft?.value ?? "";
+  if (!rawText.trim()) return null;
+  const lines = rawText.replace(/\r\n/g, "\n").split("\n");
+  const size = Math.max(4, Math.min(256, Math.round(Number(options.size) || 16)));
+  const lineHeight = Math.max(1, Math.round(size * 1.2));
+  const styleParts = [];
+  if (options.italic) styleParts.push("italic");
+  if (options.bold) styleParts.push("bold");
+  styleParts.push(`${size}px`);
+  styleParts.push(`"${options.font || "Segoe UI"}", sans-serif`);
+  const fontCss = styleParts.join(" ");
+
+  const measure = makeCanvas(4, 4).getContext("2d");
+  measure.font = fontCss;
+  let maxWidth = 1;
+  for (const line of lines) {
+    maxWidth = Math.max(maxWidth, Math.ceil(measure.measureText(line || " ").width));
+  }
+  const pad = Math.max(2, Math.ceil(size * 0.35));
+  const cw = Math.min(4096, maxWidth + pad * 2);
+  const ch = Math.min(4096, lines.length * lineHeight + pad * 2);
+
+  const canvas = makeCanvas(cw, ch);
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  ctx.clearRect(0, 0, cw, ch);
+  ctx.font = fontCss;
+  ctx.textBaseline = "top";
+  ctx.fillStyle = `rgba(${foreground[0]}, ${foreground[1]}, ${foreground[2]}, ${foreground[3] / 255})`;
+  lines.forEach((line, index) => {
+    ctx.fillText(line, pad, pad + index * lineHeight);
+  });
+
+  const full = ctx.getImageData(0, 0, cw, ch);
+  const data = full.data;
+  if (!options.antiAlias) {
+    for (let i = 0; i < data.length; i += 4) {
+      if (data[i + 3] >= 128) {
+        data[i] = foreground[0];
+        data[i + 1] = foreground[1];
+        data[i + 2] = foreground[2];
+        data[i + 3] = foreground[3];
+      } else {
+        data[i] = 0;
+        data[i + 1] = 0;
+        data[i + 2] = 0;
+        data[i + 3] = 0;
+      }
+    }
+  }
+
+  let left = cw;
+  let top = ch;
+  let right = -1;
+  let bottom = -1;
+  for (let y = 0; y < ch; y += 1) {
+    for (let x = 0; x < cw; x += 1) {
+      if (data[(y * cw + x) * 4 + 3] === 0) continue;
+      if (x < left) left = x;
+      if (x > right) right = x;
+      if (y < top) top = y;
+      if (y > bottom) bottom = y;
+    }
+  }
+  if (right < left || bottom < top) return null;
+  const w = right - left + 1;
+  const h = bottom - top + 1;
+  const imageData = new ImageData(w, h);
+  const mask = new Uint8Array(w * h);
+  for (let y = 0; y < h; y += 1) {
+    for (let x = 0; x < w; x += 1) {
+      const src = ((top + y) * cw + (left + x)) * 4;
+      const dst = (y * w + x) * 4;
+      const alpha = data[src + 3];
+      if (alpha === 0) continue;
+      imageData.data[dst] = data[src];
+      imageData.data[dst + 1] = data[src + 1];
+      imageData.data[dst + 2] = data[src + 2];
+      imageData.data[dst + 3] = alpha;
+      mask[y * w + x] = 1;
+    }
+  }
+  return {
+    imageData,
+    mask,
+    w,
+    h,
+    x: draft.x + (left - pad),
+    y: draft.y + (top - pad)
+  };
+}
 
 function getWindowViewport() {
   return { width: window.innerWidth, height: window.innerHeight };
@@ -347,6 +520,17 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
   const [floatingSelection, setFloatingSelectionState] = useState(null);
   const floatingSelectionRef = useRef(null);
   const [gridSettingsOpen, setGridSettingsOpen] = useState(false);
+  const [altPressed, setAltPressed] = useState(false);
+  const [dragOverImage, setDragOverImage] = useState(false);
+  const [textFont, setTextFont] = useState("Segoe UI");
+  const [textSize, setTextSize] = useState(16);
+  const [textBold, setTextBold] = useState(false);
+  const [textItalic, setTextItalic] = useState(false);
+  const [textAntiAlias, setTextAntiAlias] = useState(false);
+  const [textDraft, setTextDraft] = useState(null);
+  const importFileInputRef = useRef(null);
+  const dragDepthRef = useRef(0);
+  const textInputRef = useRef(null);
   const gridPopoverRef = useRef(null);
   const gridButtonRef = useRef(null);
   const [gridSettings, setGridSettings] = useState(() => {
@@ -421,13 +605,19 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
   const stampOffsets = useMemo(() => brushOffsets(brushSize, brushShape), [brushSize, brushShape]);
   const repeats = useMemo(() => tileOffsets(tiled), [tiled]);
   const matrix = useMemo(() => bayerMatrix(dither), [dither]);
+  const textPreview = useMemo(() => {
+    if (!textDraft?.value) return null;
+    return renderTextFloating(textDraft, {
+      font: textFont, size: textSize, bold: textBold, italic: textItalic, antiAlias: textAntiAlias
+    }, foreground);
+  }, [textDraft, textFont, textSize, textBold, textItalic, textAntiAlias, foreground]);
 
   const { flush: flushDocument } = useAutoSaveResource({
     resourceKey: activeDoc?.frames?.length ? activeName : "",
     revision: activeDoc,
     isDirty: modified || Boolean(floatingSelection),
     // Moving a floating selection or previewing an effect is not a commit.
-    enabled: !floatingSelection && !fxSession && !resizeKind,
+    enabled: !floatingSelection && !fxSession && !resizeKind && !textDraft,
     save: () => saveDocument(false)
   });
 
@@ -458,6 +648,7 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
     setCommandPopup(null);
     setResizeKind(null);
     setFxPickingColor(false);
+    setTextDraft(null);
     commitFloatingSelection();
     setSelection(null);
     clearHover();
@@ -770,6 +961,8 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
     overlayContext.imageSmoothingEnabled = false;
     const floatingCanvas = floatingSelection && makeCanvas(floatingSelection.w, floatingSelection.h);
     if (floatingCanvas) floatingCanvas.getContext("2d").putImageData(floatingSelection.imageData, 0, 0);
+    const textPreviewCanvas = textPreview && makeCanvas(textPreview.w, textPreview.h);
+    if (textPreviewCanvas) textPreviewCanvas.getContext("2d").putImageData(textPreview.imageData, 0, 0);
     overlayContext.clearRect(0, 0, width, height);
     const overlayMask = fxSession ? fxSession.selection?.mask : selectionMask;
     const ants = overlayMask ? maskPath(overlayMask, activeFrame.width, activeFrame.height, zoom) : null;
@@ -779,7 +972,7 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
     renderOverlayRef.current = () => {
       const floating = fxSession ? null : floatingSelectionRef.current;
       const shapeGhost = shapeGhostRef.current;
-      const hasTransient = Boolean(ants || (floating && floatingCanvas) || shapeGhost);
+      const hasTransient = Boolean(ants || (floating && floatingCanvas) || textPreviewCanvas || shapeGhost);
       if (hasTransient || hadTransient) overlayContext.clearRect(0, 0, width, height);
       else if (previousBounds) overlayContext.clearRect(...previousBounds);
       hadTransient = hasTransient;
@@ -799,34 +992,73 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
         drawAnts(overlayContext, ants);
       }
 
+      if (textPreview && textPreviewCanvas && !fxSession) {
+        overlayContext.save();
+        overlayContext.imageSmoothingEnabled = false;
+        overlayContext.drawImage(textPreviewCanvas, textPreview.x * zoom, textPreview.y * zoom, textPreview.w * zoom, textPreview.h * zoom);
+        overlayContext.strokeStyle = "#111";
+        overlayContext.lineWidth = 1;
+        overlayContext.strokeRect(textPreview.x * zoom + 0.5, textPreview.y * zoom + 0.5, textPreview.w * zoom, textPreview.h * zoom);
+        overlayContext.strokeStyle = "#FFF";
+        overlayContext.setLineDash([3, 3]);
+        overlayContext.strokeRect(textPreview.x * zoom + 0.5, textPreview.y * zoom + 0.5, textPreview.w * zoom, textPreview.h * zoom);
+        overlayContext.restore();
+      }
+
       if (shapeGhost) {
         overlayContext.save();
-        overlayContext.strokeStyle = "#36A364";
-        overlayContext.setLineDash([4, 2]);
-        if (shapeGhost.kind === "path") {
-          overlayContext.beginPath();
-          shapeGhost.points.forEach(({ x, y }, index) => {
-            if (index === 0) overlayContext.moveTo((x + 0.5) * zoom, (y + 0.5) * zoom);
-            else overlayContext.lineTo((x + 0.5) * zoom, (y + 0.5) * zoom);
-          });
-          overlayContext.closePath();
+        if (shapeGhost.isSelection) {
+          const buildSelectionPath = () => {
+            if (shapeGhost.kind === "path") {
+              overlayContext.beginPath();
+              shapeGhost.points.forEach(({ x, y }, index) => {
+                if (index === 0) overlayContext.moveTo((x + 0.5) * zoom, (y + 0.5) * zoom);
+                else overlayContext.lineTo((x + 0.5) * zoom, (y + 0.5) * zoom);
+              });
+              overlayContext.closePath();
+            } else {
+              overlayContext.beginPath();
+              overlayContext.rect(shapeGhost.x * zoom + 0.5, shapeGhost.y * zoom + 0.5, shapeGhost.width * zoom, shapeGhost.height * zoom);
+            }
+          };
+          buildSelectionPath();
+          overlayContext.strokeStyle = "#111";
+          overlayContext.lineWidth = 1;
+          overlayContext.setLineDash([]);
           overlayContext.stroke();
-        } else if (shapeGhost.kind === "line") {
-          drawLinePreview(overlayContext, shapeGhost);
-        } else if (shapeGhost.kind === "ellipse") {
-          overlayContext.beginPath();
-          overlayContext.ellipse(
-            (shapeGhost.x + shapeGhost.width / 2) * zoom,
-            (shapeGhost.y + shapeGhost.height / 2) * zoom,
-            Math.max(0.5, shapeGhost.width * zoom / 2),
-            Math.max(0.5, shapeGhost.height * zoom / 2),
-            0,
-            0,
-            Math.PI * 2
-          );
+          buildSelectionPath();
+          overlayContext.strokeStyle = "#FFF";
+          overlayContext.setLineDash([3, 3]);
+          overlayContext.lineDashOffset = -(Math.floor(performance.now() / 100) % 6);
           overlayContext.stroke();
         } else {
-          overlayContext.strokeRect(shapeGhost.x * zoom, shapeGhost.y * zoom, shapeGhost.width * zoom, shapeGhost.height * zoom);
+          overlayContext.strokeStyle = "#36A364";
+          overlayContext.setLineDash([4, 2]);
+          if (shapeGhost.kind === "path") {
+            overlayContext.beginPath();
+            shapeGhost.points.forEach(({ x, y }, index) => {
+              if (index === 0) overlayContext.moveTo((x + 0.5) * zoom, (y + 0.5) * zoom);
+              else overlayContext.lineTo((x + 0.5) * zoom, (y + 0.5) * zoom);
+            });
+            overlayContext.closePath();
+            overlayContext.stroke();
+          } else if (shapeGhost.kind === "line") {
+            drawLinePreview(overlayContext, shapeGhost);
+          } else if (shapeGhost.kind === "ellipse") {
+            overlayContext.beginPath();
+            overlayContext.ellipse(
+              (shapeGhost.x + shapeGhost.width / 2) * zoom,
+              (shapeGhost.y + shapeGhost.height / 2) * zoom,
+              Math.max(0.5, shapeGhost.width * zoom / 2),
+              Math.max(0.5, shapeGhost.height * zoom / 2),
+              0,
+              0,
+              Math.PI * 2
+            );
+            overlayContext.stroke();
+          } else {
+            overlayContext.strokeRect(shapeGhost.x * zoom, shapeGhost.y * zoom, shapeGhost.width * zoom, shapeGhost.height * zoom);
+          }
         }
         overlayContext.restore();
       }
@@ -842,7 +1074,7 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
       renderOverlayRef.current = null;
     };
   }, [activeFrame, zoom, playing, pickOrigin, tool, stampOffsets, symmetry, foreground, lockAlpha,
-    activeLayerId, selectionMask, floatingSelection, minimized, customBrush, tiled, repeats, fxSession, resizeKind, sprayRadius]);
+    activeLayerId, selectionMask, floatingSelection, textPreview, minimized, customBrush, tiled, repeats, fxSession, resizeKind, sprayRadius]);
 
   useEffect(() => () => {
     if (animationRef.current !== null) cancelAnimationFrame(animationRef.current);
@@ -932,6 +1164,7 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
       if (event.key === "Shift" && strokeRef.current?.tool === "line") updateLinePreview(strokeRef.current.last, true);
       if (event.key === "Alt" && !command && !playing) {
         altToolRef.current = true;
+        setAltPressed(true);
         sampleBrushColor(hoverPixelRef.current);
         event.preventDefault();
         requestCanvasRender(false);
@@ -959,21 +1192,25 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
           "[": () => resizeBrush(-1), "]": () => resizeBrush(1),
           "+": () => zoomCanvas(1), "=": () => zoomCanvas(1), "-": () => zoomCanvas(-1), "0": fitCanvas,
           ",": () => stepFrame(-1), "<": () => stepFrame(-1), ".": () => stepFrame(1), ">": () => stepFrame(1),
-          enter: () => { if (floatingSelectionRef.current) commitFloatingSelection(); else togglePlayback(); },
+          enter: () => { if (textDraft) commitTextDraft(); else if (floatingSelectionRef.current) commitFloatingSelection(); else togglePlayback(); },
           escape: () => {
+            if (textDraft) {
+              cancelTextDraft();
+              return;
+            }
             deselect();
             setCustomBrush(null);
             setGridSettingsOpen(false);
             setPlaying(false);
             setPickOrigin(false);
           },
-          delete: eraseSelection, backspace: eraseSelection,
+          delete: eraseSelectionOrClearLayer, backspace: eraseSelection,
           f: selectionMask || floatingSelectionRef.current ? fillSelection : undefined,
           x: swapInkColors
         }[key];
         if (shortcut === "shift+o") action = () => openFxSession("outline");
         if (shortcut === "shift+r") action = () => openFxSession("replace");
-        if (!action && event.key.startsWith("Arrow") && (tool === "move" || floatingSelectionRef.current)) {
+        if (!action && event.key.startsWith("Arrow") && (tool === "move" || floatingSelectionRef.current || selection)) {
           action = () => nudgeSelection(event.key);
         }
       }
@@ -989,7 +1226,10 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
         updateLinePreview(strokeRef.current.last, false);
       }
       if (lostFocus || event.code === "Space") spaceRef.current = false;
-      if (lostFocus || event.key === "Alt") altToolRef.current = false;
+      if (lostFocus || event.key === "Alt") {
+        altToolRef.current = false;
+        setAltPressed(false);
+      }
       if (lostFocus || event.code === "Space" || event.key === "Alt") requestCanvasRender(false);
     }
 
@@ -1078,6 +1318,29 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
     finishFloatingSelection();
   }
 
+  function eraseSelectionOrClearLayer() {
+    if (floatingSelectionRef.current || selectionMask) {
+      eraseSelection();
+      return;
+    }
+    clearActiveLayerImage();
+  }
+
+  function clearActiveLayerImage() {
+    if (!activeFrame) return;
+    const layer = activeFrame.layers.find((item) => item.id === activeLayerId) ?? activeFrame.layers[0];
+    if (!layer?.imageData) return;
+    let hasPixels = false;
+    for (let i = 0; i < layer.imageData.data.length; i += 1) {
+      if (layer.imageData.data[i] !== 0) { hasPixels = true; break; }
+    }
+    if (!hasPixels) return;
+    const empty = new ImageData(activeFrame.width, activeFrame.height);
+    const edit = { frameIndex, frameId: activeFrame.frameId, layerId: layer.id, imageData: empty, before: layer.imageData };
+    setDocuments((current) => current.map((doc) => doc.name === activeName ? applyPixelEdit(doc, edit) : doc));
+    setNotice(`"${layer.name}" 레이어 이미지를 비웠습니다.`);
+  }
+
   function eraseSelection() {
     const floating = floatingSelectionRef.current;
     if (floating) {
@@ -1125,6 +1388,10 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
   }
 
   function undo() {
+    if (textDraft) {
+      cancelTextDraft();
+      return;
+    }
     const floating = floatingSelectionRef.current;
     if (floating) {
       setFloatingSelection(null);
@@ -1139,6 +1406,13 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
         setActiveLayerId(entry.floating.layerId);
         setFloatingSelection(entry.floating);
       }
+    } else if (entry?.kind === "layers") {
+      const index = activeDoc.frames.findIndex((frame) => frame.frameId === entry.frameId);
+      if (index >= 0) setFrameIndex(index);
+      const restoreId = entry.beforeLayers.some((layer) => layer.id === entry.beforeLayerId)
+        ? entry.beforeLayerId
+        : entry.beforeLayers[0]?.id;
+      if (restoreId) setActiveLayerId(restoreId);
     }
   }
 
@@ -1146,17 +1420,32 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
     const floating = floatingSelectionRef.current;
     if (floating && activeDoc.redo.at(-1)?.floating !== floating) return;
     if (floating) finishFloatingSelection();
+    const entry = activeDoc.redo.at(-1);
     setDocuments((current) => current.map((doc) => doc.name === activeName ? replayPixelHistory(doc, "redo") : doc));
+    if (entry?.kind === "layers") {
+      const index = activeDoc.frames.findIndex((frame) => frame.frameId === entry.frameId);
+      if (index >= 0) setFrameIndex(index);
+      const restoreId = entry.afterLayers.some((layer) => layer.id === entry.afterLayerId)
+        ? entry.afterLayerId
+        : entry.afterLayers[0]?.id;
+      if (restoreId) setActiveLayerId(restoreId);
+    }
   }
 
   function switchTool(nextTool) {
-    commitFloatingSelection();
+    if (textDraft) commitTextDraft();
+    // Preserve active floating selection (pasted, text, or moved) when switching between selection/move tools
+    // so switching to Move (V) after Paste/Text does not bake it into the layer and cut the image underneath.
+    if (!SELECTION_MOVE_TOOLS.has(nextTool)) {
+      commitFloatingSelection();
+    }
     setTool(nextTool);
   }
 
   async function selectFrame(index, name = activeName) {
     if (name !== activeName && !await flushDocument()) return;
     if ((fxSession || resizeKind) && name === activeName) return;
+    if (textDraft) commitTextDraft();
     if (fxSession) closeFxSession(false);
     if (resizeKind) closeResizeDialog(false);
     if (commandPopup) closeCommandPopup(false);
@@ -1171,6 +1460,7 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
 
   function selectLayer(id) {
     if (id === activeLayerId) return;
+    if (textDraft) commitTextDraft();
     commitFloatingSelection();
     setActiveLayerId(id);
   }
@@ -1369,18 +1659,66 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
 
   function pasteSelection() {
     if (!activeFrame || !clipboardRef.current) return;
-    const previousPosition = floatingSelectionRef.current ?? selection;
+    const previous = floatingSelectionRef.current;
+    const previousPosition = previous ?? selection;
     const previousEdit = floatingSelectionEdit();
-    if (previousEdit) commitFloatingSelection();
+    const targetLayer = activeFrame.layers.find((layer) => layer.id === activeLayerId) ?? activeFrame.layers[0];
+    const baseImage = previousEdit && previousEdit.frameId === activeFrame.frameId && previousEdit.layerId === targetLayer.id
+      ? cloneImageData(previousEdit.imageData)
+      : cloneImageData(targetLayer.imageData);
+    if (previousEdit) {
+      setDocuments((current) => current.map((doc) => doc.name === activeName ? applyPixelEdit(doc, previousEdit) : doc));
+    }
     const copied = clipboardRef.current;
+    const rawX = previousPosition?.x ?? 0;
+    const rawY = previousPosition?.y ?? 0;
     setFloatingSelection({
-      ...copied,
-      layerId: activeFrame.layers.find((layer) => layer.id === activeLayerId)?.id ?? activeFrame.layers[0].id,
-      before: previousEdit?.imageData ?? snapshotFrame(),
       imageData: cloneImageData(copied.imageData),
-      x: previousPosition?.x ?? 0,
-      y: previousPosition?.y ?? 0
+      mask: new Uint8Array(copied.mask),
+      w: copied.w,
+      h: copied.h,
+      frameId: activeFrame.frameId,
+      layerId: targetLayer.id,
+      cut: false,
+      before: baseImage,
+      base: baseImage,
+      x: Math.max(-copied.w + 1, Math.min(activeFrame.width - 1, rawX)),
+      y: Math.max(-copied.h + 1, Math.min(activeFrame.height - 1, rawY))
     });
+  }
+
+  function cancelTextDraft() {
+    setTextDraft(null);
+    editorWindowRef.current?.focus({ preventScroll: true });
+  }
+
+  function commitTextDraft(draft = textDraft) {
+    if (!draft || !activeFrame) {
+      setTextDraft(null);
+      return;
+    }
+    const rendered = renderTextFloating(draft, {
+      font: textFont, size: textSize, bold: textBold, italic: textItalic, antiAlias: textAntiAlias
+    }, foreground);
+    setTextDraft(null);
+    if (!rendered) return;
+    const previousEdit = floatingSelectionEdit();
+    const targetLayer = activeFrame.layers.find((layer) => layer.id === activeLayerId) ?? activeFrame.layers[0];
+    const baseImage = previousEdit && previousEdit.frameId === activeFrame.frameId && previousEdit.layerId === targetLayer.id
+      ? cloneImageData(previousEdit.imageData)
+      : cloneImageData(targetLayer.imageData);
+    if (previousEdit) {
+      setDocuments((current) => current.map((doc) => doc.name === activeName ? applyPixelEdit(doc, previousEdit) : doc));
+    }
+    setFloatingSelection({
+      ...rendered,
+      frameId: activeFrame.frameId,
+      layerId: targetLayer.id,
+      cut: false,
+      before: baseImage,
+      base: baseImage
+    });
+    setNotice("텍스트를 배치했습니다. 드래그해 이동하거나 Enter/바깥 클릭으로 확정하세요.");
   }
 
   function beginFloatingSelection() {
@@ -1937,6 +2275,26 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
     stroke.paintPending = false;
   }
 
+  function getCanvasCursor(point = hoverPixelRef.current) {
+    if (playing || resizeKind || (fxSession && !fxPickingColor)) return "default";
+    if (fxPickingColor || tool === "picker" || ((altPressed || altToolRef.current) && PICKER_ALT_TOOLS.has(tool))) {
+      return EYEDROPPER_CURSOR;
+    }
+    if (tool === "text") return "text";
+    if (activeFrame && SELECTION_MOVE_TOOLS.has(tool)) {
+      const floating = floatingSelectionRef.current;
+      if (point && floating && isPointInFloating(floating, point.x, point.y, activeFrame.width, activeFrame.height, tiled)) {
+        return "move";
+      }
+      if (point && !floating && selection) {
+        const index = pixelIndexAt(point.x, point.y, activeFrame.width, activeFrame.height, tiled);
+        if (index >= 0 && selection.mask[index]) return "move";
+      }
+      if (tool === "move") return "move";
+    }
+    return "crosshair";
+  }
+
   function handleCanvasPointerDown(event) {
     if (brushStrokeRef.current || strokeRef.current || panRef.current) return;
     if (event.button === 1 || (spaceRef.current && event.button === 0)) {
@@ -1962,20 +2320,41 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
       setPickOrigin(false);
       return;
     }
-    event.currentTarget.setPointerCapture?.(event.pointerId);
     let effectiveTool = event.button === 2 && !(tool === "pencil" && ink === "shading" && !customBrush) ? "eraser" : tool;
-    if ((event.altKey || altToolRef.current) && ["pencil", "fill", "line", "rect", "ellipse", "eraser", "spray", "gradient", "contour"].includes(effectiveTool)) {
+    if ((event.altKey || altToolRef.current) && PICKER_ALT_TOOLS.has(effectiveTool)) {
       effectiveTool = "picker";
     }
+    if (effectiveTool === "text" && event.button === 0) {
+      event.preventDefault();
+      if (textDraft) commitTextDraft();
+      else commitFloatingSelection();
+      setTextDraft({ x: canonical.x, y: canonical.y, value: "" });
+      window.setTimeout(() => textInputRef.current?.focus(), 0);
+      return;
+    }
+    if (textDraft) {
+      commitTextDraft();
+      return;
+    }
+    event.currentTarget.setPointerCapture?.(event.pointerId);
 
     const floating = floatingSelectionRef.current;
     if (floating) {
-      const x = canonical.x - floating.x;
-      const y = canonical.y - floating.y;
-      if (effectiveTool === "move" && x >= 0 && x < floating.w && y >= 0 && y < floating.h && floating.mask[y * floating.w + x]) {
-        strokeRef.current = { start: pixel, tool: "move-float" };
+      const insideFloating = isPointInFloating(floating, canonical.x, canonical.y, width, height, tiled);
+      if (event.button === 0 && SELECTION_MOVE_TOOLS.has(effectiveTool) && insideFloating) {
+        strokeRef.current = { start: pixel, last: pixel, originX: floating.x, originY: floating.y, moved: false, createdHere: false, tool: "move-float" };
+        return;
+      }
+      commitFloatingSelection();
+      if (event.button === 0 && (effectiveTool === "marquee" || effectiveTool === "lasso")) {
+        const offset = { x: pixel.x - canonical.x, y: pixel.y - canonical.y };
+        strokeRef.current = { start: canonical, last: canonical, points: [canonical], tool: effectiveTool, offset, moved: false, clearedFloat: true };
+        setSelection(null);
+        setShapeGhost(effectiveTool === "lasso"
+          ? { kind: "path", points: [canonical], isSelection: true }
+          : { kind: "marquee", x: canonical.x, y: canonical.y, width: 1, height: 1, isSelection: true });
       } else {
-        commitFloatingSelection();
+        setSelection(null);
       }
       return;
     }
@@ -1988,13 +2367,24 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
       return;
     }
 
+    const activeLayer = activeFrame.layers.find((layer) => layer.id === activeLayerId) || activeFrame.layers[0];
+    if (event.button === 0 && SELECTION_MOVE_TOOLS.has(effectiveTool) && selection && selection.mask[index]) {
+      const before = snapshotFrame();
+      beginFloatingSelection();
+      const created = floatingSelectionRef.current;
+      strokeRef.current = {
+        before, start: pixel, last: pixel,
+        originX: created?.x ?? selection.x, originY: created?.y ?? selection.y,
+        moved: false, createdHere: true, tool: "move-float"
+      };
+      return;
+    }
+
     if (effectiveTool === "wand") {
-      const activeLayer = activeFrame.layers.find((layer) => layer.id === activeLayerId) || activeFrame.layers[0];
       magicWand(activeLayer.imageData, pixel.x, pixel.y);
       return;
     }
 
-    const activeLayer = activeFrame.layers.find((layer) => layer.id === activeLayerId) || activeFrame.layers[0];
     if (["pencil", "eraser", "spray"].includes(effectiveTool)) {
       beginBrushStroke(event, activeLayer, pixel, effectiveTool);
       return;
@@ -2002,30 +2392,23 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
 
     const before = snapshotFrame();
     if (effectiveTool === "move") {
-      if (selection) {
-        const insideSelection = selection.mask[pixelIndexAt(pixel.x, pixel.y, activeFrame.width, activeFrame.height, tiled)];
-        if (insideSelection) {
-          beginFloatingSelection();
-          strokeRef.current = { before, start: pixel, last: pixel, tool: "move-float" };
-        }
-      } else {
-        const activeLayer = activeFrame.layers.find((layer) => layer.id === activeLayerId) || activeFrame.layers[0];
-        strokeRef.current = {
-          before,
-          start: pixel,
-          last: pixel,
-          tool: "move-layer",
-          original: cloneImageData(activeLayer.imageData),
-          frameIndex, frameId: activeFrame.frameId, layerId: activeLayer.id
-        };
-      }
+      strokeRef.current = {
+        before,
+        start: pixel,
+        last: pixel,
+        tool: "move-layer",
+        original: cloneImageData(activeLayer.imageData),
+        frameIndex, frameId: activeFrame.frameId, layerId: activeLayer.id
+      };
       return;
     }
     if (effectiveTool === "marquee" || effectiveTool === "lasso") {
       const offset = { x: pixel.x - canonical.x, y: pixel.y - canonical.y };
-      strokeRef.current = { start: canonical, last: canonical, points: [canonical], tool: effectiveTool, offset };
+      strokeRef.current = { start: canonical, last: canonical, points: [canonical], tool: effectiveTool, offset, moved: false };
       setSelection(null);
-      setShapeGhost({ kind: "marquee", x: canonical.x, y: canonical.y, width: 1, height: 1 });
+      setShapeGhost(effectiveTool === "lasso"
+        ? { kind: "path", points: [canonical], isSelection: true }
+        : { kind: "marquee", x: canonical.x, y: canonical.y, width: 1, height: 1, isSelection: true });
       return;
     }
     strokeRef.current = { before, last: pixel, start: pixel, tool: effectiveTool,
@@ -2089,6 +2472,7 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
       return;
     }
     if (!strokeRef.current) {
+      if (canvasPositionRef.current) canvasPositionRef.current.style.cursor = getCanvasCursor(hovered);
       if (previousHover?.x !== hovered?.x || previousHover?.y !== hovered?.y) requestCanvasRender(false);
       return;
     }
@@ -2110,31 +2494,39 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
         appendPathPoint(stroke, stroke.offset ? { x: x - stroke.offset.x, y: y - stroke.offset.y } : { x, y });
       }
       appendPathPoint(stroke, point);
+      if (point.x !== stroke.start.x || point.y !== stroke.start.y) stroke.moved = true;
       stroke.last = point;
-      setShapeGhost({ kind: "path", points: stroke.points });
+      setShapeGhost({ kind: "path", points: stroke.points, isSelection: moveTool === "lasso" });
       return;
     }
     if (moveTool === "marquee") {
       const start = stroke.start;
-      const x = Math.min(start.x, point.x);
-      const y = Math.min(start.y, point.y);
-      const width = Math.abs(point.x - start.x) + 1;
-      const height = Math.abs(point.y - start.y) + 1;
-      setShapeGhost({ kind: "marquee", x, y, width, height });
+      const clampX = (v) => tiled === "x" || tiled === "xy" ? v : Math.max(0, Math.min(activeFrame.width - 1, v));
+      const clampY = (v) => tiled === "y" || tiled === "xy" ? v : Math.max(0, Math.min(activeFrame.height - 1, v));
+      const endX = clampX(point.x);
+      const endY = clampY(point.y);
+      if (endX !== start.x || endY !== start.y) stroke.moved = true;
+      stroke.last = { x: endX, y: endY };
+      const x = Math.min(start.x, endX);
+      const y = Math.min(start.y, endY);
+      const width = Math.abs(endX - start.x) + 1;
+      const height = Math.abs(endY - start.y) + 1;
+      setShapeGhost({ kind: "marquee", x, y, width, height, isSelection: true });
       return;
     }
     if (moveTool === "move-float") {
-      const dx = pixel.x - strokeRef.current.start.x;
-      const dy = pixel.y - strokeRef.current.start.y;
+      const dx = pixel.x - stroke.start.x;
+      const dy = pixel.y - stroke.start.y;
       const current = floatingSelectionRef.current;
       if (current) {
-        floatingSelectionRef.current = {
-          ...current,
-          x: Math.max(-current.w + 1, Math.min(activeFrame.width - 1, current.x + dx)),
-          y: Math.max(-current.h + 1, Math.min(activeFrame.height - 1, current.y + dy))
-        };
+        const nextX = Math.max(-current.w + 1, Math.min(activeFrame.width - 1, stroke.originX + dx));
+        const nextY = Math.max(-current.h + 1, Math.min(activeFrame.height - 1, stroke.originY + dy));
+        if (nextX !== current.x || nextY !== current.y) {
+          stroke.moved = true;
+          floatingSelectionRef.current = { ...current, x: nextX, y: nextY };
+        }
       }
-      strokeRef.current.start = pixel;
+      stroke.last = pixel;
       requestCanvasRender(false);
       return;
     }
@@ -2250,10 +2642,13 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
         const stroke = strokeRef.current;
         const end = endPoint ?? stroke.last;
         const { width, height } = activeFrame;
-        if (strokeTool === "marquee") commitSelectionMask(rectangularMask(stroke.start, end, width, height));
-        else {
+        if (stroke.clearedFloat && !stroke.moved) {
+          setSelection(null);
+        } else if (strokeTool === "marquee") {
+          commitSelectionMask(rectangularMask(stroke.start, end, width, height));
+        } else {
           appendPathPoint(stroke, end);
-          commitSelectionMask(polygonMask(stroke.points, width, height));
+          commitSelectionMask(polygonMask(stroke.points, width, height, tiled));
         }
       }
     } else if (strokeTool === "move-float" || strokeTool === "move-layer") {
@@ -2261,7 +2656,12 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
       if (strokeTool === "move-layer" && stroke.imageData) {
         setDocuments((current) => current.map((doc) => doc.name === activeName ? applyPixelEdit(doc, stroke) : doc));
       } else if (strokeTool === "move-float") {
-        setFloatingSelectionState(floatingSelectionRef.current);
+        if (stroke.createdHere && !stroke.moved) {
+          // A plain click inside the selection without dragging leaves the selection intact without lifting pixels.
+          setFloatingSelection(null);
+        } else {
+          setFloatingSelectionState(floatingSelectionRef.current);
+        }
       }
     } else {
       const edit = event.type === "pointerup"
@@ -2377,37 +2777,78 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
     }));
   }
 
+  function commitLayerChange(build, nextActiveId) {
+    if (!activeFrame) return false;
+    const frameId = activeFrame.frameId;
+    const prevLayerId = activeLayerId;
+    const floatingEdit = floatingSelectionEdit();
+    const baseLayers = activeFrame.layers.map((layer) => (
+      floatingEdit && floatingEdit.frameId === frameId && floatingEdit.layerId === layer.id
+        ? { ...layer, imageData: floatingEdit.imageData }
+        : layer
+    ));
+    const afterLayers = build(baseLayers, activeFrame);
+    if (!afterLayers || afterLayers === baseLayers) return false;
+    if (floatingEdit) finishFloatingSelection();
+    const resolvedNextId = typeof nextActiveId === "function"
+      ? nextActiveId(baseLayers, afterLayers, prevLayerId)
+      : (nextActiveId ?? prevLayerId);
+    setDocuments((current) => current.map((doc) => {
+      if (doc.name !== activeName) return doc;
+      const baseDoc = floatingEdit ? applyPixelEdit(doc, floatingEdit) : doc;
+      const targetIndex = baseDoc.frames.findIndex((frame) => frame.frameId === frameId);
+      if (targetIndex < 0) return baseDoc;
+      const frames = baseDoc.frames.map((frame, index) => index === targetIndex ? { ...frame, layers: afterLayers } : frame);
+      const updated = { ...baseDoc, frames, dirty: true };
+      return recordLayerHistory(updated, frameId, baseLayers, afterLayers, prevLayerId, resolvedNextId);
+    }));
+    if (resolvedNextId) setActiveLayerId(resolvedNextId);
+    return true;
+  }
+
   function addLayer() {
     if (!activeFrame) return;
-    commitFloatingSelection();
     const id = crypto.randomUUID();
     const empty = new ImageData(activeFrame.width, activeFrame.height);
-    updateActiveFrameLayers((layers) => [...layers, { id, name: nextLayerName(layers), visible: true, opacity: 1, order: layers.length, imageData: empty }]);
-    setActiveLayerId(id);
+    commitLayerChange(
+      (layers) => [...layers, { id, name: nextLayerName(layers), visible: true, opacity: 1, order: layers.length, imageData: empty }],
+      id
+    );
   }
 
   function duplicateLayer() {
     if (!activeFrame) return;
-    const source = activeFrame.layers.find((layer) => layer.id === activeLayerId);
-    if (!source) return;
-    const floating = floatingSelectionEdit();
-    commitFloatingSelection();
     const id = crypto.randomUUID();
-    const imageData = cloneImageData(floating?.layerId === source.id ? floating.imageData : source.imageData);
-    updateActiveFrameLayers((layers) => [...layers, { ...source, id, name: `${source.name} copy`, imageData, order: layers.length }]);
-    setActiveLayerId(id);
+    commitLayerChange(
+      (layers) => {
+        const source = layers.find((layer) => layer.id === activeLayerId);
+        if (!source) return layers;
+        return [...layers, { ...source, id, name: `${source.name} copy`, imageData: cloneImageData(source.imageData), order: layers.length }];
+      },
+      id
+    );
   }
 
   function deleteLayer() {
     if (!activeFrame || activeFrame.layers.length <= 1) return;
-    commitFloatingSelection();
-    const remaining = activeFrame.layers.filter((layer) => layer.id !== activeLayerId);
-    updateActiveFrameLayers((layers) => layers.filter((layer) => layer.id !== activeLayerId));
-    setActiveLayerId(remaining[0]?.id || "");
+    commitLayerChange(
+      (layers) => {
+        if (layers.length <= 1) return layers;
+        const remaining = layers.filter((layer) => layer.id !== activeLayerId);
+        if (remaining.length === layers.length) return layers;
+        return remaining.map((layer, order) => ({ ...layer, order }));
+      },
+      (before, after) => {
+        const oldIndex = before.findIndex((layer) => layer.id === activeLayerId);
+        const fallback = after[Math.min(oldIndex, after.length - 1)] ?? after[0];
+        return fallback?.id || "";
+      }
+    );
   }
 
   function moveLayer(direction) {
-    updateActiveFrameLayers((layers) => {
+    if (!activeFrame) return;
+    commitLayerChange((layers) => {
       const index = layers.findIndex((layer) => layer.id === activeLayerId);
       const nextIndex = index + direction;
       if (index < 0 || nextIndex < 0 || nextIndex >= layers.length) return layers;
@@ -2418,36 +2859,114 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
   }
 
   function mergeDown() {
-    updateActiveFrameLayers((layers) => {
-      const index = layers.findIndex((layer) => layer.id === activeLayerId);
-      if (index <= 0) return layers;
-      const lower = layers[index - 1];
-      const upper = layers[index];
-      const canvas = document.createElement("canvas");
-      canvas.width = activeFrame.width;
-      canvas.height = activeFrame.height;
-      const context = canvas.getContext("2d");
-      context.clearRect(0, 0, canvas.width, canvas.height);
-      if (lower.visible) {
-        context.globalAlpha = lower.opacity;
-        const lowerCanvas = document.createElement("canvas");
-        lowerCanvas.width = canvas.width;
-        lowerCanvas.height = canvas.height;
-        lowerCanvas.getContext("2d").putImageData(lower.imageData, 0, 0);
-        context.drawImage(lowerCanvas, 0, 0);
+    if (!activeFrame) return;
+    commitLayerChange(
+      (layers) => {
+        const index = layers.findIndex((layer) => layer.id === activeLayerId);
+        if (index <= 0) return layers;
+        const lower = layers[index - 1];
+        const upper = layers[index];
+        const canvas = makeCanvas(activeFrame.width, activeFrame.height);
+        const context = canvas.getContext("2d");
+        context.clearRect(0, 0, canvas.width, canvas.height);
+        if (lower.visible) {
+          context.globalAlpha = lower.opacity;
+          const lowerCanvas = makeCanvas(canvas.width, canvas.height);
+          lowerCanvas.getContext("2d").putImageData(lower.imageData, 0, 0);
+          context.drawImage(lowerCanvas, 0, 0);
+        }
+        if (upper.visible) {
+          context.globalAlpha = upper.opacity;
+          const upperCanvas = makeCanvas(canvas.width, canvas.height);
+          upperCanvas.getContext("2d").putImageData(upper.imageData, 0, 0);
+          context.drawImage(upperCanvas, 0, 0);
+        }
+        context.globalAlpha = 1;
+        const merged = { ...lower, name: `${lower.name} + ${upper.name}`, visible: true, opacity: 1, imageData: context.getImageData(0, 0, canvas.width, canvas.height) };
+        return [...layers.slice(0, index - 1), merged, ...layers.slice(index + 1)].map((layer, order) => ({ ...layer, order }));
+      },
+      (before) => {
+        const index = before.findIndex((layer) => layer.id === activeLayerId);
+        return index > 0 ? before[index - 1].id : activeLayerId;
       }
-      if (upper.visible) {
-        context.globalAlpha = upper.opacity;
-        const upperCanvas = document.createElement("canvas");
-        upperCanvas.width = canvas.width;
-        upperCanvas.height = canvas.height;
-        upperCanvas.getContext("2d").putImageData(upper.imageData, 0, 0);
-        context.drawImage(upperCanvas, 0, 0);
+    );
+  }
+
+  async function importImageFiles(fileList) {
+    if (!activeFrame || playing || fxSession || resizeKind) return;
+    const files = [...(fileList || [])].filter(isImageFile);
+    if (!files.length) {
+      setNotice("지원하는 이미지 파일(PNG, JPG, WebP, GIF, BMP, SVG 등)을 선택하세요.");
+      return;
+    }
+    try {
+      const importedLayers = [];
+      for (const file of files) {
+        const decoded = await decodeImageFileToCanvas(file);
+        const targetWidth = activeFrame.width;
+        const targetHeight = activeFrame.height;
+        const fitCanvas = makeCanvas(targetWidth, targetHeight);
+        const ctx = fitCanvas.getContext("2d", { willReadFrequently: true });
+        ctx.clearRect(0, 0, targetWidth, targetHeight);
+        const scale = Math.min(1, targetWidth / decoded.width, targetHeight / decoded.height);
+        const drawWidth = Math.max(1, Math.round(decoded.width * scale));
+        const drawHeight = Math.max(1, Math.round(decoded.height * scale));
+        const drawX = Math.floor((targetWidth - drawWidth) / 2);
+        const drawY = Math.floor((targetHeight - drawHeight) / 2);
+        ctx.imageSmoothingEnabled = scale < 1;
+        ctx.drawImage(decoded, 0, 0, decoded.width, decoded.height, drawX, drawY, drawWidth, drawHeight);
+        const cleanName = (file.name || "imported").replace(/\.[^.]+$/, "").trim().slice(0, 48) || "Imported Image";
+        importedLayers.push({
+          id: crypto.randomUUID(),
+          name: cleanName,
+          visible: true,
+          opacity: 1,
+          imageData: ctx.getImageData(0, 0, targetWidth, targetHeight)
+        });
       }
-      context.globalAlpha = 1;
-      const merged = { ...lower, name: `${lower.name} + ${upper.name}`, visible: true, opacity: 1, imageData: context.getImageData(0, 0, canvas.width, canvas.height) };
-      return [...layers.slice(0, index - 1), merged, ...layers.slice(index + 1)].map((layer, order) => ({ ...layer, order }));
-    });
+      if (!importedLayers.length) return;
+      if (textDraft) commitTextDraft();
+      const lastId = importedLayers.at(-1).id;
+      commitLayerChange(
+        (layers) => [...layers, ...importedLayers].map((layer, order) => ({ ...layer, order })),
+        lastId
+      );
+      setNotice(importedLayers.length === 1
+        ? `"${files[0].name}" 이미지를 PNG로 변환해 새 레이어로 가져왔습니다.`
+        : `이미지 ${importedLayers.length}개를 PNG로 변환해 새 레이어로 가져왔습니다.`);
+    } catch (error) {
+      setNotice(error?.message || "이미지를 가져오지 못했습니다.");
+    }
+  }
+
+  function handleViewportDragEnter(event) {
+    if (!event.dataTransfer?.types?.includes("Files")) return;
+    event.preventDefault();
+    dragDepthRef.current += 1;
+    setDragOverImage(true);
+  }
+
+  function handleViewportDragOver(event) {
+    if (!event.dataTransfer?.types?.includes("Files")) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "copy";
+    if (!dragOverImage) setDragOverImage(true);
+  }
+
+  function handleViewportDragLeave(event) {
+    if (!event.dataTransfer?.types?.includes("Files")) return;
+    event.preventDefault();
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) setDragOverImage(false);
+  }
+
+  function handleViewportDrop(event) {
+    if (!event.dataTransfer?.files?.length) return;
+    event.preventDefault();
+    event.stopPropagation();
+    dragDepthRef.current = 0;
+    setDragOverImage(false);
+    void importImageFiles(event.dataTransfer.files);
   }
 
   function updateProperties(update) {
@@ -2949,6 +3468,31 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
                   {sprayDensity}%
                 </label>
               </>}
+              {tool === "text" && <>
+                <label className="flex shrink-0 items-center gap-1 text-[10px] text-[#B8B8B8]">글꼴
+                  <select aria-label="텍스트 글꼴" value={textFont} className="compact-input !h-7 !w-28"
+                    onChange={(event) => setTextFont(event.target.value)}>
+                    {TEXT_FONT_OPTIONS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                  </select>
+                </label>
+                <label className="flex shrink-0 items-center gap-1 text-[10px] text-[#B8B8B8]">크기
+                  <input type="number" aria-label="텍스트 크기" min="4" max="256" value={textSize}
+                    className="compact-input !h-7 !w-14"
+                    onChange={(event) => setTextSize(Math.max(4, Math.min(256, Number(event.target.value) || 4)))} />
+                </label>
+                <button type="button" aria-pressed={textBold} title="굵게" onClick={() => setTextBold((v) => !v)}
+                  className={`h-7 w-7 shrink-0 rounded border text-[11px] font-bold ${textBold ? "border-[#36A364] bg-[#303D36] text-white" : "border-[#424242] bg-[#303030] text-[#B8B8B8]"}`}>B</button>
+                <button type="button" aria-pressed={textItalic} title="기울임" onClick={() => setTextItalic((v) => !v)}
+                  className={`h-7 w-7 shrink-0 rounded border text-[11px] italic ${textItalic ? "border-[#36A364] bg-[#303D36] text-white" : "border-[#424242] bg-[#303030] text-[#B8B8B8]"}`}>I</button>
+                <button type="button" aria-pressed={textAntiAlias} title="안티앨리어싱 (끄면 선명한 픽셀)" onClick={() => setTextAntiAlias((v) => !v)}
+                  className={`h-7 shrink-0 rounded border px-1.5 text-[10px] ${textAntiAlias ? "border-[#36A364] bg-[#303D36] text-white" : "border-[#424242] bg-[#303030] text-[#B8B8B8]"}`}>AA</button>
+                {textDraft && <>
+                  <button type="button" onClick={() => commitTextDraft()}
+                    className="h-7 shrink-0 rounded border border-[#36A364] bg-[#2D8A56] px-2 text-[10px] text-white hover:bg-[#36A364]">적용</button>
+                  <button type="button" onClick={cancelTextDraft}
+                    className="h-7 shrink-0 rounded border border-[#424242] bg-[#303030] px-2 text-[10px] text-[#B8B8B8] hover:bg-[#3D3D3D]">취소</button>
+                </>}
+              </>}
               {tool === "pencil" && brushSize === 1 && !customBrush && ink === "simple" &&
                 <EditorOption icon="pixelPerfect" label="픽셀 퍼펙트" active={pixelPerfect} onClick={() => setPixelPerfect((value) => !value)} />}
               {(tool === "fill" || tool === "wand") &&
@@ -2989,26 +3533,37 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
               <button ref={editButtonRef} type="button" title="편집" aria-haspopup="menu" aria-expanded={commandPopup?.kind === "edit"}
                 aria-controls={commandPopup?.kind === "edit" ? "sprite-edit-menu" : undefined}
                 disabled={playing || saving || !activeFrame || Boolean(fxSession || resizeKind)} onClick={() => toggleCommandPopup("edit")}
-                className="flex h-7 shrink-0 items-center gap-1 rounded border border-[#424242] bg-[#303030] px-2 text-[10px] hover:bg-[#3A3A3A] disabled:opacity-40">
+                className="flex h-7 shrink-0 whitespace-nowrap items-center gap-1 rounded border border-[#424242] bg-[#303030] px-1.5 text-[10px] hover:bg-[#3A3A3A] disabled:opacity-40">
                 편집 <span aria-hidden="true">▾</span>
               </button>
               <button ref={fxButtonRef} type="button" title="효과" aria-haspopup="menu" aria-expanded={Boolean(fxMenuPosition)}
                 aria-controls={fxMenuPosition ? "sprite-effects-menu" : undefined} disabled={playing || !activeFrame || Boolean(resizeKind)}
-                onClick={toggleFxMenu} className="flex h-7 shrink-0 items-center gap-1 rounded border border-[#424242] bg-[#303030] px-2 text-[10px] hover:bg-[#3A3A3A] disabled:opacity-40">
+                onClick={toggleFxMenu} className="flex h-7 shrink-0 whitespace-nowrap items-center gap-1 rounded border border-[#424242] bg-[#303030] px-1.5 text-[10px] hover:bg-[#3A3A3A] disabled:opacity-40">
                  효과 <span aria-hidden="true">▾</span>
               </button>
+              <button type="button" title="이미지 가져오기 (PNG로 변환하여 새 레이어 추가)"
+                disabled={playing || !activeFrame || Boolean(fxSession || resizeKind)}
+                onClick={() => importFileInputRef.current?.click()}
+                className="flex h-7 shrink-0 whitespace-nowrap items-center gap-1 rounded border border-[#424242] bg-[#303030] px-1.5 text-[10px] hover:bg-[#3A3A3A] disabled:opacity-40">
+                <SpriteEditorIcon name="upload" /> 가져오기
+              </button>
+              <input ref={importFileInputRef} type="file" accept="image/*" multiple hidden
+                onChange={(event) => {
+                  void importImageFiles(event.target.files);
+                  event.target.value = "";
+                }} />
               <button ref={exportButtonRef} type="button" title="PNG 내보내기" aria-haspopup="dialog" aria-expanded={commandPopup?.kind === "export"}
                 aria-controls={commandPopup?.kind === "export" ? "sprite-export-panel" : undefined}
                 disabled={playing || !activeFrame || Boolean(fxSession || resizeKind)} onClick={() => toggleCommandPopup("export")}
-                className="flex h-7 shrink-0 items-center gap-1 rounded border border-[#424242] bg-[#303030] px-2 text-[10px] hover:bg-[#3A3A3A] disabled:opacity-40">
+                className="flex h-7 shrink-0 whitespace-nowrap items-center gap-1 rounded border border-[#424242] bg-[#303030] px-1.5 text-[10px] hover:bg-[#3A3A3A] disabled:opacity-40">
                 <SpriteEditorIcon name="download" /> 내보내기
               </button>
               <button type="button" aria-pressed={aiOpen} onClick={() => setAiOpen((open) => !open)}
-                className={`h-7 shrink-0 rounded border px-2 text-[10px] ${aiOpen ? "border-[#5CD68D] bg-[#303D36]" : "border-[#424242] bg-[#303030]"}`}>AI 생성</button>
-              <span ref={eraseBadgeRef} hidden className="rounded-[2px] border border-[#763535] bg-[#3A2222] px-2 py-1 text-[9px] text-[#F28B82]">임시 지우개</span>
+                className={`h-7 shrink-0 whitespace-nowrap rounded border px-1.5 text-[10px] ${aiOpen ? "border-[#5CD68D] bg-[#303D36]" : "border-[#424242] bg-[#303030]"}`}>AI 생성</button>
+              <span ref={eraseBadgeRef} hidden className="shrink-0 whitespace-nowrap rounded-[2px] border border-[#763535] bg-[#3A2222] px-2 py-1 text-[9px] text-[#F28B82]">임시 지우개</span>
               <button type="button" title="저장 (Ctrl+S)" onClick={flushDocument}
                 disabled={saving || Boolean(fxSession || resizeKind) || !activeDoc.frames.length || (!activeDoc.dirty && !floatingSelection)}
-                className="primary-button ml-auto !h-7 !min-h-7 !px-3 !py-1 text-[10px]">
+                className="primary-button ml-auto shrink-0 whitespace-nowrap !h-7 !min-h-7 !px-2.5 !py-1 text-[10px]">
                 {saving ? "저장 중..." : <><SpriteEditorIcon name="save" /> 저장</>}
               </button>
             </div>
@@ -3059,10 +3614,22 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
               onPointerMove={moveCanvasPan}
               onPointerUp={finishCanvasPan}
               onPointerCancel={finishCanvasPan}
+              onDragEnter={handleViewportDragEnter}
+              onDragOver={handleViewportDragOver}
+              onDragLeave={handleViewportDragLeave}
+              onDrop={handleViewportDrop}
               onContextMenu={(event) => event.preventDefault()}>
+              {dragOverImage && (
+                <div className="pointer-events-none absolute inset-2 z-30 grid place-items-center rounded-[6px] border-2 border-dashed border-[#5CD68D] bg-[#16261E]/85 text-center text-xs text-[#DCEEE4]">
+                  <div>
+                    <div className="font-semibold text-[#5CD68D]">이미지를 여기에 놓으세요</div>
+                    <div className="mt-1 text-[10px] text-[#B8D5C5]">PNG, JPG, WebP, GIF, BMP, SVG 등을 PNG로 변환해 새 레이어로 추가합니다.</div>
+                  </div>
+                </div>
+              )}
               {activeFrame ? (
                 <div ref={canvasPositionRef} className="absolute"
-                  style={{ left: `${pan.x}px`, top: `${pan.y}px`, cursor: playing || resizeKind || (fxSession && !fxPickingColor) ? "default" : "crosshair" }}
+                  style={{ left: `${pan.x}px`, top: `${pan.y}px`, cursor: getCanvasCursor() }}
                   onPointerDown={handleCanvasPointerDown} onPointerMove={handleCanvasPointerMove}
                   onPointerLeave={clearHover} onPointerUp={handleCanvasPointerUp}
                   onPointerCancel={handleCanvasPointerUp} onLostPointerCapture={handleCanvasPointerUp}>
@@ -3077,6 +3644,34 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
                   })}
                   <canvas ref={canvasRef} className="relative block border border-[#555555] [image-rendering:pixelated]" />
                   <canvas ref={overlayCanvasRef} aria-hidden="true" className="pointer-events-none absolute left-px top-px" />
+                  {textDraft && (
+                    <textarea ref={textInputRef}
+                      aria-label="텍스트 입력"
+                      placeholder="텍스트 입력 (Enter 적용, Esc 취소)"
+                      value={textDraft.value}
+                      onPointerDown={(event) => event.stopPropagation()}
+                      onChange={(event) => setTextDraft((current) => current ? { ...current, value: event.target.value } : null)}
+                      onKeyDown={(event) => {
+                        if (event.nativeEvent.isComposing) return;
+                        if (event.key === "Escape") {
+                          event.preventDefault();
+                          event.stopPropagation();
+                          cancelTextDraft();
+                        } else if (event.key === "Enter" && !event.shiftKey) {
+                          event.preventDefault();
+                          event.stopPropagation();
+                          commitTextDraft();
+                        }
+                      }}
+                      rows={1}
+                      style={{
+                        left: `${Math.max(4, Math.min(activeFrame.width * zoom - 4, textDraft.x * zoom))}px`,
+                        top: `${Math.max(4, textDraft.y * zoom + (textPreview ? (textPreview.y + textPreview.h - textDraft.y) * zoom + 6 : 0))}px`,
+                        minWidth: "180px",
+                        minHeight: "28px"
+                      }}
+                      className="absolute z-20 resize rounded-[3px] border border-[#5CD68D] bg-[#1E1E1E]/95 px-2 py-1 text-[11px] text-[#EFEFEF] shadow-lg outline-none" />
+                  )}
                   <div ref={hoverBadgeRef} hidden className="pointer-events-none absolute left-1 top-1 rounded-[2px] bg-[#202020]/90 px-1 text-[9px] text-[#DCDCDC]" />
                 </div>
               ) : (

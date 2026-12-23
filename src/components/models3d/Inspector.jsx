@@ -107,9 +107,24 @@ function Transform({model,change}) {
 
 export default function Inspector({ model, change, meshes, sprites, enable, index, select, selection, objectSelection }) {
   if (!model) return <div className="m3-section m3-muted">모델을 선택하면 속성을 편집할 수 있습니다.</div>;
+  const collision = model.collision ?? { enabled: true, mode: "aabb" };
+  const updateCollision = patch => change({ collision: { enabled: collision.enabled !== false, mode: collision.mode === "mesh" ? "mesh" : "aabb", ...patch } });
   return <>
     <section className="m3-section m3-stack">
       {model.mode === "block" ? <Parts {...{model,change,index,select,selection,objectSelection}}/> : <Transform {...{model,change}}/>}
+    </section>
+    <section className="m3-section m3-stack">
+      <h3>Collision</h3>
+      <Toggle value={collision.enabled !== false} onChange={enabled=>updateCollision({enabled})}>충돌 사용 (기본값)</Toggle>
+      <label className="m3-field">충돌 형태
+        <select aria-label="충돌 형태" className="m3-input" disabled={collision.enabled === false}
+          value={collision.mode === "mesh" ? "mesh" : "aabb"}
+          onChange={e=>updateCollision({mode:e.target.value})}>
+          <option value="aabb">AABB (박스)</option>
+          <option value="mesh">Mesh (정밀)</option>
+        </select>
+      </label>
+      <small className="m3-muted">룸 3D 배치 시 기본 충돌 값으로 적용됩니다. 자체 충돌 로직 사용 시 끄세요.</small>
     </section>
     <section className="m3-section m3-stack">
       <h3>Submeshes &amp; GM Sprite <small>{meshes.length}</small></h3>

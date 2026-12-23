@@ -3,6 +3,8 @@ const paths = {
   eyeOff: "M2 2l12 12m-4.5-3A8 8 0 011 8a13 13 0 013-2.8m2-1A9 9 0 018 4c4.5 0 7 4 7 4a13 13 0 01-2.5 2.5",
 
   download: "M8 2v8m-3-3l3 3 3-3M3 11v3h10v-3",
+  upload: "M8 10V2m-3 3l3-3 3 3M3 11v3h10v-3",
+  text: "M3 3h10M8 3v10M5.5 13h5",
 
   lasso: "M5 11c-3-.4-4.5-2.1-3.3-4.4C3.3 3.4 9 2 12.3 4c3.5 2.2 1.3 6.8-3.2 7.3C5 11.8 3 9.6 4.6 8.8c2.5-1.3 4 4.1-.9 5.2",
   gradient: "M2 3h12v10H2zm2 2v6m2-6v6m2-6v3m2-3v1m2 5v.3",
@@ -68,7 +70,8 @@ export const spriteEditorTools = [
   ["picker", "스포이드", "I"], ["wand", "마법봉", "W"], ["line", "직선", "L"],
   ["rect", "사각형", "U"], ["ellipse", "타원", "Shift+U"], ["marquee", "사각 선택", "M"], ["move", "이동", "V"],
   ["lasso", "올가미", "Q"], ["gradient", "디더 그라디언트", "Shift+G"],
-  ["contour", "자유 채우기", "D"], ["spray", "스프레이", "Shift+B"]
+  ["contour", "자유 채우기", "D"], ["spray", "스프레이", "Shift+B"],
+  ["text", "텍스트", "T"]
 ];
 
 export function EditorOption({ icon, label, active, onClick, disabled, children, buttonRef }) {

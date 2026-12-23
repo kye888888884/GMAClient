@@ -15,6 +15,8 @@ import {
   Crosshair,
   Eye,
   EyeOff,
+  Grid3X3,
+  LocateFixed,
   Lock,
   Pause,
   Play,
@@ -25,10 +27,14 @@ import {
   Sparkles,
   Trash2,
   Unlock,
+  WandSparkles,
   Zap
 } from "lucide-react";
 import ResourceExplorerTree, { ResourceExplorerDialog, resourceNameError } from "./ResourceExplorerTree";
 import FolderTreePicker from "./FolderTreePicker";
+import ResourceTreePicker from "./ResourceTreePicker";
+import ParticleAiPanel from "./ParticleAiPanel";
+import { ParticleRenderer } from "../utils/particleRenderer";
 import {
   createExplorerFolder,
   deleteExplorerFolder,
@@ -256,6 +262,7 @@ export default function ParticleSystemsTab({ active }) {
   const [saving, setSaving] = useState(false);
   const [selectedEmitter, setSelectedEmitter] = useState(0);
   const [sprites, setSprites] = useState([]);
+  const [spriteFolders, setSpriteFolders] = useState([]);
   const [create, setCreate] = useState(null);
   const [creating, setCreating] = useState(false);
   const [notice, setNotice] = useState("");
@@ -290,6 +297,9 @@ export default function ParticleSystemsTab({ active }) {
   const [showOrigin, setShowOrigin] = useState(true);
   const [particleCount, setParticleCount] = useState(0);
   const [fps, setFps] = useState(60);
+  const [rendererMode, setRendererMode] = useState("webgl");
+  const [aiPanelOpen, setAiPanelOpen] = useState(false);
+  const [aiUndoSnapshot, setAiUndoSnapshot] = useState(null);
   const [emitterNameEdit, setEmitterNameEdit] = useState("");
   const canvasRef = useRef(null);
   const canvasWrapRef = useRef(null);
@@ -299,10 +309,10 @@ export default function ParticleSystemsTab({ active }) {
   const sizeRef = useRef({ width: 1, height: 1 });
   const simulationRef = useRef(null);
   if (!simulationRef.current) simulationRef.current = new ParticleFixedStepSimulation();
+  const rendererRef = useRef(null);
   const accumulatorRef = useRef(0);
   const lastFrameRef = useRef(performance.now());
   const spriteImageCacheRef = useRef(new Map());
-  const particleScratchRef = useRef(null);
   const emitterNameCancelRef = useRef(false);
   const explorerRef = useRef(null);
   const noticeTimer = useRef(null);
@@ -348,8 +358,13 @@ export default function ParticleSystemsTab({ active }) {
     reload();
     const controller = new AbortController();
     explorerRequest("/local/sprites", undefined, controller.signal)
-      .then(data => { if (!controller.signal.aborted) setSprites(resourceItems(data.items)); })
-      .catch(() => { if (!controller.signal.aborted) setSprites([]); });
+      .then(data => {
+        if (!controller.signal.aborted) {
+          setSprites(resourceItems(data.items));
+          setSpriteFolders(Array.isArray(data.folders) ? data.folders : Array.isArray(data.virtualFolders) ? data.virtualFolders : []);
+        }
+      })
+      .catch(() => { if (!controller.signal.aborted) { setSprites([]); setSpriteFolders([]); } });
     return () => controller.abort();
   }, [active, reload]);
 
@@ -364,6 +379,7 @@ export default function ParticleSystemsTab({ active }) {
   useEffect(() => {
     setDraft(null);
     setSavedSignature("");
+    setAiUndoSnapshot(null);
     if (!selectedName) {
       setDetailLoading(false);
       setSelectedEmitter(0);
@@ -716,7 +732,12 @@ export default function ParticleSystemsTab({ active }) {
       return image;
     };
 
-    const particles = [];
+    if (!rendererRef.current) {
+      rendererRef.current = new ParticleRenderer();
+    }
+    const renderer = rendererRef.current;
+    setRendererMode(renderer.mode);
+
     const draw = (now) => {
       animationFrame = 0;
       if (context.lost) return;
@@ -787,88 +808,12 @@ export default function ParticleSystemsTab({ active }) {
       }
       lastFrameRef.current = now;
 
-      // Reuse the draw list. Sorting the simulation itself changes spawn order.
+      // High-performance GPU-batched particle rendering (WebGL1 with tint-cached Canvas2D fallback).
       const live = simulationRef.current.particles;
-      particles.length = live.length;
-      for (let i = 0; i < live.length; i++) particles[i] = live[i];
-      if (draft?.drawOrder === 1) particles.sort((a, b) => b.ageSteps - a.ageSteps);
-      else particles.sort((a, b) => a.ageSteps - b.ageSteps);
-
-      if (!particleScratchRef.current) {
-        particleScratchRef.current = document.createElement("canvas");
-        particleScratchRef.current.width = 64;
-        particleScratchRef.current.height = 64;
-      }
-      const scratchCanvas = particleScratchRef.current;
-      const scratchCtx = scratchCanvas.getContext("2d");
-
-      for (const particle of particles) {
-        const emitter = draft?.emitters?.[particle.emitterIndex];
-        if (!emitter || emitter.enabled === false) continue;
-        const ratio = Math.max(0, Math.min(1, particle.ageSteps / particle.lifetimeSteps));
-        let rgba;
-        if (ratio <= 0.5) rgba = mixAbgr(particle.startColour, particle.midColour, ratio * 2);
-        else rgba = mixAbgr(particle.midColour, particle.endColour, (ratio - 0.5) * 2);
-        const px = backdropX + backdropWidth * zoom / 2 - finiteNumber(draft?.xorigin, 0) * zoom + particle.x * zoom;
-        const py = backdropY + backdropHeight * zoom / 2 - finiteNumber(draft?.yorigin, 0) * zoom + particle.y * zoom;
-        const baseSize = Math.max(0.5, particle.size) * Math.sqrt(zoom);
-        const widthSize = baseSize * particle.scaleX;
-        const heightSize = baseSize * particle.scaleY;
-        ctx.save();
-        ctx.globalCompositeOperation = particle.additiveBlend ? "lighter" : "source-over";
-        ctx.globalAlpha = rgba.a / 255;
-        ctx.translate(px, py);
-        ctx.rotate(((particle.orientationRelative ? particle.angle : 0) + particle.orientation) * Math.PI / 180);
-
-        if (particle.spriteName) {
-          const spriteItem = spriteIndex.get(particle.spriteName);
-          const frameCount = Math.max(1, Number(spriteItem?.frameCount || 1));
-          const frameIndex = emitter?.spriteAnimate
-            ? Math.floor(ratio * frameCount) % frameCount
-            : particle.spriteFrame % frameCount;
-          const image = getSpriteImage(particle.spriteName, frameIndex);
-          if (image.complete && image.naturalWidth > 0) {
-            if (scratchCtx) {
-              scratchCtx.clearRect(0, 0, 64, 64);
-              scratchCtx.globalCompositeOperation = "source-over";
-              if (emitter?.spriteStretch) {
-                scratchCtx.drawImage(image, 0, 0, 64, 64);
-              } else {
-                const aspect = image.naturalHeight ? image.naturalWidth / image.naturalHeight : 1;
-                if (aspect >= 1) {
-                  const height = 64 / aspect;
-                  scratchCtx.drawImage(image, 0, (64 - height) / 2, 64, height);
-                } else {
-                  const width = 64 * aspect;
-                  scratchCtx.drawImage(image, (64 - width) / 2, 0, width, 64);
-                }
-              }
-              scratchCtx.globalCompositeOperation = "source-in";
-              scratchCtx.fillStyle = `rgb(${rgba.r}, ${rgba.g}, ${rgba.b})`;
-              scratchCtx.fillRect(0, 0, 64, 64);
-            }
-            if (emitter?.spriteStretch) {
-              ctx.drawImage(scratchCanvas, -widthSize, -heightSize, widthSize * 2, heightSize * 2);
-            } else {
-              const aspect = image.naturalHeight ? image.naturalWidth / image.naturalHeight : 1;
-              ctx.drawImage(scratchCanvas, -widthSize * aspect, -heightSize, widthSize * 2 * aspect, heightSize * 2);
-            }
-          }
-        } else {
-          const texture = getBuiltinParticleTextureSource(particle.texture);
-          const drawWidth = widthSize * 2 + 8;
-          const drawHeight = heightSize * 2 + 8;
-          if (scratchCtx) {
-            scratchCtx.clearRect(0, 0, 64, 64);
-            scratchCtx.globalCompositeOperation = "source-over";
-            scratchCtx.drawImage(texture, 0, 0, 64, 64);
-            scratchCtx.globalCompositeOperation = "source-in";
-            scratchCtx.fillStyle = `rgb(${rgba.r}, ${rgba.g}, ${rgba.b})`;
-            scratchCtx.fillRect(0, 0, 64, 64);
-          }
-          ctx.drawImage(scratchCanvas, -drawWidth / 2, -drawHeight / 2, drawWidth, drawHeight);
-        }
-        ctx.restore();
+      if (live.length > 0) {
+        const originScreenX = backdropX + backdropWidth * zoom / 2 - finiteNumber(draft?.xorigin, 0) * zoom;
+        const originScreenY = backdropY + backdropHeight * zoom / 2 - finiteNumber(draft?.yorigin, 0) * zoom;
+        renderer.render(ctx, width, height, dpr, live, draft, spriteIndex, getSpriteImage, originScreenX, originScreenY, zoom);
       }
 
       if (showEmitterShape) {
@@ -922,7 +867,8 @@ export default function ParticleSystemsTab({ active }) {
       requestPreview.current = null;
       for (const image of spriteImageCacheRef.current.values()) image.onload = null;
       spriteImageCacheRef.current.clear();
-      particleScratchRef.current = null;
+      rendererRef.current?.dispose();
+      rendererRef.current = null;
       context.dispose();
       cancelAnimationFrame(animationFrame);
       observer.disconnect();
@@ -1114,6 +1060,47 @@ export default function ParticleSystemsTab({ active }) {
     setLeftPanelWidth(width);
     try { localStorage.setItem("gm_particle_left_width", String(width)); } catch {}
   };
+  const applyAiParticle = (result, mode) => {
+    if (!draft || !Array.isArray(result?.emitters) || !result.emitters.length) return;
+    setAiUndoSnapshot({ draft: clone(draft), selectedEmitter });
+    const nextEmitters = mode === "append"
+      ? [...(Array.isArray(draft.emitters) ? draft.emitters : []), ...result.emitters]
+      : result.emitters;
+    const seen = new Set();
+    const deduped = nextEmitters.map((entry, idx) => {
+      const base = entry.name || `Emitter${idx + 1}`;
+      let name = base;
+      let n = 1;
+      while (seen.has(name)) name = `${base}_${++n}`;
+      seen.add(name);
+      return name === entry.name ? entry : { ...entry, name, "%Name": name };
+    });
+    setDraft((current) => current ? {
+      ...current,
+      drawOrder: mode === "replace" ? (result.drawOrder === 1 ? 1 : 0) : current.drawOrder,
+      emitters: deduped
+    } : current);
+    setSelectedEmitter(mode === "append" ? Math.max(0, deduped.length - result.emitters.length) : 0);
+    simulationRef.current.reset();
+    accumulatorRef.current = 0;
+    if (deduped.some((entry) => entry.mode === 1)) {
+      const nextDraft = { ...draft, emitters: deduped };
+      simulationRef.current.burst(nextDraft);
+    }
+    requestPreview.current?.();
+    showNotice(`AI 파티클 에미터 ${result.emitters.length}개를 적용했습니다.`);
+  };
+
+  const undoAiParticle = () => {
+    if (!aiUndoSnapshot) return;
+    setDraft(aiUndoSnapshot.draft);
+    setSelectedEmitter(aiUndoSnapshot.selectedEmitter);
+    setAiUndoSnapshot(null);
+    simulationRef.current.reset();
+    requestPreview.current?.();
+    showNotice("AI 적용 이전 상태로 되돌렸습니다.");
+  };
+
   const statusText = particleStatus === "error" ? "저장 실패" : saving ? "저장 중..." : dirty ? "수정됨" : "저장됨";
 
   return (
@@ -1155,7 +1142,7 @@ export default function ParticleSystemsTab({ active }) {
         splitPanelLabel="파티클 탐색기 너비 조절"
         onSplitPanelWidthChange={changeExplorerWidth}
       >
-        <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
+        <div className="gm-particle-editor relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
           <section className="flex shrink-0 flex-col overflow-hidden border-l border-[#141414] bg-[#242424]" style={{ width: leftPanelWidth }}>
             <header className="flex h-12 shrink-0 items-center gap-2 border-b border-[#141414] px-3">
               <Sparkles size={16} className="shrink-0 text-[#84C9A1]" />
@@ -1199,9 +1186,9 @@ export default function ParticleSystemsTab({ active }) {
                       ["showBackdrop", "Show Backdrop"],
                       ["showBackdropImage", "Show Image"]
                     ].map(([field, label]) => (
-                      <label key={field} className="flex h-8 items-center gap-2 rounded-[3px] border border-[#3A3A3A] px-2 text-[11px] text-[#CCCCCC]">
-                        <input type="checkbox" checked={draft[field] === true} onChange={(event) => updateDraft({ [field]: event.target.checked })} />
-                        {label}
+                      <label key={field} className="flex h-8 min-w-0 items-center gap-1.5 rounded-[3px] border border-[#3A3A3A] px-2 text-[10px] text-[#CCCCCC]">
+                        <input type="checkbox" className="shrink-0" checked={draft[field] === true} onChange={(event) => updateDraft({ [field]: event.target.checked })} />
+                        <span className="truncate">{label}</span>
                       </label>
                     ))}
                   </div>
@@ -1283,7 +1270,7 @@ export default function ParticleSystemsTab({ active }) {
           />
 
           <section className="flex min-h-0 min-w-[240px] flex-1 flex-col overflow-hidden bg-[#1D1D1D]">
-            <header className="flex h-10 shrink-0 items-center gap-2 border-b border-[#343434] px-2">
+            <header className="flex h-10 shrink-0 items-center gap-2 overflow-x-auto border-b border-[#343434] px-2">
               <button type="button" onClick={() => setPlaying((value) => !value)} className="secondary-button !h-7 !min-h-7 !px-2" title={playing ? "Pause" : "Play"}>
                 {playing ? <Pause size={12} /> : <Play size={12} />}
               </button>
@@ -1293,14 +1280,41 @@ export default function ParticleSystemsTab({ active }) {
                   <Zap size={12} /> Burst
                 </button>
               )}
-              <select className="field !h-7 !min-h-7 !px-1 text-[10px]" value={simSpeed} onChange={(event) => setSimSpeed(Number(event.target.value))}>
+              <select className="field !h-7 !min-h-7 !w-16 shrink-0 !px-1.5 text-[10px]" value={simSpeed} onChange={(event) => setSimSpeed(Number(event.target.value))}>
                 {[0.25, 0.5, 1, 2].map((speed) => <option key={speed} value={speed}>{speed}x</option>)}
               </select>
-              <button type="button" onClick={() => persistCanvasMeta({ ...canvasMeta, grid: !canvasMeta.grid })} className="secondary-button !h-7 !min-h-7 !px-2 text-[10px]">{canvasMeta.grid ? "Grid On" : "Grid Off"}</button>
-              <button type="button" onClick={() => setShowEmitterShape((value) => !value)} className="secondary-button !h-7 !min-h-7 !px-2" title="Emitter shape"><Sparkles size={12} /></button>
-              <button type="button" onClick={() => setShowOrigin((value) => !value)} className="secondary-button !h-7 !min-h-7 !px-2" title="Origin"><Crosshair size={12} /></button>
-              <button type="button" onClick={() => persistCanvasMeta({ zoom: 1, panX: 0, panY: 0, grid: canvasMeta.grid })} className="secondary-button !h-7 !min-h-7 !px-2 text-[10px]">Center</button>
-              <span className="ml-auto whitespace-nowrap text-[10px] text-[#999999]">{particleCount} particles · {fps} FPS · {Math.round(canvasMeta.zoom * 100)}%</span>
+              <button
+                type="button"
+                aria-pressed={canvasMeta.grid}
+                title={canvasMeta.grid ? "격자 숨기기" : "격자 표시"}
+                aria-label={canvasMeta.grid ? "격자 숨기기" : "격자 표시"}
+                onClick={() => persistCanvasMeta({ ...canvasMeta, grid: !canvasMeta.grid })}
+                className={`secondary-button !h-7 !min-h-7 !w-7 shrink-0 !px-0 ${canvasMeta.grid ? "!border-[#36A364] !text-[#83DFA7]" : ""}`}
+              >
+                <Grid3X3 size={13} />
+              </button>
+              <button type="button" onClick={() => setShowEmitterShape((value) => !value)} className="secondary-button !h-7 !min-h-7 !w-7 shrink-0 !px-0" title="Emitter shape" aria-label="Emitter shape"><Sparkles size={13} /></button>
+              <button type="button" onClick={() => setShowOrigin((value) => !value)} className="secondary-button !h-7 !min-h-7 !w-7 shrink-0 !px-0" title="Origin" aria-label="Origin"><Crosshair size={13} /></button>
+              <button
+                type="button"
+                title="원점 가운데로 맞추기"
+                aria-label="원점 가운데로 맞추기"
+                onClick={() => persistCanvasMeta({ zoom: 1, panX: 0, panY: 0, grid: canvasMeta.grid })}
+                className="secondary-button !h-7 !min-h-7 !w-7 shrink-0 !px-0"
+              >
+                <LocateFixed size={13} />
+              </button>
+              <button
+                type="button"
+                aria-pressed={aiPanelOpen}
+                disabled={!draft}
+                onClick={() => setAiPanelOpen((open) => !open)}
+                className={`secondary-button !h-7 !min-h-7 shrink-0 !px-2 text-[10px] ${aiPanelOpen ? "!border-[#36A364] !bg-[#244D39] !text-[#A6E3B9]" : ""}`}
+                title="파티클 AI 생성"
+              >
+                <WandSparkles size={12} /> AI 생성
+              </button>
+              <span className="ml-auto whitespace-nowrap text-[10px] text-[#999999]">{particleCount} particles · {fps} FPS · {rendererMode === "webgl" ? "WebGL" : "2D"} · {Math.round(canvasMeta.zoom * 100)}%</span>
             </header>
             <div
               ref={canvasWrapRef}
@@ -1531,17 +1545,18 @@ export default function ParticleSystemsTab({ active }) {
                         </button>
                       ))}
                     </div>
-                    <select
-                      className="field h-8"
-                      value={emitter.spriteId?.name || ""}
-                      onChange={(event) => {
-                        const sprite = sprites.find((item) => item.name === event.target.value);
+                    <ResourceTreePicker
+                      kind="sprite"
+                      items={sprites}
+                      folders={spriteFolders}
+                      selectedName={emitter.spriteId?.name || null}
+                      defaultLabel="없음 (기본 모양 사용)"
+                      placeholder="스프라이트 검색..."
+                      onChange={(name) => {
+                        const sprite = name ? sprites.find((item) => item.name === name) : null;
                         updateEmitter("spriteId", sprite ? { name: sprite.name, path: sprite.path || `sprites/${sprite.name}/${sprite.name}.yy` } : null);
                       }}
-                    >
-                      <option value="">None</option>
-                      {sprites.map((sprite) => <option key={sprite.name} value={sprite.name}>{sprite.name}</option>)}
-                    </select>
+                    />
                   </div>
                   </details>
 
@@ -1562,6 +1577,15 @@ export default function ParticleSystemsTab({ active }) {
               )}
             </div>
           </section>
+          <ParticleAiPanel
+            open={aiPanelOpen}
+            onClose={() => setAiPanelOpen(false)}
+            currentSystem={draft}
+            sprites={sprites}
+            onApply={applyAiParticle}
+            onUndoApply={undoAiParticle}
+            canUndoApply={Boolean(aiUndoSnapshot)}
+          />
         </div>
       </ResourceExplorerTree>
 

@@ -1,4 +1,5 @@
-import { Box, Camera } from "lucide-react";
+import { useState } from "react";
+import { Box, Camera, Check, Copy, Trash2 } from "lucide-react";
 import { SequenceNumberInput as DeferredNumberInput } from "../SequencePropertyFields";
 import { PROP, CAMERA, valuesOf, isCamera } from "./instances";
 
@@ -49,13 +50,21 @@ export function SpatialInspector({instance,models,update,disabled,room,view,surf
         {values.model && !models.has(values.model) && <option value={values.model}>{values.model} (미빌드)</option>}
         {[...models.keys()].map(name=><option key={name}>{name}</option>)}
       </select></label>}
-    {instance.objectId?.name===PROP && <label className="flex items-center gap-2">Collider
-      <select className="field !h-7 min-w-0 flex-1" disabled={!colliderReady}
-        value={values.collider} onChange={e=>update({collider:e.target.value})}>
-        <option value="none">None</option>
-        <option value="aabb">AABB</option>
-        <option value="mesh">Mesh</option>
-      </select></label>}
+    {instance.objectId?.name===PROP && <div className="space-y-1">
+      <label className="flex items-center gap-1.5 text-[10px] text-[#ddd]">
+        <input type="checkbox" disabled={!colliderReady}
+          checked={values.collider !== "none"}
+          onChange={e=>update({collider: e.target.checked ? (models.get(values.model)?.collision?.mode === "mesh" ? "mesh" : "aabb") : "none"})}/>
+        충돌 사용
+      </label>
+      <label className="flex items-center gap-2 text-[10px]">Collider
+        <select className="field !h-7 min-w-0 flex-1" disabled={!colliderReady || values.collider === "none"}
+          value={values.collider === "none" ? (models.get(values.model)?.collision?.mode === "mesh" ? "mesh" : "aabb") : values.collider}
+          onChange={e=>update({collider:e.target.value})}>
+          <option value="aabb">AABB</option>
+          <option value="mesh">Mesh</option>
+        </select></label>
+    </div>}
     {instance.objectId?.name===PROP && !colliderReady &&
       <p className="text-[10px] text-amber-300">3D Models에서 런타임을 v4로 업데이트하세요.</p>}
     <div className="grid grid-cols-3 gap-1.5">
@@ -72,5 +81,87 @@ export function SpatialInspector({instance,models,update,disabled,room,view,surf
       {!surfaceReady ? <span className="text-amber-300">서피스는 3D Models에서 카메라 포함 v3 업데이트 후 사용할 수 있습니다.</span>
         : values.useSurface && <span className="text-[#a5dfcd]">2D 뷰를 유지하고 별도 서피스에 렌더링합니다.</span>}
     </div>}
+  </fieldset>;
+}
+
+const DEFAULT_OBJECT_MAPPING = {
+  model: "",
+  offsetX: 0, offsetY: 0, offsetZ: 0,
+  rotX: 0, rotY: 0, rotZ: 0,
+  scaleX: 1, scaleY: 1, scaleZ: 1,
+  showBounds: true
+};
+
+export function ObjectModelMappingInspector({ objectName, mapping, models, onSave, disabled }) {
+  const [copied, setCopied] = useState(false);
+  if (!objectName) return null;
+  const active = mapping?.model ? { ...DEFAULT_OBJECT_MAPPING, ...mapping } : null;
+
+  const update = patch => {
+    const next = { ...(active ?? DEFAULT_OBJECT_MAPPING), ...patch };
+    if (!next.model) onSave(objectName, null);
+    else onSave(objectName, next);
+  };
+
+  const copySnippet = async () => {
+    if (!active?.model) return;
+    const snippet = [
+      `// Create Event (${objectName})`,
+      `gma_model = gma_3d_model_get("${active.model}", false);`,
+      ``,
+      `// Draw Event (${objectName})`,
+      `if (is_struct(gma_model)) {`,
+      `    gma_model.submit(x + (${active.offsetX}), y + (${active.offsetY}), ${active.offsetZ}, ${active.rotX}, ${active.rotY}, image_angle + (${active.rotZ}), image_xscale * (${active.scaleX}), image_yscale * (${active.scaleY}), ${active.scaleZ});`,
+      `}`
+    ].join("\n");
+    try {
+      await navigator.clipboard.writeText(snippet);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1800);
+    } catch {
+      // Clipboard unavailable in restricted context.
+    }
+  };
+
+  return <fieldset className="mt-2 space-y-1.5 border-t border-[#404040] pt-2" disabled={disabled}>
+    <legend className="px-0.5 text-[10px] font-bold text-[#9de6bb]">3D 모델 미리보기 매핑</legend>
+    <p className="text-[9px] leading-snug text-[#9e9e9e]">
+      <code>{objectName}</code>의 자체 충돌·<code>.yy</code>/<code>.gml</code>은 보존하고 룸 3D 뷰포트에만 모델을 연결합니다.
+    </p>
+    <div className="flex items-center gap-1">
+      <select aria-label="매핑할 3D 모델" className="field !h-7 min-w-0 flex-1 text-[10px]"
+        value={active?.model ?? ""} onChange={e => update({ model: e.target.value })}>
+        <option value="">매핑 없음</option>
+        {active?.model && !models.has(active.model) && <option value={active.model}>{active.model} (미빌드)</option>}
+        {[...models.keys()].map(name => <option key={name} value={name}>{name}</option>)}
+      </select>
+      {active && <button type="button" onClick={() => onSave(objectName, null)}
+        title="매핑 해제" aria-label="매핑 해제"
+        className="secondary-button !h-7 !min-h-7 !w-7 shrink-0 !px-0">
+        <Trash2 size={12} />
+      </button>}
+    </div>
+    {active && <>
+      <label className="flex items-center gap-1.5 text-[9px] text-[#cfcfcf]">
+        <input type="checkbox" checked={active.showBounds !== false} onChange={e => update({ showBounds: e.target.checked })} />
+        원본 박스 와이어프레임 함께 보기
+      </label>
+      <div className="grid grid-cols-3 gap-1">
+        {[
+          ["offsetX", "Off X"], ["offsetY", "Off Y"], ["offsetZ", "Off Z"],
+          ["rotX", "Rot X"], ["rotY", "Rot Y"], ["rotZ", "Rot Z"],
+          ["scaleX", "Scl X"], ["scaleY", "Scl Y"], ["scaleZ", "Scl Z"]
+        ].map(([key, label]) => (
+          <label key={key} className="min-w-0 text-[9px] text-[#aaa]">{label}
+            <DeferredNumberInput className="field mt-0.5 !h-6 !w-full !px-1 !text-[10px]"
+              aria-label={label} value={active[key]} onCommit={v => update({ [key]: v })} />
+          </label>
+        ))}
+      </div>
+      <button type="button" onClick={copySnippet}
+        className="secondary-button !h-7 !min-h-7 w-full justify-center text-[10px]">
+        {copied ? <><Check size={12} /> GML 스니펫 복사됨</> : <><Copy size={12} /> Draw GML 스니펫 복사</>}
+      </button>
+    </>}
   </fieldset>;
 }

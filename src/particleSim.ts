@@ -358,15 +358,25 @@ export function getBuiltinParticleTextureSource(texture: number): HTMLImageEleme
   return createBuiltinTextureCanvas(normalized);
 }
 
+const DEG_TO_RAD = Math.PI / 180;
+
 export class ParticleFixedStepSimulation {
   particles: SimParticle[] = [];
+  private pool: SimParticle[] = [];
   private timers: number[] = [];
   private delays: number[] = [];
+  private stepGx: number[] = [];
+  private stepGy: number[] = [];
+  private stepDirInc: number[] = [];
+  private stepSpdInc: number[] = [];
 
   reset() {
-    this.particles = [];
-    this.timers = [];
-    this.delays = [];
+    for (let i = 0; i < this.particles.length; i += 1) {
+      this.pool.push(this.particles[i]);
+    }
+    this.particles.length = 0;
+    this.timers.length = 0;
+    this.delays.length = 0;
   }
 
   burst(system: ParticleSystem, emitterIndices?: number[]) {
@@ -382,15 +392,35 @@ export class ParticleFixedStepSimulation {
 
   update(deltaSteps: number, system: ParticleSystem) {
     const emitters = Array.isArray(system?.emitters) ? system.emitters : [];
-    if (emitters.length > this.timers.length) {
-      this.timers.length = emitters.length;
-      this.delays.length = emitters.length;
+    const emitterCount = emitters.length;
+    if (emitterCount > this.timers.length) {
+      this.timers.length = emitterCount;
+      this.delays.length = emitterCount;
     }
 
-    for (let index = 0; index < emitters.length; index += 1) {
+    const dtSteps = deltaSteps * 60;
+    for (let index = 0; index < emitterCount; index += 1) {
       const emitter = emitters[index];
-      if (!emitter || emitter.enabled === false) continue;
-      if (emitter.mode !== 0) continue;
+      if (!emitter) {
+        this.stepGx[index] = 0;
+        this.stepGy[index] = 0;
+        this.stepDirInc[index] = 0;
+        this.stepSpdInc[index] = 0;
+        continue;
+      }
+      const gravityForce = finite(emitter.gravityForce, 0);
+      if (gravityForce !== 0) {
+        const gravityRad = finite(emitter.gravityDirection, 270) * DEG_TO_RAD;
+        this.stepGx[index] = Math.cos(gravityRad) * gravityForce * dtSteps;
+        this.stepGy[index] = -Math.sin(gravityRad) * gravityForce * dtSteps;
+      } else {
+        this.stepGx[index] = 0;
+        this.stepGy[index] = 0;
+      }
+      this.stepDirInc[index] = finite(emitter.directionIncrease, 0) * dtSteps;
+      this.stepSpdInc[index] = finite(emitter.speedIncrease, 0) * dtSteps;
+
+      if (emitter.enabled === false || emitter.mode !== 0) continue;
 
       this.delays[index] = finite(this.delays[index], -1);
       if (this.delays[index] < 0) {
@@ -414,85 +444,155 @@ export class ParticleFixedStepSimulation {
       }
     }
 
-    // Stable compaction keeps spawn order without shifting the tail per death.
+    // Stable compaction with object pooling keeps spawn order and avoids GC churn at 10k-20k particles.
+    const live = this.particles;
+    const pool = this.pool;
+    const stepGx = this.stepGx;
+    const stepGy = this.stepGy;
+    const stepDirInc = this.stepDirInc;
+    const stepSpdInc = this.stepSpdInc;
     let survivors = 0;
-    for (let particleIndex = 0; particleIndex < this.particles.length; particleIndex++) {
-      const particle = this.particles[particleIndex];
-      particle.ageSteps += deltaSteps * 60;
-      if (particle.ageSteps >= particle.lifetimeSteps) {
+    for (let particleIndex = 0; particleIndex < live.length; particleIndex += 1) {
+      const particle = live[particleIndex];
+      const nextAge = particle.ageSteps + dtSteps;
+      if (nextAge >= particle.lifetimeSteps) {
+        if (pool.length < 22000) pool.push(particle);
         continue;
       }
+      particle.ageSteps = nextAge;
 
-      const emitter = emitters[particle.emitterIndex];
-      if (emitter) {
-        const gravityForce = finite(emitter.gravityForce, 0);
-        const gravityAngle = finite(emitter.gravityDirection, 270) * Math.PI / 180;
-        particle.vx += Math.cos(gravityAngle) * gravityForce * deltaSteps * 60;
-        particle.vy -= Math.sin(gravityAngle) * gravityForce * deltaSteps * 60;
+      const emitterIdx = particle.emitterIndex;
+      if (emitterIdx < emitterCount) {
+        particle.vx += stepGx[emitterIdx];
+        particle.vy += stepGy[emitterIdx];
 
-        const directionIncrease = finite(emitter.directionIncrease, 0);
-        if (directionIncrease !== 0) {
-          particle.angle += directionIncrease * deltaSteps * 60;
-          particle.speed += finite(emitter.speedIncrease, 0) * deltaSteps * 60;
-          particle.vx = Math.cos(particle.angle * Math.PI / 180) * particle.speed;
-          particle.vy = -Math.sin(particle.angle * Math.PI / 180) * particle.speed;
-        } else {
-          particle.speed += finite(emitter.speedIncrease, 0) * deltaSteps * 60;
-          particle.vx += Math.cos(particle.angle * Math.PI / 180) * finite(emitter.speedIncrease, 0) * deltaSteps * 60;
-          particle.vy -= Math.sin(particle.angle * Math.PI / 180) * finite(emitter.speedIncrease, 0) * deltaSteps * 60;
+        const dirInc = stepDirInc[emitterIdx];
+        const spdInc = stepSpdInc[emitterIdx];
+        if (dirInc !== 0) {
+          particle.angle += dirInc;
+          particle.speed += spdInc;
+          const rad = particle.angle * DEG_TO_RAD;
+          particle.vx = Math.cos(rad) * particle.speed;
+          particle.vy = -Math.sin(rad) * particle.speed;
+        } else if (spdInc !== 0) {
+          particle.speed += spdInc;
+          const rad = particle.angle * DEG_TO_RAD;
+          particle.vx += Math.cos(rad) * spdInc;
+          particle.vy -= Math.sin(rad) * spdInc;
         }
 
-        particle.size += particle.sizeIncrease * deltaSteps * 60;
-        particle.orientation += particle.orientationIncrease * deltaSteps * 60;
+        if (particle.sizeIncrease !== 0) particle.size += particle.sizeIncrease * dtSteps;
+        if (particle.orientationIncrease !== 0) particle.orientation += particle.orientationIncrease * dtSteps;
       }
 
-      particle.x += particle.vx * deltaSteps * 60;
-      particle.y += particle.vy * deltaSteps * 60;
-      this.particles[survivors++] = particle;
+      particle.x += particle.vx * dtSteps;
+      particle.y += particle.vy * dtSteps;
+      live[survivors++] = particle;
     }
-    this.particles.length = survivors;
+    live.length = survivors;
   }
 
   private spawnBurst(emitter: ParticleEmitter, emitterIndex: number) {
     // Bound live preview memory even for malformed emit counts or lifetimes.
     const count = Math.min(20000 - this.particles.length, Math.max(0, Math.round(finite(emitter.emitCount, 1))));
+    if (count <= 0) return;
+    const lifetimeMin = finite(emitter.lifetimeMin, 80);
+    const lifetimeMax = finite(emitter.lifetimeMax, 80);
+    const headPosition = Math.max(0, finite(emitter.headPosition, 0));
+    const speedMin = finite(emitter.speedMin, 5);
+    const speedMax = finite(emitter.speedMax, 5);
+    const speedWiggle = finite(emitter.speedWiggle, 0);
+    const dirMin = finite(emitter.directionMin, 80);
+    const dirMax = finite(emitter.directionMax, 80);
+    const dirWiggle = finite(emitter.directionWiggle, 0);
+    const sizeMin = finite(emitter.sizeMin, 1);
+    const sizeMax = finite(emitter.sizeMax, 1);
+    const sizeWiggle = finite(emitter.sizeWiggle, 0);
+    const sizeIncrease = finite(emitter.sizeIncrease, 0);
+    const scaleX = finite(emitter.scaleX, 1);
+    const scaleY = finite(emitter.scaleY, 1);
+    const orientMin = finite(emitter.orientationMin, 0);
+    const orientMax = finite(emitter.orientationMax, 0);
+    const orientWiggle = finite(emitter.orientationWiggle, 0);
+    const orientIncrease = finite(emitter.orientationIncrease, 0);
+    const orientRelative = emitter.orientationRelative === true;
+    const startColour = finite(emitter.startColour, 4294967295);
+    const midColour = finite(emitter.midColour, 4294967295);
+    const endColour = finite(emitter.endColour, 4294967295);
+    const additiveBlend = emitter.additiveBlend === true;
+    const texture = finite(emitter.texture, 7);
+    const spriteName = emitter.spriteId?.name || null;
+    const spriteRandom = emitter.spriteRandom === true;
+    const pool = this.pool;
+    const live = this.particles;
+
     for (let index = 0; index < count; index += 1) {
       const offset = spawnOffset(emitter);
-      const lifetimeMin = finite(emitter.lifetimeMin, 80);
-      const lifetimeMax = finite(emitter.lifetimeMax, 80);
       const lifetimeSteps = Math.max(1, randomRange(lifetimeMin, lifetimeMax));
-      const headPosition = Math.max(0, finite(emitter.headPosition, 0));
-      const speed = randomWiggle(randomRange(finite(emitter.speedMin, 5), finite(emitter.speedMax, 5)), finite(emitter.speedWiggle, 0));
-      const angle = randomWiggle(randomRange(finite(emitter.directionMin, 80), finite(emitter.directionMax, 80)), finite(emitter.directionWiggle, 0));
-      const size = randomWiggle(randomRange(finite(emitter.sizeMin, 1), finite(emitter.sizeMax, 1)), finite(emitter.sizeWiggle, 0));
-      const orientation = randomWiggle(randomRange(finite(emitter.orientationMin, 0), finite(emitter.orientationMax, 0)), finite(emitter.orientationWiggle, 0));
+      const speed = randomWiggle(randomRange(speedMin, speedMax), speedWiggle);
+      const angle = randomWiggle(randomRange(dirMin, dirMax), dirWiggle);
+      const rad = angle * DEG_TO_RAD;
+      const size = Math.max(0, randomWiggle(randomRange(sizeMin, sizeMax), sizeWiggle));
+      const orientation = randomWiggle(randomRange(orientMin, orientMax), orientWiggle);
+      const vx = Math.cos(rad) * speed;
+      const vy = -Math.sin(rad) * speed;
+      const ageSteps = Math.min(lifetimeSteps - 1, lifetimeSteps * headPosition);
+      const spriteFrame = spriteRandom ? Math.floor(Math.random() * 0x7fffffff) : 0;
 
-      this.particles.push({
-        emitterIndex,
-        x: offset.x,
-        y: offset.y,
-        speed,
-        angle,
-        vx: Math.cos(angle * Math.PI / 180) * speed,
-        vy: -Math.sin(angle * Math.PI / 180) * speed,
-        size: Math.max(0, size),
-        sizeIncrease: finite(emitter.sizeIncrease, 0),
-        scaleX: finite(emitter.scaleX, 1),
-        scaleY: finite(emitter.scaleY, 1),
-        orientation,
-        orientationIncrease: finite(emitter.orientationIncrease, 0),
-        orientationRelative: emitter.orientationRelative === true,
-        lifetimeSteps,
-        ageSteps: Math.min(lifetimeSteps - 1, lifetimeSteps * headPosition),
-        startColour: finite(emitter.startColour, 4294967295),
-        midColour: finite(emitter.midColour, 4294967295),
-        endColour: finite(emitter.endColour, 4294967295),
-        additiveBlend: emitter.additiveBlend === true,
-        texture: finite(emitter.texture, 7),
-        spriteName: emitter.spriteId?.name || null,
-        spriteFrame: emitter.spriteRandom === true ? Math.floor(Math.random() * 0x7fffffff) : 0,
-        seed: Math.random()
-      });
+      const recycled = pool.pop();
+      if (recycled) {
+        recycled.emitterIndex = emitterIndex;
+        recycled.x = offset.x;
+        recycled.y = offset.y;
+        recycled.speed = speed;
+        recycled.angle = angle;
+        recycled.vx = vx;
+        recycled.vy = vy;
+        recycled.size = size;
+        recycled.sizeIncrease = sizeIncrease;
+        recycled.scaleX = scaleX;
+        recycled.scaleY = scaleY;
+        recycled.orientation = orientation;
+        recycled.orientationIncrease = orientIncrease;
+        recycled.orientationRelative = orientRelative;
+        recycled.lifetimeSteps = lifetimeSteps;
+        recycled.ageSteps = ageSteps;
+        recycled.startColour = startColour;
+        recycled.midColour = midColour;
+        recycled.endColour = endColour;
+        recycled.additiveBlend = additiveBlend;
+        recycled.texture = texture;
+        recycled.spriteName = spriteName;
+        recycled.spriteFrame = spriteFrame;
+        live.push(recycled);
+      } else {
+        live.push({
+          emitterIndex,
+          x: offset.x,
+          y: offset.y,
+          speed,
+          angle,
+          vx,
+          vy,
+          size,
+          sizeIncrease,
+          scaleX,
+          scaleY,
+          orientation,
+          orientationIncrease: orientIncrease,
+          orientationRelative: orientRelative,
+          lifetimeSteps,
+          ageSteps,
+          startColour,
+          midColour,
+          endColour,
+          additiveBlend,
+          texture,
+          spriteName,
+          spriteFrame,
+          seed: Math.random()
+        });
+      }
     }
   }
 

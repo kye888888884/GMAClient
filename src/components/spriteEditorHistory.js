@@ -67,6 +67,21 @@ export function insertFrameHistory(document, anchorId, added) {
   return { ...document, frames, dirty: true, undo: [...document.undo, entry].slice(-50), redo: [] };
 }
 
+export function recordLayerHistory(document, frameId, beforeLayers, afterLayers, beforeLayerId, afterLayerId) {
+  if (!beforeLayers || !afterLayers || beforeLayers === afterLayers) return document;
+  const entry = { kind: "layers", frameId, beforeLayers, afterLayers, beforeLayerId, afterLayerId };
+  return { ...document, undo: [...document.undo, entry].slice(-50), redo: [] };
+}
+
+function applyLayerSnapshot(document, frameId, layers) {
+  const index = document.frames.findIndex((frame) => frame.frameId === frameId);
+  if (index < 0 || !layers?.length) return document;
+  const frames = document.frames.map((frame, i) => i === index
+    ? { ...frame, layers: layers.map((layer) => ({ ...layer })) }
+    : frame);
+  return { ...document, frames, dirty: true };
+}
+
 function replayInsertion(document, transaction, direction) {
   const ids = new Set(transaction.frames.map((frame) => frame.frameId));
   if (direction === "undo") {
@@ -89,6 +104,16 @@ export function replayPixelHistory(document, direction) {
   const stack = document[direction];
   for (let index = stack.length - 1; index >= 0; index -= 1) {
     const transaction = stack[index];
+    if (transaction.kind === "layers") {
+      const layers = direction === "undo" ? transaction.beforeLayers : transaction.afterLayers;
+      const restored = applyLayerSnapshot(document, transaction.frameId, layers);
+      if (restored === document) continue;
+      return {
+        ...restored,
+        [direction]: stack.slice(0, index),
+        [opposite]: [...document[opposite], transaction].slice(-50)
+      };
+    }
     if (transaction.kind === "floatingCut") {
       const restored = transaction.patch ? applyPixelPatches(document, transaction.patch, side) : document;
       return { ...restored, [direction]: stack.slice(0, index),
@@ -121,6 +146,7 @@ export function retainFrameHistory(history, frames) {
         ? [entry] : [];
     }
     if (entry.kind === "insertFrames") return frameIds.has(entry.anchorId) ? [entry] : [];
+    if (entry.kind === "layers") return frameIds.has(entry.frameId) ? [entry] : [];
     if (entry.kind === "floatingCut") return frameIds.has(entry.frameId) ? [entry] : [];
     const kept = entry.filter((patch) => frameIds.has(patch.frameId));
     return kept.length ? [kept] : [];
