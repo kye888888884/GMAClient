@@ -8,12 +8,14 @@ const groups = [
   ["이어서 할 일", [["questions", "결정할 사항"], ["next", "다음 작업"]]]
 ];
 const defaultWidth = 320;
+const rendererLabels = {custom:"자체 GML",mixed:"자체 GML + GMA",gma:"GMA 3D",unknown:"확인 필요"};
 const maxWidth = () => Math.min(580, Math.round(window.innerWidth * 0.42));
 
 export default function GamePlanPanel({ project, revision, onPlan, onClose }) {
   const [width, setWidth] = useState(() => Math.min(580, Math.max(260, Number(localStorage.getItem("gm_plan_width")) || defaultWidth)));
   const [plan, setPlan] = useState(null);
   const [progress, setProgress] = useState([]);
+  const [renderer, setRenderer] = useState(null);
   const [error, setError] = useState("");
   const [retry, setRetry] = useState(0);
   const [search, setSearch] = useState("");
@@ -29,19 +31,22 @@ export default function GamePlanPanel({ project, revision, onPlan, onClose }) {
         if (controller.signal.aborted) return;
         setError("");
         setPlan(data.plan);
+        setRenderer(data.renderer3d ?? null);
         setProgress(data.progress ?? []);
-        if (!Object.keys(data.plan).length) setSearch("");
+        if (!Object.keys(data.plan).length && !data.renderer3d) setSearch("");
       } catch (e) {
         if (!controller.signal.aborted) setError(e.message);
       }
     }
     void load();
     return () => controller.abort();
-  }, [revision, retry]);
+  }, [project, revision, retry]);
 
   const empty = plan && !Object.keys(plan).length;
   const query = search.trim().toLowerCase();
   const matches = text => text.toLowerCase().includes(query);
+  const rendererTitle = renderer && "3D 렌더링 · " + rendererLabels[renderer.kind];
+  const showRenderer = renderer && [rendererTitle,...renderer.rules,...(renderer.evidence ?? [])].some(matches);
   const tasks = (plan?.tasks ?? []).map((task,i)=>({
     ...task, i, state:progress[i] ?? "확인 필요",
     detail:[task.room,task.target,task.event].filter(Boolean).join(" · ")
@@ -60,18 +65,34 @@ export default function GamePlanPanel({ project, revision, onPlan, onClose }) {
         <NotebookPen size={16} className="shrink-0 text-[#65cf90]" />
         <h2 className="shrink-0 text-sm font-semibold">기획</h2>
         <span className="flex-1 truncate text-xs text-[#aaa]" title={project}>{project}</span>
-        {plan?.tasks?.length > 0 && <button type="button" onClick={()=>setRetry(n=>n+1)} title="파일 상태 다시 확인"
-          className="rounded p-1 text-[#aaa] hover:bg-[#414141]"><RotateCw size={14}/></button>}
+        <button type="button" onClick={()=>setRetry(n=>n+1)} title="파일과 렌더링 방식 다시 확인"
+          className="rounded p-1 text-[#aaa] hover:bg-[#414141]"><RotateCw size={14}/></button>
         <button type="button" onClick={onClose} title="기획 닫기" className="rounded p-1 text-[#aaa] hover:bg-[#414141]"><X size={15}/></button>
       </header>
       {error ? <div role="alert" className="p-4 text-xs leading-5 text-[#efb591]">{error}
         <button onClick={() => setRetry(n => n + 1)} className="mt-2 flex items-center gap-1 text-[#ddd]"><RotateCw size={12}/> 다시 시도</button>
       </div> : !plan ? <p className="p-4 text-xs text-[#aaa]">기획을 불러오는 중…</p> : <>
-        {!empty && <label className="mx-3 mt-3 flex items-center gap-2 rounded-[3px] border border-[#444] bg-[#202020] px-2 text-[#aaa] focus-within:border-[#489867]">
+        {(!empty || renderer) && <label className="mx-3 mt-3 flex items-center gap-2 rounded-[3px] border border-[#444] bg-[#202020] px-2 text-[#aaa] focus-within:border-[#489867]">
           <Search size={14}/><input type="search" placeholder="기획 검색" aria-label="기획 검색" value={search}
             onChange={e => setSearch(e.target.value)} className="h-8 min-w-0 flex-1 bg-transparent text-xs text-[#ddd] outline-none"/>
         </label>}
         <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-4 text-xs leading-5 [overflow-wrap:anywhere]">
+          {showRenderer && <section className="mt-4">
+            <button type="button" aria-expanded={Boolean(query) || !!collapsed.rendererOpen} disabled={Boolean(query)}
+              onClick={()=>setCollapsed(old=>({...old,rendererOpen:!old.rendererOpen}))}
+              className="flex w-full items-center gap-1 border-b border-[#414141] pb-1.5 text-left text-[11px] font-semibold text-[#78d69c]">
+              <ChevronRight size={13} className={query || collapsed.rendererOpen ? "rotate-90 text-[#aaa]" : "text-[#aaa]"}/>
+              {rendererTitle}
+            </button>
+            {(renderer.incomplete || renderer.confidence==="partial") && <p className="mt-1 text-[#e2b678]">일부 단서만 확인됨 · 추가 확인 필요</p>}
+            {renderer.cacheWarning && <p className="mt-1 text-[#e2b678]">분석 결과를 저장하지 못했습니다.</p>}
+            {(query || collapsed.rendererOpen) && <div className="mt-2 space-y-2 text-[#ccc]">
+              <ul className="list-disc space-y-1 pl-4">{renderer.rules.map(rule=><li key={rule}>{rule}</li>)}</ul>
+              {renderer.evidence?.length > 0 && <div>참고 파일{renderer.evidence.map(file=>
+                <div key={file} className="font-mono text-[11px] text-[#aaa]">{file}</div>)}</div>}
+              {renderer.kind!=="gma" && <p className="text-[#aaa]">기존 GML 방식을 우선합니다. 이번 요청에만 GMA 전용 도구를 사용하려면 맨 앞에 <code>[GMA 3D]</code>를 붙이세요.</p>}
+            </div>}
+          </section>}
           {tasks.length > 0 && <section className="mt-4">
             <button type="button" aria-expanded={Boolean(query) || !collapsed.tasks} disabled={Boolean(query)}
               onClick={()=>setCollapsed(old=>({...old,tasks:!old.tasks}))}
@@ -85,7 +106,7 @@ export default function GamePlanPanel({ project, revision, onPlan, onClose }) {
                 <div className="font-mono text-[11px] text-[#aaa]">{task.detail}</div>
               </li>)}</ol>}
           </section>}
-          {empty ? <div className="pt-5">
+          {empty && !query ? <div className="pt-5">
             <h3 className="text-sm font-semibold">어떤 게임을 만들까요?</h3>
             <p className="mt-2 text-[#bdbdbd]">Project Agent에 아이디어를 말하면 이곳에 게임 기획을 정리합니다.</p>
             <ol className="my-5 space-y-3">
@@ -109,7 +130,7 @@ export default function GamePlanPanel({ project, revision, onPlan, onClose }) {
                     <li key={item} className="whitespace-pre-wrap">{item}</li>)}</ul>}
                 </div>;
               })}
-            </section>) : !tasks.length && <p className="pt-5 text-center text-[#aaa]">검색 결과가 없습니다.</p>}
+            </section>) : !showRenderer && !tasks.length && <p className="pt-5 text-center text-[#aaa]">검색 결과가 없습니다.</p>}
         </div>
         <footer className="border-t border-[#393939] p-3">
           <button type="button" onClick={onPlan} title="Project Agent에서 기획만 모드로 대화하기"

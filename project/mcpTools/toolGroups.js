@@ -12,6 +12,39 @@ export const loadTools = tool("load_tool_group",
   { groups:z.array(z.enum(Object.keys(groups))).min(1).max(4) }, null,
   (_ctx,{groups}) => ({ groups }));
 
+// Only an explicit prefix in this request can opt a protected project into
+// GMA tooling. Attachments, plan text and previous requests cannot do so.
+export function rendererMode(profile, prompt) {
+  if (!profile || profile.kind==="gma") return "gma";
+  return /^\s*\[GMA 3D\](?:\s|$)/i.test(prompt) ? "gma" : "existing";
+}
+
+export function rendererAllows(mode,name,args) {
+  if (mode!=="existing") return true;
+  if (/^(model3d_|room_place_3d_)/.test(name)) return false;
+  if (name==="room_upsert_layer" && args?.type==="3D") return false;
+  if (name==="room_place_instance" && /^obj_gma_3d_(prop|camera)$/.test(args?.objectName)) return false;
+  return true;
+}
+
+// Match the schemas offered to Gemini to the execution guard. The registry
+// is shared with GMA projects, so never edit its declarations in place.
+export function existingRendererTool(spec) {
+  if (spec.name!=="load_tool_group" && spec.name!=="room_upsert_layer") return spec;
+  const copy=structuredClone(spec);
+  const props=copy.parametersJsonSchema.properties;
+  if (spec.name==="load_tool_group") {
+    copy.description="[조회] GML 코드, 룸 또는 에셋 도구를 추가한다.";
+    props.groups.items.enum=props.groups.items.enum.filter(group=>group!=="model");
+    props.groups.maxItems=props.groups.items.enum.length;
+  } else {
+    copy.description="[편집 가능] 레이어 생성·수정. 없는 룸은 생성. 일반 인스턴스 레이어는 Instance, 타일은 행 우선.";
+    props.type.enum=props.type.enum.filter(type=>type!=="3D");
+    delete props.floorPlane;
+  }
+  return copy;
+}
+
 export function chooseGroups(body, message) {
   const selected = new Set();
   const prompt = String(body.prompt ?? "");
@@ -20,6 +53,12 @@ export function chooseGroups(body, message) {
     ...(resume ? [JSON.stringify(message.gamePlan),...message.history.slice(-4).map(m=>m.content)] : [])].join(" ");
   for (const [group,re] of Object.entries(groups)) if (re.test(text)) selected.add(group);
   if (selected.has("model")) selected.add("room");
+  if (message.rendererMode==="existing") {
+    selected.delete("model");
+    selected.add("code");
+    selected.add("room");
+    if (message.renderer3d?.calls?.includes("sprite_get_texture")) selected.add("assets");
+  }
   if (!selected.size && !message.planOnly) selected.add("code");
   if (!message.planOnly && body.playtest===true) selected.add("play");
   return selected;
