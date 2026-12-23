@@ -42,7 +42,11 @@ async function request(path,method = "GET",data) {
     body: form || binary ? data : JSON.stringify(data)
   });
   const result = await response.json();
-  if (!response.ok) throw new Error(result.error || "3D 요청 실패");
+  if (!response.ok) {
+    const err = new Error(result.error || "3D 요청 실패");
+    err.status = response.status;
+    throw err;
+  }
   return result;
 }
 async function loadSprites() {
@@ -323,14 +327,44 @@ async function syncSmfTextures(modelName, files, importedMeshes, existingMateria
     let spriteName = spriteByTexture.get(tex);
     if (!spriteName) {
       spriteName = smfSpriteName(modelName, tex.name, usedNames);
-      if (!existingSprites.has(spriteName)) {
-        const { width, height, dataUrl } = smfTextureToPng(tex, 2048);
-        await request("/local/sprites/create", "POST", { name: spriteName, width, height });
+      const uploadFrame = async () => {
+        const { dataUrl } = smfTextureToPng(tex, 2048);
         await request("/local/sprites/" + encodeURIComponent(spriteName) + "/frames", "PUT", {
-          frames: [{ flattenedPng: dataUrl }]
+          frames: [{ index: 0, flattenedPng: dataUrl }]
         });
         await request("/local/sprites/" + encodeURIComponent(spriteName), "PATCH", { For3D: true });
         createdCount++;
+      };
+      const isBrokenOrBlank = async () => {
+        const probe = await fetch("/local/sprites/" + encodeURIComponent(spriteName) + "/frame/0", { cache: "no-store" });
+        if (!probe.ok) return true;
+        try {
+          const bmp = await createImageBitmap(await probe.blob());
+          const sample = document.createElement("canvas");
+          sample.width = Math.min(64, bmp.width);
+          sample.height = Math.min(64, bmp.height);
+          const sctx = sample.getContext("2d");
+          sctx.drawImage(bmp, 0, 0, sample.width, sample.height);
+          bmp.close?.();
+          const data = sctx.getImageData(0, 0, sample.width, sample.height).data;
+          for (let p = 3; p < data.length; p += 4) if (data[p] > 0) return false;
+          return true;
+        } catch {
+          return false;
+        }
+      };
+      if (!existingSprites.has(spriteName)) {
+        const { width, height } = smfTextureToPng(tex, 2048);
+        let needsUpload = true;
+        try {
+          await request("/local/sprites/create", "POST", { name: spriteName, width, height });
+        } catch (err) {
+          if (err?.status !== 409) throw err;
+          needsUpload = await isBrokenOrBlank();
+        }
+        if (needsUpload) await uploadFrame();
+      } else if (await isBrokenOrBlank()) {
+        await uploadFrame();
       }
       spriteByTexture.set(tex, spriteName);
     }
