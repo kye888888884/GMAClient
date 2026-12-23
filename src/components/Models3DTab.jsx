@@ -40,7 +40,7 @@ function Resize({side,width,change}) {
     maxWidth={520} onWidthChange={n=>{change(n);localStorage.setItem("gm3d."+side,String(n));}}/>;
 }
 
-export default function Models3DTab({active,flushRef}) {
+export default function Models3DTab({active,flushRef,openRequest}) {
   const toolRef = useRef(null);
   const resetRef = useRef(null), file = useRef(null), dialog = useRef(null);
   const editor = useModels(active,flushRef,resetRef);
@@ -58,6 +58,16 @@ export default function Models3DTab({active,flushRef}) {
   const [filter,setFilter] = useState("");
   const [dragging,setDragging] = useState(false);
   const vertices = meshes.reduce((n,m)=>n+m.geometry.attributes.position.count,0);
+  const handledOpenNonceRef = useRef(null);
+  useEffect(()=>{
+    if (!openRequest?.name || !openRequest?.nonce) return;
+    if (handledOpenNonceRef.current === openRequest.nonce) return;
+    if (busy) return;
+    if (!models.some(m=>m.name===openRequest.name)) return;
+    handledOpenNonceRef.current = openRequest.nonce;
+    void editor.open(openRequest.name);
+  },[openRequest,models,busy,editor]);
+
   useEffect(()=>{
     if (!active || !library || !model?.name) return;
     const list = document.querySelector(".m3-list [aria-current=true]");
@@ -177,8 +187,9 @@ export default function Models3DTab({active,flushRef}) {
         {inspector && <>
           <Resize side="right" width={right} change={setRight}/>
           <fieldset className="m3-side" style={{width:right}} disabled={busy}>
-            <Inspector upAxis={editor.runtime?.upAxis} key={model?.name} {...{model,meshes,sprites}} index={editor.part} select={editor.setPart}
+            <Inspector upAxis={editor.runtime?.upAxis} key={model?.name} {...{model,meshes,sprites}} spriteFolders={editor.spriteFolders} index={editor.part} select={editor.setPart}
               selection={selection} objectSelection={editor.objectSelection}
+              canApplySmfTextures={editor.canApplySmfTextures} applySmfTextures={editor.applySmfTextures}
               enable={editor.enable} change={editor.change}/>
           </fieldset>
         </>}

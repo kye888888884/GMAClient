@@ -60,7 +60,7 @@ function projectView(png, view, points, direction, up) {
   return {width:end-left,height:bottom-top,pixels:area,silhouette};
 }
 
-export function renderModel(buffer) {
+export function renderModel(buffer,upAxis="-Y") {
   const {bounds,submeshes}=decodeGmvb(buffer);
   const points=[];
   for (const {vertexData:bytes} of submeshes) {
@@ -71,7 +71,11 @@ export function renderModel(buffer) {
   if (!points.length) throw Error("미리 볼 정점이 없습니다.");
   const png=new PNG({width:size*3,height:size});
   for (let i=0;i<png.data.length;i+=4) png.data.set([28,34,39,255],i);
-  const views={
+  const views=upAxis==="+Z" ? {
+    front:projectView(png,0,points,[0,1,0],[0,0,1]),
+    top:projectView(png,1,points,[0,0,1],[0,-1,0]),
+    oblique:projectView(png,2,points,[1,1,0.7],[0,0,1])
+  } : {
     front:projectView(png,0,points,[0,0,1],[0,-1,0]),
     top:projectView(png,1,points,[0,-1,0],[0,0,-1]),
     oblique:projectView(png,2,points,[1,-0.7,1],[0,-1,0])

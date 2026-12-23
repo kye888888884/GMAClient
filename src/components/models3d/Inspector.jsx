@@ -1,4 +1,5 @@
 import { DeferredInput } from "../DeferredInput";
+import ResourceTreePicker from "../ResourceTreePicker";
 import { Copy, Eye, EyeOff, Trash2, TriangleAlert } from "lucide-react";
 import { SequenceNumberInput as DeferredNumberInput } from "../SequencePropertyFields";
 import { newPart, mapping } from "./geometry";
@@ -110,8 +111,9 @@ function Transform({model,change}) {
   </>;
 }
 
-export default function Inspector({ upAxis, model, change, meshes, sprites, enable, index, select, selection, objectSelection }) {
+export default function Inspector({ upAxis, model, change, meshes, sprites, spriteFolders = [], enable, index, select, selection, objectSelection, canApplySmfTextures, applySmfTextures }) {
   if (!model) return <div className="m3-section m3-muted">모델을 선택하면 속성을 편집할 수 있습니다.</div>;
+  const spriteList = [...sprites.values()];
   const collision = model.collision ?? { enabled: true, mode: "aabb" };
   const updateCollision = patch => change({ collision: { enabled: collision.enabled !== false, mode: collision.mode === "mesh" ? "mesh" : "aabb", ...patch } });
   return <>
@@ -133,6 +135,7 @@ export default function Inspector({ upAxis, model, change, meshes, sprites, enab
     </section>
     <section className="m3-section m3-stack">
       <h3>Submeshes &amp; GM Sprite <small>{meshes.length}</small></h3>
+      {canApplySmfTextures && <button onClick={applySmfTextures}>내장 텍스처 자동 적용</button>}
       {meshes.map(mesh=>{
         const props = mapping(model.materials,mesh);
         const sprite = sprites.get(props.spriteName);
@@ -140,13 +143,18 @@ export default function Inspector({ upAxis, model, change, meshes, sprites, enab
         return <div key={mesh.key} className="m3-slot m3-stack">
           <strong className="break-all">{mesh.name}</strong>
           <div className="m3-line">
-            {sprite && <img alt="" width="32" height="32" src={"/local/sprites/"+encodeURIComponent(sprite.name)+"/frame/"+props.subimg+"?v="+sprite.mtime}/>}
-            <select aria-label={mesh.name+" Sprite"} className="m3-input m3-grow" value={props.spriteName}
-              onChange={e=>update({spriteName:e.target.value,subimg:0})}>
-              <option value="">단색 · Sprite 없음</option>
-              {props.spriteName && !sprite && <option value={props.spriteName}>{props.spriteName} (없음)</option>}
-              {[...sprites.values()].map(item=><option key={item.name} value={item.name}>{item.name}</option>)}
-            </select>
+            {sprite && <img alt="" width="28" height="28" style={{imageRendering:"pixelated",objectFit:"contain"}} className="shrink-0 rounded-[2px] border border-[#454545] bg-[#171717]" src={"/local/sprites/"+encodeURIComponent(sprite.name)+"/frame/"+props.subimg+"?v="+sprite.mtime}/>}
+            <div className="m3-grow min-w-0">
+              <ResourceTreePicker
+                kind="sprite"
+                items={spriteList}
+                folders={spriteFolders}
+                selectedName={props.spriteName || null}
+                defaultLabel="단색 · Sprite 없음"
+                placeholder="스프라이트 또는 폴더 검색"
+                onChange={name => update({spriteName: name || "", subimg: 0})}
+              />
+            </div>
           </div>
           <div className="m3-line">
             <Field label="Subimg" integer min={0} max={Math.max(0,(sprite?.frameCount??1)-1)} value={props.subimg} onCommit={subimg=>update({subimg})}/>

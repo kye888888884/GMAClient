@@ -44,7 +44,8 @@ function resolveProject(input) {
   return { name, rootPath: path.dirname(yypPath), yypPath };
 }
 
-async function createProject({ projectName, parentDir, include3dRuntime } = {}) {
+async function createProject({ projectName, parentDir, include3dRuntime, upAxis = "+Z" } = {}) {
+  if (!["+Z","-Y"].includes(upAxis)) fail("3D 높이 축은 +Z 또는 -Y를 선택하세요.");
   if (typeof projectName !== "string" || !/^[a-z0-9_]+$/i.test(projectName) ||
       /^(con|prn|aux|nul|com\d|lpt\d)$/i.test(projectName)) {
     fail("프로젝트 이름은 영문, 숫자, 밑줄만 사용하고 Windows 예약어는 피하세요.");
@@ -70,7 +71,7 @@ async function createProject({ projectName, parentDir, include3dRuntime } = {}) 
     write(file("options/main/options_main.yy"), json(main));
     write(file("options/windows/options_windows.yy"), json(windows));
     if (include3dRuntime === true) {
-      for (const [dest, data] of installRuntime({ file, project, yyp, orderFile }, false, false)) write(dest, data);
+      for (const [dest, data] of installRuntime({ file, project, yyp, orderFile, upAxis }, false, false)) write(dest, data);
     }
     await prepareCache(stage);
     fs.renameSync(stage, root);

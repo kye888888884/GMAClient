@@ -11,13 +11,53 @@ import { createVertexSnap } from "./vertexSnap";
 
 const rad=THREE.MathUtils.degToRad, deg=THREE.MathUtils.radToDeg;
 const clean=n=>Math.round(n*1e6)/1e6;
+function applyBoxTileUv(holder, sx, sy, sz, tileSize) {
+  const inv = 1 / Math.max(1, tileSize);
+  const owned = [];
+  holder.traverse(node => {
+    if (!node.isMesh || !node.geometry?.attributes?.position || !node.geometry?.attributes?.normal || !node.geometry?.attributes?.uv) return;
+    const geo = node.geometry.clone();
+    const pos = geo.attributes.position;
+    const norm = geo.attributes.normal;
+    const uv = geo.attributes.uv;
+    for (let i = 0; i < pos.count; i++) {
+      const px = pos.getX(i) * sx;
+      const py = pos.getY(i) * sy;
+      const pz = pos.getZ(i) * sz;
+      const nx = Math.abs(norm.getX(i));
+      const ny = Math.abs(norm.getY(i));
+      const nz = Math.abs(norm.getZ(i));
+      if (nz >= nx && nz >= ny) uv.setXY(i, px * inv, py * inv);
+      else if (nx >= ny) uv.setXY(i, py * inv, pz * inv);
+      else uv.setXY(i, px * inv, pz * inv);
+    }
+    uv.needsUpdate = true;
+    node.geometry = geo;
+    owned.push(geo);
+    if (node.material?.map) {
+      const mat = node.material.clone();
+      const map = mat.map.clone();
+      map.wrapS = map.wrapT = THREE.RepeatWrapping;
+      map.needsUpdate = true;
+      mat.map = map;
+      node.material = mat;
+      owned.push(mat, map);
+    }
+  });
+  return owned;
+}
+function disposeOwned(entry) {
+  if (!entry?.tileOwned) return;
+  for (const res of entry.tileOwned) res.dispose?.();
+  entry.tileOwned = null;
+}
 function release(obj) {
   obj?.removeFromParent();
   obj?.geometry.dispose();
   obj?.material.dispose();
 }
 
-export function createScene(host,props,setMode,report,hud,marker) {
+export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProjection) {
   const renderer=new THREE.WebGLRenderer({antialias:true});
   const canvas=renderer.domElement;
   canvas.style.cssText="display:block;width:100%;height:100%;touch-action:none";
@@ -31,10 +71,17 @@ export function createScene(host,props,setMode,report,hud,marker) {
   world.add(surface);
   const overlays=colliderOverlays(world);
   scene.background=new THREE.Color(0x191e23);
-  const camera=new THREE.PerspectiveCamera(45,1,0.1,1e6);
+  const persp=new THREE.PerspectiveCamera(45,1,0.1,1e6);
+  const ortho=new THREE.OrthographicCamera(-1,1,1,-1,-1e6,1e6);
   const game=new THREE.PerspectiveCamera();
-  camera.up.set(0,zUp?0:1,zUp?1:0);
-  game.up.copy(camera.up);
+  const defaultUp=new THREE.Vector3(0,zUp?0:1,zUp?1:0);
+  persp.up.copy(defaultUp);
+  ortho.up.copy(defaultUp);
+  game.up.copy(defaultUp);
+  let camera=persp;
+  const cameraRef={current:persp};
+  let isOrtho=false, orthoAxis=null, orthoHalfHeight=320, aligning=false;
+  const orthoDir=new THREE.Vector3();
   const transform=new TransformControls(camera,canvas);
   transform.setSize(0.78);
   const orbit=new OrbitControls(camera,canvas);
@@ -46,13 +93,13 @@ export function createScene(host,props,setMode,report,hud,marker) {
   const highlight=new THREE.BoxHelper(undefined,0x69f5ba);
   highlight.visible=false;
   const mappedBoxWire=new THREE.Mesh(
-    new THREE.BoxGeometry(24,24,24),
+    new THREE.BoxGeometry(32,32,32),
     new THREE.MeshBasicMaterial({wireframe:true,color:0xffa86a,transparent:true,opacity:0.75})
   );
   if (zUp) axes.scale.y=-1;
   scene.add(axes,light,new THREE.AmbientLight(0xffffff,1.4),transform.getHelper(),highlight);
   const entries=new Map(), fly=new Set(), ray=new THREE.Raycaster();
-  const snap=createVertexSnap({canvas,camera,world,entries,hud,marker,updateVisual:overlays.transform,request});
+  const snap=createVertexSnap({canvas,cameraRef,world,entries,hud,marker,updateVisual:overlays.transform,request});
   const ground=new THREE.Plane();
   let horizontal;
   const assets=sceneAssets(request,report);
@@ -60,7 +107,7 @@ export function createScene(host,props,setMode,report,hud,marker) {
   let active=false,dead=false,preview=false,blocked=false,dirtySize=true;
   let frame=0,lastTime=0,rightDown=false,press=null,drag=null;
   let floor,grid,lastGrid,extent="",gameEntry,selected;
-  let width,height,aspect,originSet=false,versions=new Map(),previousSprites;
+  let width,height,aspect,originSet=false,versions=new Map(),spriteMeta=new Map(),previousSprites,objectSprites=new Map(),previousObjects;
   const direction=new THREE.Vector3(),side=new THREE.Vector3(),step=new THREE.Vector3();
   const observer=new ResizeObserver(([entry])=>{
     sizeRef.current=entry.contentRect;
@@ -77,6 +124,109 @@ export function createScene(host,props,setMode,report,hud,marker) {
       pos:convert(camera.position.clone()).toArray(),target:convert(orbit.target.clone()).toArray(),basis:"gm"
     });
   }
+  function syncOrthoFrustum() {
+    const w=Math.max(1,Math.round(sizeRef.current.width));
+    const h=Math.max(1,Math.round(sizeRef.current.height));
+    const viewAspect=w/h;
+    ortho.left=-orthoHalfHeight*viewAspect;
+    ortho.right=orthoHalfHeight*viewAspect;
+    ortho.top=orthoHalfHeight;
+    ortho.bottom=-orthoHalfHeight;
+    ortho.updateProjectionMatrix();
+  }
+  function emitProjection() {
+    onProjection?.({ortho:isOrtho,axis:orthoAxis});
+  }
+  function switchToPerspective(dirVec) {
+    if (!isOrtho) return;
+    const dist=Math.max(1,(orthoHalfHeight/Math.max(0.01,ortho.zoom))/Math.tan(rad(persp.fov/2)));
+    const d=dirVec ? dirVec.clone().normalize() : ortho.position.clone().sub(orbit.target).normalize();
+    if (d.lengthSq()<1e-6) d.set(0,0,1);
+    persp.up.copy(defaultUp);
+    persp.position.copy(orbit.target).addScaledVector(d,dist);
+    persp.lookAt(orbit.target);
+    camera=persp;
+    cameraRef.current=persp;
+    orbit.object=persp;
+    transform.camera=persp;
+    isOrtho=false;
+    orthoAxis=null;
+    ortho.zoom=1;
+    persp.updateProjectionMatrix();
+    emitProjection();
+  }
+  function alignAxis(axisId) {
+    if (preview) return;
+    const map={
+      "+X":[1,0,0],"-X":[-1,0,0],
+      "+Y":[0,1,0],"-Y":[0,-1,0],
+      "+Z":[0,0,1],"-Z":[0,0,-1]
+    };
+    const raw=map[axisId];
+    if (!raw) return;
+    const viewDir=convert(new THREE.Vector3(raw[0],raw[1],raw[2])).normalize();
+    const curDist=Math.max(1,camera.position.distanceTo(orbit.target));
+    if (!isOrtho) {
+      orthoHalfHeight=curDist*Math.tan(rad(persp.fov/2));
+    } else {
+      orthoHalfHeight=orthoHalfHeight/Math.max(0.01,ortho.zoom);
+    }
+    const up=defaultUp.clone();
+    if (Math.abs(viewDir.dot(up))>0.999) {
+      if (zUp) convert(up.set(0,-1,0));
+      else up.set(0,0,axisId==="+Y"?-1:1);
+      up.normalize();
+    }
+    aligning=true;
+    ortho.up.copy(up);
+    ortho.position.copy(orbit.target).addScaledVector(viewDir,curDist);
+    ortho.lookAt(orbit.target);
+    ortho.zoom=1;
+    orthoDir.copy(viewDir);
+    camera=ortho;
+    cameraRef.current=ortho;
+    orbit.object=ortho;
+    transform.camera=ortho;
+    isOrtho=true;
+    orthoAxis=axisId;
+    syncOrthoFrustum();
+    orbit.update();
+    aligning=false;
+    emitProjection();
+    request();
+  }
+  function toggleOrtho() {
+    if (preview) return;
+    if (isOrtho) {
+      aligning=true;
+      switchToPerspective();
+      orbit.update();
+      aligning=false;
+      request();
+      return;
+    }
+    const viewDir=camera.position.clone().sub(orbit.target);
+    const curDist=Math.max(1,viewDir.length());
+    viewDir.normalize();
+    orthoHalfHeight=curDist*Math.tan(rad(persp.fov/2));
+    aligning=true;
+    ortho.up.copy(camera.up);
+    ortho.position.copy(camera.position);
+    ortho.quaternion.copy(camera.quaternion);
+    ortho.zoom=1;
+    orthoDir.copy(viewDir);
+    camera=ortho;
+    cameraRef.current=ortho;
+    orbit.object=ortho;
+    transform.camera=ortho;
+    isOrtho=true;
+    orthoAxis=null;
+    syncOrthoFrustum();
+    orbit.update();
+    aligning=false;
+    emitProjection();
+    request();
+  }
   function draw(time) {
     frame=0;
     if (!active || dead || context.lost) return;
@@ -84,8 +234,9 @@ export function createScene(host,props,setMode,report,hud,marker) {
     if (!w || !h) return;
     if (dirtySize) {
       renderer.setDrawingBufferSize(w,h,Math.min(window.devicePixelRatio||1,2));
-      camera.aspect=w/h;
-      camera.updateProjectionMatrix();
+      persp.aspect=w/h;
+      persp.updateProjectionMatrix();
+      syncOrthoFrustum();
       dirtySize=false;
     }
     if (rightDown && fly.size && !preview && !blocked) {
@@ -116,7 +267,10 @@ export function createScene(host,props,setMode,report,hud,marker) {
       renderer.setViewport((w-vw)/2,(h-vh)/2,vw,vh);
       renderer.render(scene,game);
       renderer.setViewport(0,0,w,h);
-    } else renderer.render(scene,camera);
+    } else {
+      renderer.render(scene,camera);
+      gizmoRef?.current?.update(camera.quaternion);
+    }
   }
   function fit(target) {
     const box=new THREE.Box3();
@@ -158,12 +312,19 @@ export function createScene(host,props,setMode,report,hud,marker) {
     }
     orbit.target.copy(center);
     camera.position.copy(back).multiplyScalar(distance).add(center);
+    if (isOrtho) {
+      orthoHalfHeight=distance*Math.tan(rad(persp.fov/2));
+      ortho.zoom=1;
+      orthoDir.copy(back);
+      syncOrthoFrustum();
+    }
     orbit.update();
     request();
   }
   function removeEntry(entry) {
     if (entry===selected) transform.detach();
     release(entry.cone);
+    disposeOwned(entry);
     overlays.remove(entry);
     if (entry.visual!==entry.root) entry.visual.removeFromParent();
     entry.root.removeFromParent();
@@ -234,17 +395,40 @@ export function createScene(host,props,setMode,report,hud,marker) {
         } else {
           const modelName = values.model || mapped?.model || "";
           const model = p.models.get(modelName);
+          const spriteName = !model ? (objectSprites.get(instance.objectId?.name) || "") : "";
+          const mappedSpriteName = mapped?.model ? (objectSprites.get(instance.objectId?.name) || "") : spriteName;
+          const sprInfo = mappedSpriteName ? spriteMeta.get(mappedSpriteName) : null;
+          let boxInfo = null;
+          if (!isSpatial(instance) && sprInfo && sprInfo.width > 0 && sprInfo.height > 0) {
+            const w = Number(sprInfo.width);
+            const h = Number(sprInfo.height);
+            const ox = Number(sprInfo.origin?.x ?? w / 2);
+            const oy = Number(sprInfo.origin?.y ?? h / 2);
+            boxInfo = zUp
+              ? { w, h, d: 32, cx: w / 2 - ox, cy: h / 2 - oy, cz: 0 }
+              : { w, h: 32, d: h, cx: w / 2 - ox, cy: 0, cz: h / 2 - oy };
+          }
+          const boxKey = boxInfo ? `${boxInfo.w}x${boxInfo.h}x${boxInfo.d}@${boxInfo.cx},${boxInfo.cy},${boxInfo.cz}` : "";
+          const spriteVer = spriteName ? (versions.get(spriteName) ?? 0) : "";
+          const wire = p.wireframe ? 1 : 0;
+          const tileRepeat = mapped?.tileRepeat === true;
+          const tileSize = Math.max(1, Number(mapped?.tileSize) || 16);
+          const totSx = Math.abs((instance.scaleX ?? 1) * (Number(mapped?.scaleX) || 1));
+          const totSy = Math.abs((instance.scaleY ?? 1) * (Number(mapped?.scaleY) || 1));
+          const totSz = Math.abs((values.scaleZ ?? 1) * (Number(mapped?.scaleZ) || 1));
           const mapKey = mapped ? [
             mapped.model, mapped.offsetX??0, mapped.offsetY??0, mapped.offsetZ??0,
             mapped.rotX??0, mapped.rotY??0, mapped.rotZ??0,
             mapped.scaleX??1, mapped.scaleY??1, mapped.scaleZ??1,
-            mapped.showBounds!==false?1:0
+            mapped.showBounds!==false?1:0,
+            tileRepeat ? `t:${tileSize}:${clean(totSx)}:${clean(totSy)}:${clean(totSz)}` : "t:0"
           ].join(",") : "";
-          const stamp = modelName + ":" + (model?.version??model?.build?.mtimeMs??"missing") + (mapKey ? "|m:" + mapKey : "");
+          const stamp = modelName + ":" + (model?.version??model?.build?.mtimeMs??"missing") + (mapKey ? "|m:" + mapKey : "") + "|s:" + spriteName + ":" + spriteVer + "|b:" + boxKey + "|w:" + wire;
           if (stamp!==entry.stamp) {
             if (snap.source===entry) snap.cancel();
             entry.stamp=stamp;
             entry.visual.userData.resource=null;
+            disposeOwned(entry);
             overlays.remove(entry);
             if (mapped?.model && model) {
               entry.visual.clear();
@@ -254,15 +438,24 @@ export function createScene(host,props,setMode,report,hud,marker) {
               holder.scale.set(Number(mapped.scaleX)||1, Number(mapped.scaleY)||1, Number(mapped.scaleZ)||1);
               entry.visual.add(holder);
               if (mapped.showBounds !== false) {
-                entry.visual.add(mappedBoxWire.clone());
+                const wireBox = mappedBoxWire.clone();
+                if (boxInfo) {
+                  wireBox.scale.set(boxInfo.w/32, boxInfo.h/32, boxInfo.d/32);
+                  wireBox.position.set(boxInfo.cx, boxInfo.cy, boxInfo.cz);
+                }
+                entry.visual.add(wireBox);
               }
               assets.attach(holder, model, versions, () => {
+                if (tileRepeat) {
+                  disposeOwned(entry);
+                  entry.tileOwned = applyBoxTileUv(holder, totSx, totSy, totSz, tileSize);
+                }
                 entry.visual.userData.loaded = holder.userData.loaded;
                 entry.visual.userData.uniqueLocalVertices = holder.userData.uniqueLocalVertices;
                 overlays.sync(entry, props.current.colliders);
-              });
+              }, !!p.wireframe);
             } else {
-              assets.attach(entry.visual, model, versions, () => overlays.sync(entry, props.current.colliders));
+              assets.attach(entry.visual, model, versions, () => overlays.sync(entry, props.current.colliders), !!p.wireframe, spriteName, boxInfo);
             }
           }
           entry.bounds=model?.bounds;
@@ -327,7 +520,12 @@ export function createScene(host,props,setMode,report,hud,marker) {
     aspect=view?.visible && view.wview>0 && view.hview>0 ? view.wview/view.hview : width/height;
     if (previousSprites!==p.sprites) {
       versions=new Map(p.sprites.map(s=>[s.name,s.mtime]));
+      spriteMeta=new Map(p.sprites.map(s=>[s.name,s]));
       previousSprites=p.sprites;
+    }
+    if (previousObjects!==p.objects) {
+      objectSprites=new Map((p.objects??[]).map(o=>[o.name,o.spriteName||""]));
+      previousObjects=p.objects;
     }
     if (extent!==width+"x"+height) {
       extent=width+"x"+height;
@@ -533,7 +731,19 @@ export function createScene(host,props,setMode,report,hud,marker) {
     if (event.button===2 && snap.dragging) {event.preventDefault();stopInput();}
   }
   function lostCapture() {if (snap.dragging) stopInput();}
-  function changed() {if (originSet) saveCamera(); request();}
+  function changed() {
+    if (isOrtho && !aligning) {
+      const curDir=ortho.position.clone().sub(orbit.target).normalize();
+      if (curDir.lengthSq()>1e-6 && curDir.dot(orthoDir)<0.9999) {
+        aligning=true;
+        switchToPerspective(curDir);
+        orbit.update();
+        aligning=false;
+      }
+    }
+    if (originSet) saveCamera();
+    request();
+  }
   function focus(all=false) {if (!preview) fit(all?null:selected?.visual);}
   function wheel(event) {if (active) event.preventDefault();}
   transform.addEventListener("dragging-changed",beginDrag);
@@ -550,7 +760,7 @@ export function createScene(host,props,setMode,report,hud,marker) {
   window.addEventListener("keydown",keyDown,true);
   window.addEventListener("keyup",keyUp);
   window.addEventListener("blur",stopInput);
-  return {update,focus,dispose(){
+  return {update,focus,alignAxis,toggleOrtho,dispose(){
     dead=true;
     stopInput();
     cancelAnimationFrame(frame);

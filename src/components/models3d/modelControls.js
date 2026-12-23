@@ -31,7 +31,7 @@ function guides(scene) {
 
 export function bindModelControls(view,editor,hud,toolRef) {
   const {model,selection,part,setSelection,change}=editor;
-  const {scene,camera,canvas,controls,objects,request}=view;
+  const {scene,canvas,controls,objects,request}=view;
   const {parts}=model;
   const {editing,kind}=selection;
   const cages=new Map();
@@ -55,7 +55,7 @@ export function bindModelControls(view,editor,hud,toolRef) {
     modal.delta=modal.operation.update(mouse);
     modal.dirty=true;
     hud.textContent=modal.delta.hud;
-    guide.show(modal.delta.guide,modal.target.pivot,camera.far/2);
+    guide.show(modal.delta.guide,modal.target.pivot,view.camera.far/2);
     request();
   }
   function start(mode) {
@@ -68,7 +68,7 @@ export function bindModelControls(view,editor,hud,toolRef) {
     controls.enabled=false;
     press=null;
     const normal=mode==="e" ? extrusionNormal(parts[part],selection) : null;
-    modal={target,mode,topology,operation:createTransform(target,mode,camera,rect,{...mouse},normal),
+    modal={target,mode,topology,operation:createTransform(target,mode,view.camera,rect,{...mouse},normal),
       preview:topology ? topologyPreview(view,cage,parts[part],part,selection,mode) : beginPreview(target,objects,cages)};
     hud.dataset.mode=mode;
     canvas.style.cursor="crosshair";
@@ -171,7 +171,7 @@ export function bindModelControls(view,editor,hud,toolRef) {
     press=null;
     if (event.target!==canvas || modal) return;
     const rect=pointer(event);
-    choose(pick(camera,objects,cage,selection,mouse,rect),event.shiftKey);
+    choose(pick(view.camera,objects,cage,selection,mouse,rect),event.shiftKey);
   }
   function cancel() {press=null;finish();}
   function wheel(event) {

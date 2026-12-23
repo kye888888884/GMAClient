@@ -2,6 +2,7 @@ import * as THREE from "three";
 import { decodeGmvb, GMVB_STRIDE } from "../../shared/gmvbCodec";
 import { spriteTexture } from "../models3d/spriteTextures";
 import { drawFloorLayer } from "./floor";
+import { isSpatial } from "./instances";
 import { uniqueLocalVertices } from "./vertexSnap";
 
 export function makeFloor(width,height) {
@@ -20,6 +21,7 @@ export function makeFloor(width,height) {
   const identity = (x,y)=>({x,y});
   let last = [], previousRevision, previousTiles;
   function update({floorLayers,tilesets,image,revision,abgrToCss},show) {
+    plane.visible=!!show;
     const layers = floorLayers.filter(l=>l.resourceType==="GMRBackgroundLayer" || l.resourceType==="GMRTileLayer");
     if (show && (revision!==previousRevision || previousTiles!==tilesets || last.length!==layers.length ||
         layers.some((layer,i)=>layer!==last[i]))) {
@@ -80,8 +82,11 @@ function decodeMesh(sm,cache,versions,draw,report,revision) {
 // Geometry, materials and textures belong to the viewport, never to individual props.
 export function sceneAssets(draw,report) {
   const cache=new Map();
+  const spriteTextures=new Map();
+  const spriteMaterials=new Map();
   const abort=new AbortController();
-  const placeholder=new THREE.Mesh(new THREE.BoxGeometry(24,24,24),
+  const unitBoxGeo=new THREE.BoxGeometry(32,32,32);
+  const placeholder=new THREE.Mesh(unitBoxGeo,
     new THREE.MeshBasicMaterial({wireframe:true,color:0xffa86a}));
   const cameraBody=new THREE.Mesh(new THREE.BoxGeometry(18,18,14),new THREE.MeshBasicMaterial({color:0xffc365}));
   function releaseResource(resource) {
@@ -118,18 +123,43 @@ export function sceneAssets(draw,report) {
     }
     return cache.get(model.name).promise;
   }
-  function attach(root,model,versions,onReady) {
+  function attach(root,model,versions,onReady,wireframe=false,spriteName="",boxInfo=null) {
     root.clear();
     root.userData.loaded=false;
     root.userData.uniqueLocalVertices=null;
-    root.add(placeholder.clone());
-    if (!model) return;
+    const applyBox=(mesh)=>{
+      if (!boxInfo) return mesh;
+      mesh.scale.set(boxInfo.w/32,boxInfo.h/32,boxInfo.d/32);
+      mesh.position.set(boxInfo.cx,boxInfo.cy,boxInfo.cz);
+      return mesh;
+    };
+    if (!model) {
+      if (!wireframe && spriteName) {
+        const version=versions.get(spriteName)??0;
+        const matKey=spriteName+":"+version;
+        let material=spriteMaterials.get(matKey);
+        if (!material) {
+          const map=spriteTexture(spriteTextures,spriteName,0,false,version,draw,report).texture;
+          material=new THREE.MeshLambertMaterial({map,side:THREE.DoubleSide,alphaTest:0.01});
+          spriteMaterials.set(matKey,material);
+        }
+        root.add(applyBox(new THREE.Mesh(unitBoxGeo,material)));
+      } else {
+        root.add(applyBox(placeholder.clone()));
+      }
+      return;
+    }
+    root.add(applyBox(placeholder.clone()));
     const resource=template(model,versions);
     root.userData.resource=resource;
     resource.then(data=>{
       if (abort.signal.aborted || !root.parent || root.userData.resource!==resource || !data) return;
       root.clear();
-      for (const mesh of data.meshes) root.add(mesh.clone());
+      for (const mesh of data.meshes) {
+        const clone=mesh.clone();
+        if (clone.material) clone.material.wireframe=wireframe;
+        root.add(clone);
+      }
       root.userData.uniqueLocalVertices=data.vertices;
       root.userData.loaded=true;
       onReady();
@@ -141,7 +171,12 @@ export function sceneAssets(draw,report) {
     const release=m=>{m.geometry.dispose();m.material.dispose();};
     for (const resource of cache.values()) releaseResource(resource);
     cache.clear();
-    release(placeholder);
+    for (const mat of spriteMaterials.values()) mat.dispose();
+    spriteMaterials.clear();
+    for (const tex of spriteTextures.values()) tex.dispose();
+    spriteTextures.clear();
+    placeholder.material.dispose();
+    unitBoxGeo.dispose();
     release(cameraBody);
   }
   return {attach,dispose,retain,cameraBody};
@@ -159,10 +194,16 @@ export function colliderOverlays(world) {
     entry.overlay=null;
   }
   const rotation=new THREE.Matrix4();
-  function transform({root,visual,cam,overlay,bounds}) {
+  function transform({root,visual,cam,overlay,bounds,instance}) {
     if (cam) return;
-    visual.matrix.makeScale(root.scale.x,root.scale.y,root.scale.z)
-      .multiply(rotation.makeRotationFromQuaternion(root.quaternion)).setPosition(root.position);
+    if (isSpatial(instance)) {
+      // GM matrix_build applies world-axis scale after rotation for obj_gma_3d_prop.
+      visual.matrix.makeScale(root.scale.x,root.scale.y,root.scale.z)
+        .multiply(rotation.makeRotationFromQuaternion(root.quaternion)).setPosition(root.position);
+    } else {
+      // Regular GameMaker objects apply image_xscale/image_yscale before image_angle (T * R * S).
+      visual.matrix.compose(root.position,root.quaternion,root.scale);
+    }
     visual.matrixWorldNeedsUpdate=true;
     if (!overlay) return;
     if (overlay.box) {

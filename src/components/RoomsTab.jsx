@@ -12,6 +12,7 @@ import { useTabEffect } from "../utils/tabActivity";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { lazyPanel } from "./lazyPanel";
 import { ObjectModelMappingInspector, Palette3D, SpatialInspector } from "./room3d/Room3DFields";
+import RoomInstanceVariablesPanel from "./RoomInstanceVariablesPanel";
 import { modelBuiltEvent, modelVersion } from "./models3d/buildEvents";
 import ModelPreviewThumb from "./models3d/ModelPreviewThumb";
 import { drawFloorLayer } from "./room3d/floor";
@@ -6207,7 +6208,15 @@ export default function RoomsTab({ active, flushRef }) {
     });
   };
 
-  const renderPaletteResourceTree = (items, folders, renderIcon, onSelectItem, isSelected) => {
+  const openObjectTab = (objectName) => {
+    if (!objectName) return;
+    window.dispatchEvent(new CustomEvent("gma-open-resource", { detail: { tab: "objects", name: objectName } }));
+  };
+  const openModelTab = (modelName) => {
+    if (!modelName) return;
+    window.dispatchEvent(new CustomEvent("gma-open-resource", { detail: { tab: "models3d", name: modelName } }));
+  };
+  const renderPaletteResourceTree = (items, folders, renderIcon, onSelectItem, isSelected, onDoubleClickItem) => {
     const search = paletteSearch.trim().toLocaleLowerCase();
     const filteredItems = (Array.isArray(items) ? items : []).filter((item) => {
       if (!search) return true;
@@ -6230,9 +6239,10 @@ export default function RoomsTab({ active, flushRef }) {
           key={`${item.name}:${folderPath}`}
           type="button"
           onClick={() => onSelectItem(item)}
+          onDoubleClick={onDoubleClickItem ? () => onDoubleClickItem(item) : undefined}
           className={`flex h-8 w-full items-center gap-2 border-l-2 text-left ${isSelected(item) ? "border-[#36A364] bg-[#303D36]" : "border-transparent hover:bg-[#2D2D2D]"}`}
           style={indent(depth)}
-          title={`${item.name} · ${folderPath || "(루트)"}`}
+          title={`${item.name} · ${folderPath || "(루트)"}${onDoubleClickItem ? " · 더블클릭하여 열기" : ""}`}
         >
           {renderIcon(item)}
           <span className={`min-w-0 flex-1 truncate text-[10px] ${search && String(item.name).toLocaleLowerCase().includes(search) ? "font-bold text-[#DFF5E5]" : "text-[#DCDCDC]"}`}>
@@ -6503,8 +6513,7 @@ export default function RoomsTab({ active, flushRef }) {
                 <div role="group" aria-label="룸 보기" className="flex shrink-0 rounded border border-[#494949] bg-[#202020] p-0.5">
                   {[
                     ["XY","2D",zUp?"GameMaker 룸 · XY 평면도 · 오른쪽 +X, 아래 +Y":"GameMaker 룸 · XY 정면도 · 오른쪽 +X, 아래 +Y"],
-                    ...(hasSpatialRoom || projection ? zUp ? [["XZ","XZ 정면","오른쪽 +X, 아래 −Z"],["YZ","YZ 측면","오른쪽 +Y, 아래 −Z"]] : [["XZ","XZ 평면","위에서 보기 · 오른쪽 +X, 아래 −Z"],["YZ","YZ 측면","옆에서 보기 · 오른쪽 −Z, 아래 +Y"]] : []),
-                    ["3D","3D View","3D 원근 보기"]
+                    ["3D","3D View","3D 원근 / 직교 보기"]
                   ].map(([id,text,title])=><button type="button" key={id} aria-pressed={roomView===id} title={title}
                     className="whitespace-nowrap rounded px-2 py-1.5 text-[11px] text-[#bbb] aria-pressed:bg-[#2b5943] aria-pressed:text-[#bef5d3]"
                     onClick={()=>switchRoomView(id)}>{text}{id==="XY" && <span className="ml-1">XY</span>}</button>)}
@@ -6598,7 +6607,7 @@ export default function RoomsTab({ active, flushRef }) {
                     <RoomViewport3D key={selectedName} active={active} draft={draft} models={models3d}
                       objectMappings={objectMappings3d}
                       gameView={detail?.viewSettings?.enableViews ? detail.views?.[0] : null}
-                      sprites={spriteItems} selected={selectedInstanceName} placement={layer3d && placement3d}
+                      sprites={spriteItems} objects={objectItems} selected={selectedInstanceName} placement={layer3d && placement3d}
                       grid={gridSettings} snap={snapEnabled} initialCamera={camera3d.current}
                       onPlane={floorPlane=>commitDraft({...draftRef.current,floorPlane})}
                       onCamera={cameraChanged} onSelect={spatialPick} onPlace={placeSpatial} onEdit={editSpatial}
@@ -6625,6 +6634,21 @@ export default function RoomsTab({ active, flushRef }) {
                     onPointerMove={onCanvasPointerMove}
                     onPointerUp={onCanvasPointerUp}
                     onPointerCancel={onCanvasPointerUp}
+                    onDoubleClick={(event) => {
+                      if (view3d || placement3d || placementObjectName || paletteGraphic) return;
+                      if (!autoSelectInstances && selectedLayer?.resourceType !== "GMRInstanceLayer") return;
+                      const rect = canvasRef.current?.getBoundingClientRect();
+                      if (!rect) return;
+                      const world = screenToWorld(event.clientX - rect.left, event.clientY - rect.top);
+                      const hit = findInstanceAtWorld(world);
+                      const inst = hit?.instance;
+                      if (!inst?.objectId?.name) return;
+                      setSelectedLayerName(hit.layerName);
+                      if (hit.layerUid) setSelectedLayerUid(hit.layerUid);
+                      setSelectedInstanceName(inst.name);
+                      setSelectedInstanceIds([inst.name]);
+                      openObjectTab(inst.objectId.name);
+                    }}
                     onPointerLeave={() => {
                       setHoverScreen(null);
                       setCanvasHoverCursor("default");
@@ -6788,6 +6812,11 @@ export default function RoomsTab({ active, flushRef }) {
                                 key={instance.name}
                                 data-instance-order-index={index}
                                 onPointerDown={(event) => startInstanceOrderDrag(event, instance.name, index)}
+                                onDoubleClick={(event) => {
+                                  event.stopPropagation();
+                                  openObjectTab(objectName);
+                                }}
+                                title="더블클릭: 오브젝트 탭에서 열기"
                                 onLostPointerCapture={() => {
                                   if (!instanceOrderDragRef.current?.isDropping) cancelInstanceOrderDrag();
                                 }}
@@ -7165,7 +7194,7 @@ export default function RoomsTab({ active, flushRef }) {
                           </div>
                           {palette3dTab === "models" ? (
                             <Palette3D models={models3d} runtime={runtime3d} placement={placement3d} upAxis={draft?.upAxis}
-                              choose={value=>{setPlacement3d(value);setPlacementObjectName("");}} search={paletteSearch}/>
+                              choose={value=>{setPlacement3d(value);setPlacementObjectName("");}} onOpenModel={openModelTab} search={paletteSearch}/>
                           ) : (
                             renderPaletteResourceTree(
                               objectItems,
@@ -7183,7 +7212,8 @@ export default function RoomsTab({ active, flushRef }) {
                                 setPlacementObjectName("");
                                 setPlacement3d((current) => current?.object === object.name ? null : { object: object.name });
                               },
-                              (object) => placement3d?.object === object.name
+                              (object) => placement3d?.object === object.name,
+                              (object) => openObjectTab(object.name)
                             )
                           )}
                         </div>
@@ -7198,7 +7228,8 @@ export default function RoomsTab({ active, flushRef }) {
                             setSelectedPaletteAsset(null);
                             setPlacementObjectName((current) => current === object.name ? "" : object.name);
                           },
-                          (object) => placementObjectName === object.name
+                          (object) => placementObjectName === object.name,
+                          (object) => openObjectTab(object.name)
                         )
                       )}
 
@@ -7461,6 +7492,13 @@ export default function RoomsTab({ active, flushRef }) {
                                   models={models3d}
                                   onSave={saveObjectMapping3d}
                                   disabled={selectedInstance.frozen || selectedLayer?.hierarchyFrozen}
+                                />
+                              )}
+                              {!isSpatial(selectedInstance) && selectedInstance.objectId?.name && (
+                                <RoomInstanceVariablesPanel
+                                  instance={selectedInstance}
+                                  disabled={selectedInstance.frozen || selectedLayer?.hierarchyFrozen}
+                                  onChangeProperties={(properties) => updateSelectedInstance({ properties })}
                                 />
                               )}
                               <div className="mt-1.5 flex gap-1.5">

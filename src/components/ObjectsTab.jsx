@@ -3,12 +3,13 @@ import { resourceItems } from "../utils/resourceItems";
 import { useTabEffect } from "../utils/tabActivity";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Box, RefreshCw, Save, Settings, WandSparkles, X } from "lucide-react";
+import { Box, RefreshCw, Save, Settings, SlidersHorizontal, WandSparkles, X } from "lucide-react";
 import ResourceExplorerTree, { ResourceExplorerDialog, resourceNameError } from "./ResourceExplorerTree";
 import ResourceTreePicker from "./ResourceTreePicker";
 import GmObjectEventIcon from "./GmObjectEventIcon";
 import AddObjectEventModal from "./AddObjectEventModal";
 import GmObjectAiPanel from "./GmObjectAiPanel";
+import ObjectVariablesPanel from "./ObjectVariablesPanel";
 import PanelResizeHandle from "./PanelResizeHandle";
 import { GmGmlEditor } from "./GmGmlEditor";
 import CodeEditorSettingsPanel from "./CodeEditorSettingsPanel";
@@ -44,7 +45,7 @@ function ObjectExplorerThumbnail({ item }) {
 const renderItemIcon = (item) => <ObjectExplorerThumbnail item={item} />;
 const renderItemMeta = (item) => <span className="mr-2 shrink-0 rounded-[2px] border border-[#4B505E] bg-[#303440] px-1.5 text-[9px] text-[#C3C9DC]">{item.eventCount ?? 0}</span>;
 
-export default function ObjectsTab({ active }) {
+export default function ObjectsTab({ active, openRequest }) {
   const [items, setItems] = useState([]);
   const [folders, setFolders] = useState([]);
   const [selectedName, setSelectedName] = useState("");
@@ -54,6 +55,9 @@ export default function ObjectsTab({ active }) {
   const [detailLoading, setDetailLoading] = useState(false);
   const [eventLoading, setEventLoading] = useState(false);
   const [selectedEvent, setSelectedEvent] = useState(null);
+  const [showVariables, setShowVariables] = useState(false);
+  const [variableCount, setVariableCount] = useState(null);
+  const variablesFlushRef = useRef(null);
   const [code, setCode] = useState("");
   const [originalCode, setOriginalCode] = useState("");
   const [saving, setSaving] = useState(false);
@@ -331,16 +335,42 @@ export default function ObjectsTab({ active }) {
   const switchObject = async (name) => {
     if (name === selectedName) return true;
     if (!await flushCode()) return false;
+    if (variablesFlushRef.current && !await variablesFlushRef.current()) return false;
     setSelectedEvent(null);
+    setShowVariables(false);
+    setVariableCount(null);
     setSelectedName(name);
     return true;
   };
 
+  const handledOpenNonceRef = useRef(null);
+  useEffect(() => {
+    if (!openRequest?.name || !openRequest?.nonce) return;
+    if (handledOpenNonceRef.current === openRequest.nonce) return;
+    if (!items.some((item) => item.name === openRequest.name)) return;
+    handledOpenNonceRef.current = openRequest.nonce;
+    void switchObject(openRequest.name).then((ok) => {
+      if (ok) {
+        const target = items.find((item) => item.name === openRequest.name);
+        if (target?.folderPath) explorerRef.current?.expandFolderPath(target.folderPath);
+      }
+    });
+  }, [openRequest, items]);
+
   const switchEvent = async (event) => {
-    if (event.fileName === selectedEvent?.fileName) return;
+    if (!showVariables && event.fileName === selectedEvent?.fileName) return;
     if (!await flushCode()) return false;
+    if (showVariables && variablesFlushRef.current && !await variablesFlushRef.current()) return false;
+    setShowVariables(false);
     setEventLoading(true);
     setSelectedEvent(event);
+  };
+
+  const openVariables = async () => {
+    if (showVariables) return;
+    if (!await flushCode()) return false;
+    setSelectedEvent(null);
+    setShowVariables(true);
   };
 
   const nameError = create ? resourceNameError(create.name, items, "오브젝트") : "";
@@ -586,6 +616,7 @@ export default function ObjectsTab({ active }) {
         ? { ...item, eventCount: Math.max(0, Number(item.eventCount || 0)) + 1 }
         : item
     ));
+    setShowVariables(false);
     setSelectedEvent(optimisticEvent);
     setCode(optimisticCode);
     setOriginalCode(optimisticCode);
@@ -846,6 +877,23 @@ export default function ObjectsTab({ active }) {
                       </div>
                     </div>
                     <div className="space-y-1">
+                      <div
+                        className={`group flex h-8 items-stretch overflow-hidden rounded-[3px] border-l-2 ${showVariables ? "border-[#36A364] bg-[#303D36]" : "border-transparent hover:bg-[#2D2D2D]"}`}
+                      >
+                        <button
+                          type="button"
+                          className="box-border flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 px-2.5 py-2 text-left"
+                          onClick={() => void openVariables()}
+                        >
+                          <SlidersHorizontal size={14} className="shrink-0 text-[#5CD68D]" />
+                          <span className="truncate text-[11px] text-[#DCDCDC]">정의된 변수</span>
+                          {(variableCount ?? detail.variableCount ?? 0) > 0 && (
+                            <span className="ml-auto shrink-0 rounded-[2px] border border-[#3E5C4A] bg-[#24382C] px-1.5 text-[9px] text-[#9FDDB6]">
+                              {variableCount ?? detail.variableCount}
+                            </span>
+                          )}
+                        </button>
+                      </div>
                       {sortObjectEvents(detail.eventList || []).map((event) => (
                         <div
                           key={event.fileName}
@@ -892,7 +940,16 @@ export default function ObjectsTab({ active }) {
             />
 
             <section className="relative flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[#202020]">
-              {selectedEvent ? (
+              {showVariables ? (
+                <ObjectVariablesPanel
+                  key={selectedName}
+                  objectName={selectedName}
+                  sprites={sprites}
+                  flushRef={variablesFlushRef}
+                  onCountChange={setVariableCount}
+                  showNotice={showNotice}
+                />
+              ) : selectedEvent ? (
                 <>
                   <header className="flex h-12 shrink-0 items-center gap-2 border-b border-[#141414] px-3">
                     <div className="min-w-0">

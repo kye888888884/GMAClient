@@ -342,7 +342,9 @@ export function registerModels3d(app, { projectRoot, requireProjectYyp, getProje
         scaleX: finiteOr(entry.scaleX, 1) || 1,
         scaleY: finiteOr(entry.scaleY, 1) || 1,
         scaleZ: finiteOr(entry.scaleZ, 1) || 1,
-        showBounds: entry.showBounds !== false
+        showBounds: entry.showBounds !== false,
+        tileRepeat: entry.tileRepeat === true,
+        tileSize: Math.max(1, finiteOr(entry.tileSize, 16))
       };
     }
     const dest = file(objectMappingsPath);

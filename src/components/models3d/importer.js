@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { parseSmf } from "./smfParser.ts";
+import { parseSmfPackage } from "./smfParser.ts";
 
 const extension = name => name.split(".").pop().toLowerCase();
 const formats = ["glb","gltf","obj","fbx","smf","blend"];
@@ -34,14 +34,50 @@ export async function readArchive(model) {
 }
 
 function smfMeshes(buffer) {
-  return parseSmf(buffer).map(({ name, ...arrays }) => {
+  const pkg = parseSmfPackage(buffer);
+  const embedded = new Set(pkg.textures.map(t => t.name));
+  const embeddedLower = new Set(pkg.textures.map(t => t.name.toLowerCase()));
+  return pkg.meshes.map(({ name, texture, ...arrays }) => {
     const geometry = new THREE.BufferGeometry();
     for (const [key,array] of Object.entries(arrays)) {
       geometry.setAttribute(key, new THREE.BufferAttribute(array, key === "uv" ? 2 : key === "color" ? 4 : 3));
     }
     if (!arrays.normal.some(Boolean)) geometry.computeVertexNormals();
-    return {name,geometry};
+    const hasEmbedded = !!texture && (embedded.has(texture) || embeddedLower.has(texture.toLowerCase()));
+    return {name,...(texture ? {texture} : {}),...(hasEmbedded ? {embeddedTexture:true} : {}),geometry};
   });
+}
+
+export async function extractSmfTextures(files) {
+  const main = files?.[0];
+  if (!main || extension(main.name) !== "smf") return [];
+  return parseSmfPackage(await main.arrayBuffer()).textures;
+}
+
+export function smfTextureToPng(texture, maxSize = 2048) {
+  const { width, height, rgba } = texture;
+  const src = document.createElement("canvas");
+  src.width = width;
+  src.height = height;
+  const srcCtx = src.getContext("2d");
+  if (!srcCtx) throw new Error("2D 캔버스를 생성할 수 없습니다.");
+  const imageData = new ImageData(new Uint8ClampedArray(rgba), width, height);
+  srcCtx.putImageData(imageData, 0, 0);
+  if (width <= maxSize && height <= maxSize) {
+    return { width, height, dataUrl: src.toDataURL("image/png") };
+  }
+  const scale = maxSize / Math.max(width, height);
+  const outW = Math.max(1, Math.round(width * scale));
+  const outH = Math.max(1, Math.round(height * scale));
+  const dst = document.createElement("canvas");
+  dst.width = outW;
+  dst.height = outH;
+  const dstCtx = dst.getContext("2d");
+  if (!dstCtx) throw new Error("2D 캔버스를 생성할 수 없습니다.");
+  dstCtx.imageSmoothingEnabled = true;
+  dstCtx.imageSmoothingQuality = "high";
+  dstCtx.drawImage(src, 0, 0, outW, outH);
+  return { width: outW, height: outH, dataUrl: dst.toDataURL("image/png") };
 }
 
 function extract(root) {

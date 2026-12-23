@@ -60,7 +60,8 @@ function nearPointer(bounds,matrix,x,y,hw,hh,clip) {
   return x>=left-radius && x<=right+radius && y>=top-radius && y<=bottom+radius;
 }
 
-export function createVertexSnap({canvas,camera,world,entries,hud,marker,updateVisual,request}) {
+export function createVertexSnap({canvas,camera,cameraRef,world,entries,hud,marker,updateVisual,request}) {
+  const activeCamera = () => cameraRef ? cameraRef.current : camera;
   const view=new THREE.Matrix4(), mvp=new THREE.Matrix4(), clip=new THREE.Vector4();
   const point=new THREE.Vector3(), cursor=new THREE.Vector2(Infinity,Infinity);
   let source=null, drag=null, held=false, pending=false;
@@ -73,8 +74,9 @@ export function createVertexSnap({canvas,camera,world,entries,hud,marker,updateV
     const rect=canvas.getBoundingClientRect();
     const x=cursor.x-rect.left, y=cursor.y-rect.top, hw=rect.width/2, hh=rect.height/2;
     if (x<0 || x>rect.width || y<0 || y>rect.height) return false;
-    camera.updateMatrixWorld();
-    view.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse).multiply(world.matrixWorld);
+    const cam=activeCamera();
+    cam.updateMatrixWorld();
+    view.multiplyMatrices(cam.projectionMatrix,cam.matrixWorldInverse).multiply(world.matrixWorld);
     let best=radius*radius, depth=Infinity, found=false, mx=0, my=0;
     for (const entry of drag ? entries.values() : [source]) {
       if (drag && entry===source) continue;

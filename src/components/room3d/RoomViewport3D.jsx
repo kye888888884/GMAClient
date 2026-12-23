@@ -1,26 +1,30 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import { Focus, Move3d, Rotate3d, Scaling, Camera, Layers, Box } from "lucide-react";
+import { Focus, Frame, Move3d, Rotate3d, Scaling, Camera, Layers, Box } from "lucide-react";
 import { createScene } from "./createScene";
 import { isCamera } from "./instances";
+import AxisGizmo from "./AxisGizmo";
 
 export default function RoomViewport3D(props) {
   const [mode,setMode]=useState("translate");
   const [reference,setReference]=useState(true);
+  const [wireframe,setWireframe]=useState(false);
   const [colliders,setColliders]=useState(false);
   const plane=props.draft.floorPlane;
   const zUp=props.draft.upAxis==="+Z";
   const [showCamera,setShowCamera]=useState(false);
   const [error,setError]=useState("");
   const host=useRef(null), scene=useRef(null), current=useRef(null);
-  const hud=useRef(null), marker=useRef(null);
+  const hud=useRef(null), marker=useRef(null), gizmo=useRef(null);
+  const [projection,setProjection]=useState({ortho:false,axis:null});
   const available=props.draft.layers.some(layer=>layer.visible!==false && layer.instances?.some(isCamera));
   const preview=available && showCamera;
   const selectedCamera=props.draft.layers.some(l=>l.instances?.some(i=>i.name===props.selected && isCamera(i)));
   const activeMode=selectedCamera && mode==="scale" ? "translate" : mode;
-  current.current={...props,mode:activeMode,reference,colliders,preview};
+  current.current={...props,mode:activeMode,reference,colliders,wireframe,preview};
   useLayoutEffect(()=>{
+    setProjection({ortho:false,axis:null});
     try {
-      const view=createScene(host.current,current,setMode,setError,hud.current,marker.current);
+      const view=createScene(host.current,current,setMode,setError,hud.current,marker.current,gizmo,setProjection);
       scene.current=view;
       return ()=>{scene.current=null;view.dispose();};
     } catch (err) {setError("WebGL 2를 시작할 수 없습니다. "+err.message);}
@@ -41,6 +45,8 @@ export default function RoomViewport3D(props) {
           title={id===(zUp?"XY":"XZ") ? "Floor ("+id+") · 수평 바닥" : "Backdrop ("+id+") · 수직 배경"}
           aria-pressed={plane===id} onClick={()=>{if (plane!==id) props.onPlane(id);}}>{id}</button>)}
       </div>
+      <button type="button" className={button} aria-pressed={wireframe} onClick={()=>setWireframe(!wireframe)}
+        title="와이어프레임으로 표시"><Frame size={13}/>Wireframe</button>
       <button type="button" className={button} aria-pressed={colliders} onClick={()=>setColliders(!colliders)}
         title="충돌 범위 표시 · 초록 AABB / 청록 Mesh"><Box size={13}/>Colliders</button>
       <button type="button" className={button} aria-pressed={preview} disabled={!available} onClick={()=>setShowCamera(!preview)}
@@ -48,6 +54,15 @@ export default function RoomViewport3D(props) {
     </header>
     <div className="relative min-h-0 flex-1 overflow-hidden">
       <div ref={host} className="absolute inset-0"/>
+      {!preview && (
+        <AxisGizmo
+          ref={gizmo}
+          zUp={zUp}
+          projection={projection}
+          onSelectAxis={(axis)=>scene.current?.alignAxis(axis)}
+          onToggleOrtho={()=>scene.current?.toggleOrtho()}
+        />
+      )}
       <div ref={hud} hidden className="pointer-events-none absolute left-3 top-3 rounded bg-[#15191df0] px-3 py-2 text-[11px] text-[#ffdf85]">
         Vertex Snap (V): 기준 정점을 클릭해 대상 정점으로 드래그
       </div>

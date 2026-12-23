@@ -22,6 +22,7 @@ function ProjectHub({ initial, onCancel }) {
   const [projectPath, setPath] = useState("");
   const [parentDir, setParent] = useState("");
   const [projectName, setName] = useState("");
+  const [upAxis, setUpAxis] = useState("+Z");
   const [include3dRuntime, setRuntime] = useState(false);
   const [error, setError] = useState(initial.startupError);
   const [busy, setBusy] = useState("");
@@ -87,7 +88,7 @@ function ProjectHub({ initial, onCancel }) {
             <FolderField label="프로젝트 경로" value={projectPath} onChange={setPath} browse={browse} placeholder="폴더 또는 .yyp 파일 경로" />
             <button className="hub-action" disabled={!projectPath.trim()}>열기 <ArrowRight size={15}/></button>
           </form>
-          <form onSubmit={e => { e.preventDefault(); activate("create", { projectName: projectName.trim(), parentDir: parentDir.trim(), include3dRuntime }); }}>
+          <form onSubmit={e => { e.preventDefault(); activate("create", { projectName: projectName.trim(), parentDir: parentDir.trim(), include3dRuntime, upAxis }); }}>
             <h2><FolderPlus/>새 프로젝트 만들기</h2>
             <label className="hub-field">프로젝트 이름
               <input required value={projectName} onChange={e => setName(e.target.value)} placeholder="영문, 숫자, 밑줄" spellCheck={false} />
@@ -97,6 +98,12 @@ function ProjectHub({ initial, onCancel }) {
               <input type="checkbox" checked={include3dRuntime} onChange={e => setRuntime(e.target.checked)} />
               <Box size={15}/>GMA 3D 런타임 포함
             </label>
+            {include3dRuntime && <label>높이 축
+              <select className="field" value={upAxis} onChange={e=>setUpAxis(e.target.value)}>
+                <option value="+Z">+Z 위 · XY 바닥 (기본)</option>
+                <option value="-Y">−Y 위 · XZ 바닥 (기존)</option>
+              </select>
+            </label>}
             <button className="hub-action" disabled={!projectName.trim() || !parentDir.trim()}>생성 후 열기 <ArrowRight size={15}/></button>
           </form>
         </div>

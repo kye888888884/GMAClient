@@ -8,6 +8,9 @@ import { spriteTexture } from "./spriteTextures";
 import { bindModelControls } from "./modelControls";
 import { displayPoint, gmSpace } from "./gmSpace";
 import { bindViewportNavigation } from "./viewportNavigation";
+import AxisGizmo from "../room3d/AxisGizmo";
+
+const rad = THREE.MathUtils.degToRad;
 
 function release(object, preserveGeometry = false) {
   object.removeFromParent();
@@ -15,15 +18,22 @@ function release(object, preserveGeometry = false) {
   object.material?.dispose();
 }
 
-function createView(host,zUp) {
+function createView(host,zUp,gizmoRef,onProjection) {
   const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
   const canvas = renderer.domElement;
   canvas.tabIndex = -1;
   host.appendChild(canvas);
-  const camera = new THREE.PerspectiveCamera(42, 1, 0.01, 100000);
-  camera.userData.zUp=zUp;
-  camera.up.set(0,zUp?0:1,zUp?1:0);
-  camera.position.set(70,zUp?-90:64,zUp?64:90);
+  const defaultUp = new THREE.Vector3(0,zUp?0:1,zUp?1:0);
+  const persp = new THREE.PerspectiveCamera(42, 1, 0.01, 100000);
+  persp.userData.zUp=zUp;
+  persp.up.copy(defaultUp);
+  persp.position.set(70,zUp?-90:64,zUp?64:90);
+  const ortho = new THREE.OrthographicCamera(-1,1,1,-1,-1e6,1e6);
+  ortho.userData.zUp=zUp;
+  ortho.up.copy(defaultUp);
+  let camera = persp;
+  let isOrtho = false, orthoAxis = null, orthoHalfHeight = 40, aligning = false;
+  const orthoDir = new THREE.Vector3();
   const controls = new OrbitControls(camera, canvas);
   const unbindNavigation = bindViewportNavigation(controls, canvas);
   const prevent = event=>event.preventDefault();
@@ -47,6 +57,101 @@ function createView(host,zUp) {
   const context = watchCanvasContext(canvas, () => { dirtySize = true; request(); });
   let radius = 24;
   const center = new THREE.Vector3();
+  function syncOrthoFrustum() {
+    const w = Math.max(1, Math.round(sizeRef.current.width));
+    const h = Math.max(1, Math.round(sizeRef.current.height));
+    const viewAspect = w / h;
+    ortho.left = -orthoHalfHeight * viewAspect;
+    ortho.right = orthoHalfHeight * viewAspect;
+    ortho.top = orthoHalfHeight;
+    ortho.bottom = -orthoHalfHeight;
+    ortho.updateProjectionMatrix();
+  }
+  function emitProjection() {
+    onProjection?.({ ortho: isOrtho, axis: orthoAxis });
+  }
+  function switchToPerspective(dirVec) {
+    if (!isOrtho) return;
+    const dist = Math.max(0.01, (orthoHalfHeight / Math.max(0.01, ortho.zoom)) / Math.tan(rad(persp.fov / 2)));
+    const d = dirVec ? dirVec.clone().normalize() : ortho.position.clone().sub(controls.target).normalize();
+    if (d.lengthSq() < 1e-6) d.set(0, 0, 1);
+    persp.up.copy(defaultUp);
+    persp.position.copy(controls.target).addScaledVector(d, dist);
+    persp.lookAt(controls.target);
+    camera = persp;
+    controls.object = persp;
+    isOrtho = false;
+    orthoAxis = null;
+    ortho.zoom = 1;
+    persp.updateProjectionMatrix();
+    emitProjection();
+  }
+  function alignAxis(axisId) {
+    const map = {
+      "+X": [1, 0, 0], "-X": [-1, 0, 0],
+      "+Y": [0, 1, 0], "-Y": [0, -1, 0],
+      "+Z": [0, 0, 1], "-Z": [0, 0, -1]
+    };
+    const raw = map[axisId];
+    if (!raw) return;
+    const viewDir = displayPoint(new THREE.Vector3(raw[0], raw[1], raw[2]), zUp).normalize();
+    const curDist = Math.max(0.01, camera.position.distanceTo(controls.target));
+    if (!isOrtho) {
+      orthoHalfHeight = curDist * Math.tan(rad(persp.fov / 2));
+    } else {
+      orthoHalfHeight = orthoHalfHeight / Math.max(0.01, ortho.zoom);
+    }
+    const up = defaultUp.clone();
+    if (Math.abs(viewDir.dot(up)) > 0.999) {
+      if (zUp) displayPoint(up.set(0, -1, 0), zUp);
+      else up.set(0, 0, axisId === "+Y" ? -1 : 1);
+      up.normalize();
+    }
+    aligning = true;
+    ortho.up.copy(up);
+    ortho.position.copy(controls.target).addScaledVector(viewDir, curDist);
+    ortho.lookAt(controls.target);
+    ortho.zoom = 1;
+    orthoDir.copy(viewDir);
+    camera = ortho;
+    controls.object = ortho;
+    isOrtho = true;
+    orthoAxis = axisId;
+    syncOrthoFrustum();
+    controls.update();
+    aligning = false;
+    emitProjection();
+    request();
+  }
+  function toggleOrtho() {
+    if (isOrtho) {
+      aligning = true;
+      switchToPerspective();
+      controls.update();
+      aligning = false;
+      request();
+      return;
+    }
+    const viewDir = camera.position.clone().sub(controls.target);
+    const curDist = Math.max(0.01, viewDir.length());
+    viewDir.normalize();
+    orthoHalfHeight = curDist * Math.tan(rad(persp.fov / 2));
+    aligning = true;
+    ortho.up.copy(camera.up);
+    ortho.position.copy(camera.position);
+    ortho.quaternion.copy(camera.quaternion);
+    ortho.zoom = 1;
+    orthoDir.copy(viewDir);
+    camera = ortho;
+    controls.object = ortho;
+    isOrtho = true;
+    orthoAxis = null;
+    syncOrthoFrustum();
+    controls.update();
+    aligning = false;
+    emitProjection();
+    request();
+  }
   function draw() {
     raf = 0;
     if (dead || !active || context.lost) return;
@@ -55,11 +160,13 @@ function createView(host,zUp) {
     if (dirtySize) {
       const dpr = Math.min(2,window.devicePixelRatio || 1);
       renderer.setDrawingBufferSize(Math.round(width),Math.round(height),dpr);
-      camera.aspect = width/height;
-      camera.updateProjectionMatrix();
+      persp.aspect = width/height;
+      persp.updateProjectionMatrix();
+      syncOrthoFrustum();
       dirtySize = false;
     }
     view.beforeDraw?.();
+    gizmoRef.current?.update(camera.quaternion);
     renderer.render(scene,camera);
   }
   function request() {
@@ -71,21 +178,36 @@ function createView(host,zUp) {
     request();
   });
   observer.observe(host);
-  controls.addEventListener("change",request);
+  const onControlChange = () => {
+    if (isOrtho && !aligning) {
+      const curDir = ortho.position.clone().sub(controls.target).normalize();
+      if (curDir.dot(orthoDir) < 0.9999) {
+        aligning = true;
+        switchToPerspective(curDir);
+        controls.update();
+        aligning = false;
+      }
+    }
+    request();
+  };
+  controls.addEventListener("change",onControlChange);
   function fit() {
+    aligning = true;
+    switchToPerspective();
     const aspect = Math.max(1,host.clientWidth) / Math.max(1,host.clientHeight);
-    const half = THREE.MathUtils.degToRad(camera.fov/2);
+    const half = THREE.MathUtils.degToRad(persp.fov/2);
     const distance = radius * 1.22 / Math.sin(Math.min(half,Math.atan(Math.tan(half)*aspect)));
     controls.target.copy(center);
-    camera.position.set(1,zUp?-1.4:1,zUp?1:1.4).normalize().multiplyScalar(distance).add(center);
-    camera.near = Math.max(0.000001,radius/2000);
-    camera.far = Math.max(1000,distance*500);
-    camera.updateProjectionMatrix();
+    persp.position.set(1,zUp?-1.4:1,zUp?1:1.4).normalize().multiplyScalar(distance).add(center);
+    persp.near = Math.max(0.000001,radius/2000);
+    persp.far = Math.max(1000,distance*500);
+    persp.updateProjectionMatrix();
     controls.update();
+    aligning = false;
     request();
   }
   const view = {
-    scene:world, request, fit, textures, controls, camera, canvas, objects:[],
+    scene:world, request, fit, alignAxis, toggleOrtho, textures, controls, get camera(){ return camera; }, canvas, objects:[],
     mouse:{x:host.clientWidth/2,y:host.clientHeight/2},
     get active(){ return active; },
     enable(value) {
@@ -105,7 +227,7 @@ function createView(host,zUp) {
     dispose() {
       dead = true;
       cancelAnimationFrame(raf);
-      controls.removeEventListener("change",request);
+      controls.removeEventListener("change",onControlChange);
       unbindNavigation();
       canvas.removeEventListener("wheel",prevent);
       controls.dispose();
@@ -125,11 +247,13 @@ function createView(host,zUp) {
 export default function Viewport({ active, meshes, name, materials, options, resetRef, spriteVersions, editor, toolRef }) {
   const zUp=editor.runtime?.upAxis==="+Z";
   const host = useRef(null), instance = useRef(null), last = useRef(null);
-  const hud = useRef(null);
+  const hud = useRef(null), gizmo = useRef(null);
   const [error,setError] = useState("");
+  const [projection,setProjection] = useState({ ortho:false, axis:null });
   useLayoutEffect(() => {
+    setProjection({ ortho:false, axis:null });
     try {
-      const view = createView(host.current,zUp);
+      const view = createView(host.current,zUp,gizmo,setProjection);
       instance.current = view;
       resetRef.current = view.fit;
       return () => { view.dispose(); last.current = instance.current = resetRef.current = null; };
@@ -206,6 +330,13 @@ export default function Viewport({ active, meshes, name, materials, options, res
     return bindModelControls(instance.current,editor,hud.current,toolRef);
   },[zUp,active,editor.busy,editor.model,editor.selection,meshes,options,spriteVersions,toolRef]);
   return <div className="m3-canvas" ref={host}>
+    <AxisGizmo
+      ref={gizmo}
+      zUp={zUp}
+      projection={projection}
+      onSelectAxis={(axis)=>instance.current?.alignAxis(axis)}
+      onToggleOrtho={()=>instance.current?.toggleOrtho()}
+    />
     {error && <p role="alert">{error}</p>}
     <output className="m3-hud" ref={hud}/>
     <span className="m3-axes"><b style={{color:"#ff7777"}}>+X</b> <b style={{color:"#6fdb95"}}>{zUp?"−Y Front":"−Y Up"}</b> <b style={{color:"#76abff"}}>{zUp?"+Z Up":"−Z Front"}</b></span>

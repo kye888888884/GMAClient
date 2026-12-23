@@ -3,7 +3,8 @@ import { resourceItems } from "../../utils/resourceItems";
 import { hasEditingFocus } from "../../utils/editorKeys";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { buildMeshes, compileMeshes, editable, mapping, newPart } from "./geometry";
-import { importMeshes, prepareFiles, readArchive } from "./importer";
+import { extractSmfTextures, importMeshes, prepareFiles, readArchive, smfTextureToPng } from "./importer";
+import { smfSpriteName } from "./smfParser.ts";
 import { toEditable } from "./editableMesh.js";
 import { notifyModelBuilt } from "./buildEvents";
 import { regenerateModelPreview } from "./modelPreview";
@@ -46,11 +47,13 @@ async function request(path,method = "GET",data) {
 }
 async function loadSprites() {
   const sprites = new Map();
+  let folders = [];
   let offset = 0;
   while (true) {
     const page = await request("/local/sprites?limit=120&offset="+offset);
+    if (offset === 0 && Array.isArray(page.folders)) folders = page.folders;
     for (const sprite of resourceItems(page.items)) sprites.set(sprite.name,sprite);
-    if (!page.hasMore || !page.items.length) return sprites;
+    if (!page.hasMore || !page.items.length) return { sprites, folders };
     offset += page.items.length;
   }
 }
@@ -59,6 +62,7 @@ export default function useModels(active,flushRef,resetRef) {
   const [models,setModels] = useState([]);
   const [runtime,setRuntime] = useState(null);
   const [sprites,setSprites] = useState(new Map());
+  const [spriteFolders,setSpriteFolders] = useState([]);
   const [model,setModel] = useState(null);
   const [imported,setImported] = useState([]);
   const [selection,renderSelection] = useState(()=>objectSelection([]));
@@ -85,9 +89,13 @@ export default function useModels(active,flushRef,resetRef) {
     if (ticket === revision.current) setModels(rows);
     return rows;
   },[]);
+  const applySpriteData = useCallback(({ sprites: nextSprites, folders }) => {
+    setSprites(nextSprites);
+    setSpriteFolders(folders);
+  },[]);
   const reload = useCallback(async () => {
-    await Promise.all([list(),request(base+"/runtime-status").then(setRuntime),loadSprites().then(setSprites)]);
-  },[list]);
+    await Promise.all([list(),request(base+"/runtime-status").then(setRuntime),loadSprites().then(applySpriteData)]);
+  },[list,applySpriteData]);
   const flush = useCallback(async (force=false) => {
     clearTimeout(doc.timer);
     if (doc.saving) return doc.saving;
@@ -259,7 +267,7 @@ export default function useModels(active,flushRef,resetRef) {
   // Do not use open()/perform() for external updates: they flush the prior document.
   const externalChange = useRef(0);
   useAgentChanges(({ paths }) => {
-    if (paths.some(path => path.startsWith("sprites/"))) loadSprites().then(setSprites).catch(err=>setError(err.message));
+    if (paths.some(path => path.startsWith("sprites/"))) loadSprites().then(applySpriteData).catch(err=>setError(err.message));
     if (paths.some(path => /^(scripts|objects)\/(scr|obj)_gma_3d/.test(path))) {
       request(base+"/runtime-status").then(setRuntime).catch(err=>setError(err.message));
     }
@@ -295,10 +303,49 @@ export default function useModels(active,flushRef,resetRef) {
     const row=models.find(m=>m.name===name);
     select(next,geometry,row?.state==="built" && row.registered);
   });
+async function syncSmfTextures(modelName, files, importedMeshes, existingMaterials, existingSprites) {
+  const textures = await extractSmfTextures(files);
+  if (!textures.length) return null;
+  const byName = new Map(textures.map(t => [t.name, t]));
+  const byLower = new Map(textures.map(t => [t.name.toLowerCase(), t]));
+  const usedNames = new Set();
+  const spriteByTexture = new Map();
+  const materials = { ...(existingMaterials || {}) };
+  let createdCount = 0;
+  let mappedCount = 0;
+  for (let i = 0; i < importedMeshes.length; i++) {
+    const texName = importedMeshes[i]?.texture;
+    if (!texName) continue;
+    const key = "mesh" + i;
+    if (mapping(materials, { key }).spriteName) continue;
+    const tex = byName.get(texName) ?? byLower.get(texName.toLowerCase());
+    if (!tex) continue;
+    let spriteName = spriteByTexture.get(tex);
+    if (!spriteName) {
+      spriteName = smfSpriteName(modelName, tex.name, usedNames);
+      if (!existingSprites.has(spriteName)) {
+        const { width, height, dataUrl } = smfTextureToPng(tex, 2048);
+        await request("/local/sprites/create", "POST", { name: spriteName, width, height });
+        await request("/local/sprites/" + encodeURIComponent(spriteName) + "/frames", "PUT", {
+          frames: [{ flattenedPng: dataUrl }]
+        });
+        await request("/local/sprites/" + encodeURIComponent(spriteName), "PATCH", { For3D: true });
+        createdCount++;
+      }
+      spriteByTexture.set(tex, spriteName);
+    }
+    materials[key] = { ...mapping(materials, { key }), spriteName, subimg: 0, texRepeat: false };
+    mappedCount++;
+  }
+  if (!mappedCount && !createdCount) return null;
+  const nextSprites = createdCount > 0 ? (await loadSprites()).sprites : existingSprites;
+  return { materials, nextSprites, createdCount, mappedCount };
+}
+
   const create = (name,files,copyFrom) => perform(async()=>{
-    let data, geometry;
+    let data, geometry, ordered;
     if (files) {
-      const ordered = await prepareFiles(files);
+      ordered = await prepareFiles(files);
       geometry = await importMeshes(ordered);
       const input = {name,mode:"import",files:ordered.map(({name,size})=>({name,size})),
         transform:{upAxis:runtime?.upAxis,scale:1,yUp:!ordered[0].name.toLowerCase().endsWith(".smf"),flipV:false,normals:"original"}};
@@ -310,9 +357,57 @@ export default function useModels(active,flushRef,resetRef) {
     try { next = editable((await request(base,"POST",data)).model); }
     catch (err) { geometry?.forEach(m=>m.geometry.dispose()); throw err; }
     if (!geometry && next.mode === "import") geometry = await importMeshes(await readArchive(next));
+    let textureNotice = "";
+    let textureWarning = "";
+    if (ordered && ordered[0].name.toLowerCase().endsWith(".smf") && geometry.some(m => m.embeddedTexture)) {
+      try {
+        const synced = await syncSmfTextures(next.name, ordered, geometry, next.materials, sprites);
+        if (synced) {
+          setSprites(synced.nextSprites);
+          doc.preview = { ...doc.preview, sprites: synced.nextSprites };
+          const saved = next;
+          next = { ...next, materials: synced.materials };
+          select(next, geometry);
+          doc.saved = saved;
+          doc.built = null;
+          textureNotice = ` · 내장 텍스처 ${synced.createdCount ? synced.createdCount + "장 생성, " : ""}${synced.mappedCount}개 매핑`;
+          if (await flush()) {
+            setMessage(next.name + ".gmvb 빌드 완료" + textureNotice);
+          } else {
+            await list();
+          }
+          return;
+        }
+      } catch (err) {
+        textureWarning = "내장 텍스처 자동 적용 실패 · " + err.message;
+      }
+    }
     select(next,geometry);
     // Creation already saved the JSON. Keep the new editor open for repairs on failure.
     if (!await flush()) await list();
+    if (textureWarning) setError(textureWarning);
+  });
+  const canApplySmfTextures = !!(model?.mode === "import" &&
+    meshes.some((mesh, i) => imported[i]?.embeddedTexture && !mapping(model.materials, mesh).spriteName));
+  const applySmfTextures = () => perform(async () => {
+    const current = doc.current;
+    if (!current || current.mode !== "import") return;
+    const files = await readArchive(current);
+    const synced = await syncSmfTextures(current.name, files, doc.imported, current.materials, sprites);
+    if (!synced) {
+      setMessage("자동 적용할 내장 텍스처가 없습니다.");
+      return;
+    }
+    setSprites(synced.nextSprites);
+    doc.preview = { ...doc.preview, sprites: synced.nextSprites };
+    doc.undo.push({ model: current, selection: doc.selection });
+    if (doc.undo.length > 50) doc.undo.shift();
+    doc.redo = [];
+    const next = { ...current, materials: synced.materials };
+    apply(next);
+    if (await flush()) {
+      setMessage(`내장 텍스처 ${synced.createdCount ? synced.createdCount + "장 생성 · " : ""}서브메시 ${synced.mappedCount}개 자동 매핑`);
+    }
   });
   const remove = name => perform(async()=>{
     if (!window.confirm(name+" 모델과 원본, 컴파일 파일을 삭제할까요?")) return;
@@ -340,7 +435,8 @@ export default function useModels(active,flushRef,resetRef) {
     select(editable(await request(base+"/unit_cube")),[],true);
     await list();
   });
-  return { model,models,meshes,open,create,remove,compile,enable,install,sample,change,sprites,runtime,
+  return { model,models,meshes,open,create,remove,compile,enable,install,sample,change,sprites,spriteFolders,runtime,
+    canApplySmfTextures,applySmfTextures,
     selection,setSelection,mode,objectSelection,
     status,busy,message,error,part,setPart,flush,history,undo:doc.undo.length,redo:doc.redo.length,reload:()=>perform(reload) };
 }

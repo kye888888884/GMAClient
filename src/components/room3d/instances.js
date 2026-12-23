@@ -103,7 +103,7 @@ export function patchPlane(instance,patch,plane,zUp=false) {
 // GM matrix_build: rotate Y, X, Z, then apply world-axis scale and translation.
 export function visitBounds(instance,models,visit,zUp=false) {
   const {model,z,rotX=0,rotY=0,scaleZ=1}=valuesOf(instance,zUp);
-  const box=models.get(model)?.bounds??[-12,-12,-12,12,12,12];
+  const box=models.get(model)?.bounds??[-16,-16,-16,16,16,16];
   const rad=-Math.PI/180;
   const cx=Math.cos(rotX*rad),sx=Math.sin(rotX*rad),cy=Math.cos(rotY*rad),sy=Math.sin(rotY*rad);
   const angle=(instance.rotation??0)*rad,cz=Math.cos(angle),sz=Math.sin(angle);

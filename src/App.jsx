@@ -13,10 +13,13 @@ import {
   Box,
   Boxes,
   Braces,
+  ChevronDown,
   ChevronRight,
   CircleDot,
   Image,
+  Layers,
   Settings,
+  Wrench,
   Bot,
   PanelLeftClose,
   PanelLeftOpen,
@@ -48,6 +51,7 @@ import { saveGeminiSettings } from "./auth/gemini";
 import { useAuth } from "./auth/AuthContext";
 import { centralUrl } from "./auth/remote";
 import AuthHeader from "./components/AuthHeader";
+import TextureGroupsModal from "./components/TextureGroupsModal";
 import { formatGmFileLabel } from "./utils/gmFileLabel";
 
 const PixelArtTab = lazyPanel(() => import("./components/PixelArtTab"), "픽셀 아트");
@@ -177,15 +181,62 @@ function Editor({ workspace, switchProject }) {
       || localStorage.getItem("gm_active_tab");
     return tabs.some(tab => tab.id === saved) ? saved : "sprites";
   });
+  const [openObjectRequest, setOpenObjectRequest] = useState(null);
+  const [openModelRequest, setOpenModelRequest] = useState(null);
   async function setActiveTab(next) {
     if (await beforeChange() && activeTab !== next) activateTab(next);
   }
+  useEffect(() => {
+    async function onOpenResource(event) {
+      const { tab, name } = event.detail || {};
+      if (!tab || !name) return;
+      if (!(await beforeChange())) return;
+      const req = { name, nonce: Date.now() + Math.random() };
+      if (tab === "objects") {
+        setOpenObjectRequest(req);
+        activateTab("objects");
+      } else if (tab === "models3d") {
+        setOpenModelRequest(req);
+        activateTab("models3d");
+      }
+    }
+    window.addEventListener("gma-open-resource", onOpenResource);
+    return () => window.removeEventListener("gma-open-resource", onOpenResource);
+  }, []);
   const { authenticated, loading: checkingLogin } = useAuth();
   const [serverUrl, setServerUrl] = useState(() =>
     initialAssetUrl(localStorage.getItem("gm_asset_serverUrl"), centralUrl)
   );
   const [apiKey, setApiKey] = useState(() => localStorage.getItem("gm_asset_apiKey") || "");
   const [showSettings, setShowSettings] = useState(false);
+  const [showToolsMenu, setShowToolsMenu] = useState(false);
+  const [showTextureGroups, setShowTextureGroups] = useState(false);
+  const toolsMenuRef = useRef(null);
+  useEffect(() => {
+    if (!showToolsMenu) return;
+    function onPointerDown(event) {
+      if (toolsMenuRef.current && !toolsMenuRef.current.contains(event.target)) {
+        setShowToolsMenu(false);
+      }
+    }
+    function onKeyDown(event) {
+      if (event.key === "Escape") setShowToolsMenu(false);
+    }
+    window.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [showToolsMenu]);
+  const toolMenuItems = [
+    {
+      id: "texture-groups",
+      label: "Texture Groups",
+      icon: Layers,
+      action: () => setShowTextureGroups(true)
+    }
+  ];
   const planModeKey = "gm_plan_only_" + workspace.workspaceId;
   const [planOnly, setPlanOnly] = useState(() => sessionStorage.getItem(planModeKey) === "true");
   useEffect(() => sessionStorage.setItem(planModeKey, String(planOnly)), [planModeKey, planOnly]);
@@ -542,6 +593,44 @@ function Editor({ workspace, switchProject }) {
         </div>
         <div className="flex shrink-0 items-center gap-1 max-sm:ml-auto">
           <AuthHeader />
+          <div ref={toolsMenuRef} className="relative">
+            <button
+              type="button"
+              onClick={() => setShowToolsMenu((open) => !open)}
+              aria-haspopup="menu"
+              aria-expanded={showToolsMenu}
+              aria-label="Tools"
+              title="Tools"
+              className={`flex h-7 items-center gap-1 rounded-[3px] border px-2 text-[11px] leading-none ${showToolsMenu ? "border-[#5CD68D] bg-[#333333] text-[#83DFA7]" : "border-[#424242] bg-[#333333] text-[#DCDCDC] hover:bg-[#3D3D3D]"}`}
+            >
+              <Wrench size={12} /><span className="hidden md:inline">Tools</span><ChevronDown size={11} />
+            </button>
+            {showToolsMenu && (
+              <div
+                role="menu"
+                className="absolute right-0 top-full z-50 mt-1 min-w-[176px] rounded-[4px] border border-[#424242] bg-[#282828] py-1 shadow-xl"
+              >
+                {toolMenuItems.map((item) => {
+                  const Icon = item.icon;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setShowToolsMenu(false);
+                        item.action();
+                      }}
+                      className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-[11px] text-[#DCDCDC] hover:bg-[#383838] hover:text-white"
+                    >
+                      <Icon size={13} className="text-[#5CD68D]" />
+                      <span>{item.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
           <button type="button" onClick={() => setRightOpen(open => !open)} aria-expanded={rightOpen}
             aria-label="기획" title={rightOpen ? "기획 패널 접기" : "기획 패널 펼치기"}
             className="flex h-7 items-center gap-1 rounded-[3px] border border-[#424242] bg-[#333] px-2 text-[11px] leading-none hover:bg-[#3D3D3D] aria-expanded:border-[#407b56] aria-expanded:text-[#83dfa7]">
@@ -605,7 +694,7 @@ function Editor({ workspace, switchProject }) {
             <WorkspaceTab component={SpritesTab} {...spriteActions} active={activeTab === "sprites"} />
           </div>
           <div className={activeTab === "scripts" ? "h-full" : "hidden h-full"}><WorkspaceTab component={ScriptsTab} active={activeTab === "scripts"} /></div>
-          <div className={activeTab === "objects" ? "h-full" : "hidden h-full"}><WorkspaceTab component={ObjectsTab} active={activeTab === "objects"} /></div>
+          <div className={activeTab === "objects" ? "h-full" : "hidden h-full"}><WorkspaceTab component={ObjectsTab} active={activeTab === "objects"} openRequest={openObjectRequest} /></div>
           <div className={activeTab === "shaders" ? "h-full" : "hidden h-full"}><WorkspaceTab component={ShadersTab} active={activeTab === "shaders"} /></div>
           <div className={activeTab === "sounds" ? "h-full" : "hidden h-full"}><WorkspaceTab component={SoundsTab} active={activeTab === "sounds"} /></div>
           <div className={activeTab === "fonts" ? "h-full" : "hidden h-full"}><WorkspaceTab component={FontsTab} active={activeTab === "fonts"} /></div>
@@ -617,7 +706,7 @@ function Editor({ workspace, switchProject }) {
           <div className={activeTab === "extensions" ? "h-full w-full min-w-0 overflow-hidden" : "hidden h-full w-full min-w-0"}><WorkspaceTab component={ExtensionsTab} active={activeTab === "extensions"} /></div>
           <div className={activeTab === "particles" ? "h-full w-full min-w-0 overflow-hidden" : "hidden h-full w-full min-w-0"}><WorkspaceTab component={ParticleSystemsTab} active={activeTab === "particles"} /></div>
           <div className={activeTab === "sequences" ? "h-full w-full min-w-0 overflow-hidden" : "hidden h-full w-full min-w-0"}><WorkspaceTab component={SequencesTab} active={activeTab === "sequences"} /></div>
-          <div className={activeTab === "models3d" ? "h-full w-full min-w-0 overflow-hidden" : "hidden h-full w-full min-w-0"}><WorkspaceTab component={Models3DTab} active={activeTab === "models3d"} flushRef={modelFlush} /></div>
+          <div className={activeTab === "models3d" ? "h-full w-full min-w-0 overflow-hidden" : "hidden h-full w-full min-w-0"}><WorkspaceTab component={Models3DTab} active={activeTab === "models3d"} flushRef={modelFlush} openRequest={openModelRequest} /></div>
           <div className={activeTab === "rooms" ? "h-full" : "hidden h-full"}><WorkspaceTab component={RoomsTab} active={activeTab === "rooms"} flushRef={roomFlush} /></div>
           {PIXEL_ART_TAB_ENABLED && <div className={activeTab === "pixel" ? "h-full" : "hidden h-full"}><WorkspaceTab component={PixelArtTab} active={activeTab === "pixel"} baseUrl={baseUrl} apiKey={apiKey} {...spriteActions} /></div>}
           <div className={activeTab === "agent" ? "h-full" : "hidden h-full"}><WorkspaceTab component={AgentTab} planOnly={planOnly} setPlanOnly={setPlanOnly} planRevision={planRevision} active={activeTab === "agent"} initialPrompt={agentPrompt} initialAttachedPaths={agentInitialAttachedPaths} onConnectionSettings={() => setShowSettings(true)} /></div>
@@ -745,10 +834,15 @@ function Editor({ workspace, switchProject }) {
             openRequest={spriteEditorRequest}
             onCloseRequest={closeSpriteEditor}
             focusAreaRef={spriteFocusRef}
-            modalOpen={showSettings || showErrorModal}
+            modalOpen={showSettings || showErrorModal || showTextureGroups}
           />
         </Suspense>
       )}
+
+      <TextureGroupsModal
+        open={showTextureGroups}
+        onClose={() => setShowTextureGroups(false)}
+      />
 
       {showSettings && (
         <div className="fixed inset-0 z-50 grid place-items-center bg-[#141414]/80 p-4">

@@ -22,6 +22,8 @@ import { ProjectManager } from "./project/projectManager.js";
 import { createBackup } from "./project/backupManager.js";
 import { registerModels3d } from "./project/models3d/routes.js";
 import { registerRoom3d } from "./project/room3d.js";
+import { registerTextureGroups } from "./project/textureGroups.js";
+import { registerObjectVariables } from "./project/objectVariables.js";
 import {
   GmCliBridge,
   findJsonArrayBounds,
@@ -1067,6 +1069,26 @@ registerModels3d(controllers.routes, {
     if (!runtimeChanged) return;
     invalidateGmlProjectSymbols();
     await gmlParserManager.refresh().catch(() => {});
+  }
+});
+
+registerTextureGroups(controllers.routes, {
+  projectRoot, requireProjectYyp, assertSafeProjectPath, gmCli,
+  invalidateCaches(spritePaths = []) {
+    if (Array.isArray(spritePaths) && spritePaths.length) {
+      for (const p of spritePaths) spriteMetadataCache.delete(path.resolve(p));
+    } else {
+      spriteMetadataCache.clear();
+    }
+    manager.initialize();
+  }
+});
+
+registerObjectVariables(controllers.routes, {
+  projectRoot, assertSafeProjectPath,
+  invalidateCaches() {
+    manager.initialize();
+    invalidateGmlProjectSymbols();
   }
 });
 
@@ -7737,6 +7759,7 @@ app.get("/local/objects/:name", (req, res) => {
       physicsRestitution: metadata.physicsRestitution,
       physicsSensor: metadata.physicsSensor === true,
       physicsStartAwake: metadata.physicsStartAwake === true,
+      variableCount: Array.isArray(metadata.properties) ? metadata.properties.length : 0,
       eventList: objectEventDetail(metadata)
     });
   } catch (error) {

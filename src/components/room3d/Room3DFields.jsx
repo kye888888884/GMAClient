@@ -4,7 +4,7 @@ import { SequenceNumberInput as DeferredNumberInput } from "../SequencePropertyF
 import ModelPreviewThumb from "../models3d/ModelPreviewThumb";
 import { PROP, CAMERA, valuesOf, isCamera } from "./instances";
 
-export function Palette3D({models, runtime, placement, choose, search, upAxis}) {
+export function Palette3D({models, runtime, placement, choose, onOpenModel, search, upAxis}) {
   const installed = name => runtime?.resources.find(r=>r.name===name)?.installed;
   const ready = installed("scr_gma_3d") && installed(PROP);
   const cameraReady = installed("scr_gma_3d") && installed(CAMERA);
@@ -20,7 +20,9 @@ export function Palette3D({models, runtime, placement, choose, search, upAxis}) 
     {!models.size && <p className="text-[11px] text-[#ccc]">3D Models 탭에서 .gmvb를 컴파일하세요.</p>}
     {[...models.values()].filter(m=>m.name.toLowerCase().includes(search.trim().toLowerCase())).map(m=>
       <button key={m.name} className={style(placement?.model===m.name)} disabled={!ready}
-        onClick={()=>choose(placement?.model===m.name ? null : {model:m.name})}>
+        title="클릭: 배치 선택 · 더블클릭: 3D Models 탭에서 열기"
+        onClick={()=>choose(placement?.model===m.name ? null : {model:m.name})}
+        onDoubleClick={()=>onOpenModel?.(m.name)}>
         <ModelPreviewThumb name={m.name} model={m} upAxis={upAxis || runtime?.upAxis || "+Z"} size={28} />
         <span className="min-w-0 flex-1 truncate">{m.name}</span>
         {(!m.registered || m.state==="stale") && <small className="text-amber-300">{!m.registered?"미등록":"변경됨"}</small>}
@@ -91,7 +93,9 @@ const DEFAULT_OBJECT_MAPPING = {
   offsetX: 0, offsetY: 0, offsetZ: 0,
   rotX: 0, rotY: 0, rotZ: 0,
   scaleX: 1, scaleY: 1, scaleZ: 1,
-  showBounds: true
+  showBounds: true,
+  tileRepeat: false,
+  tileSize: 16
 };
 
 export function ObjectModelMappingInspector({ objectName, mapping, models, onSave, disabled }) {
@@ -148,6 +152,19 @@ export function ObjectModelMappingInspector({ objectName, mapping, models, onSav
         <input type="checkbox" checked={active.showBounds !== false} onChange={e => update({ showBounds: e.target.checked })} />
         원본 박스 와이어프레임 함께 보기
       </label>
+      <div className="flex items-center gap-2 text-[9px] text-[#cfcfcf]">
+        <label className="flex cursor-pointer items-center gap-1.5">
+          <input type="checkbox" checked={active.tileRepeat === true} onChange={e => update({ tileRepeat: e.target.checked })} />
+          텍스처 타일 반복 (World UV)
+        </label>
+        {active.tileRepeat === true && (
+          <label className="ml-auto flex items-center gap-1 text-[9px] text-[#aaa]">
+            <span>Tile</span>
+            <DeferredNumberInput min={1} className="field !h-5 !w-12 !px-1 !text-[10px]"
+              aria-label="Tile Size" value={active.tileSize ?? 16} onCommit={v => update({ tileSize: Math.max(1, v) })} />
+          </label>
+        )}
+      </div>
       <div className="grid grid-cols-3 gap-1">
         {[
           ["offsetX", "Off X"], ["offsetY", "Off Y"], ["offsetZ", "Off Z"],
