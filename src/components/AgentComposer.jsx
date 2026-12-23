@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { Bot, Loader2 } from "lucide-react";
 import { useTabEffect } from "../utils/tabActivity";
-import { CONTEXT_TOKENS } from "../../project/agentConfig";
+import { CONTEXT_TOKENS, GEMINI_CODE_MODEL } from "../../project/agentConfig";
 import { estimateTokens } from "../../project/agentContext";
 
 const commands = [
@@ -127,7 +127,7 @@ export default function AgentComposer({ playtest, planOnly, planRevision, prompt
     </div>
     <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
       <div className="flex flex-wrap items-center gap-1">
-        <span className="mr-1 text-[11px] text-[#98DDB3]">gemini-3.6-flash</span>
+        <span className="mr-1 text-[11px] text-[#98DDB3]">{GEMINI_CODE_MODEL}</span>
         {["LOW", "MEDIUM", "HIGH"].map(level =>
           <button key={level} type="button" disabled={busy} onClick={() => setThinkingLevel(level)}
             className={`rounded-[3px] px-2 py-1 text-[11px] disabled:opacity-50 ${thinkingLevel === level ? "border-b-2 border-[#36A364] bg-[#333333] text-[#DCDCDC]" : "text-[#9E9E9E] hover:bg-[#333333] hover:text-[#DCDCDC]"}`}>

@@ -3200,34 +3200,16 @@ app.post("/local/code/inline-suggest", async (req, res) => {
       suffix
     ].filter(Boolean).join("\n");
 
-    const model = readInlineGeminiModel();
-    const thinkingLevel = normalizeGeminiThinkingLevel(req.body?.thinkingLevel);
-    const generationConfig = {
-      maxOutputTokens: 256,
-      thinkingConfig: { thinkingLevel: thinkingLevel.toUpperCase() }
-    };
-    const requestBody = {
-      systemInstruction: { parts: [{ text: systemPrompt }] },
-      contents: [{ role: "user", parts: [{ text: context }] }],
-      generationConfig
-    };
-
-    let geminiResult;
-    try {
-      geminiResult = await callGeminiGenerateContent({
-        feature: "inline_suggest",
-        ...connection,
-        model,
-        systemPrompt,
-        userPrompt: context,
-        generationConfig,
-        timeoutMs: 30_000
-      });
-    } catch (error) {
-      throw error;
-    }
-    const data = geminiResult;
-    const text = data.candidates?.[0]?.content?.parts?.map((part) => part.text || "").join("") || "";
+    const data = await callGeminiGenerateContent({
+      feature: "inline_suggest",
+      ...connection,
+      model: readInlineGeminiModel(),
+      systemPrompt,
+      userPrompt: context,
+      generationConfig: { maxOutputTokens: 256 },
+      timeoutMs: 30_000
+    });
+    const text = data.candidates?.[0]?.content?.parts?.filter(part => !part.thought).map(part => part.text || "").join("") || "";
     res.json({
       ok: true,
       suggestion: removeSuggestionPrefixOverlap(text, prefix)

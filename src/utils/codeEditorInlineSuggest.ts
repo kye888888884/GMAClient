@@ -308,7 +308,6 @@ export function createInlineSuggestExtension(options: InlineSuggestOptions): Ext
           fileName: typeof options.fileName === "function" ? options.fileName() : options.fileName,
           prefix,
           suffix,
-          thinkingLevel: readInlineThinkingLevel(),
           objectContext: options.objectAiContext?.() || undefined
         })
       });

@@ -1,3 +1,4 @@
+import { GEMINI_CODE_MODEL } from "./agentConfig.js";
 import { publicAssetUrl } from "./localConfig.js";
 import {
   checkAIAgentLimit,
@@ -10,7 +11,7 @@ export function readGeminiApiKey(env = process.env) {
   return String(env.GEMINI_API_KEY || "").trim();
 }
 
-export const GEMINI_CODE_MODEL = "gemini-3.6-flash";
+export { GEMINI_CODE_MODEL };
 
 // Resolve credentials per HTTP request. Never inherit the bridge process's
 // environment key or send credentials to a user-configured asset server.
@@ -44,12 +45,12 @@ export function normalizeGeminiThinkingLevel(value) {
   return ["low", "medium", "high"].includes(normalized) ? normalized : "medium";
 }
 
-export function sanitizeGeminiGenerationConfig(generationConfig = {}, thinkingLevel = "medium") {
+export function sanitizeGeminiGenerationConfig(generationConfig = {}, thinkingLevel = "medium", feature) {
   const normalizedThinkingLevel = normalizeGeminiThinkingLevel(
     generationConfig?.thinkingConfig?.thinkingLevel || thinkingLevel
   );
   const sanitized = {
-    thinkingConfig: { thinkingLevel: normalizedThinkingLevel.toUpperCase() }
+    thinkingConfig: { thinkingLevel: feature === "inline_suggest" ? "MINIMAL" : normalizedThinkingLevel.toUpperCase() }
   };
   if (typeof generationConfig?.responseMimeType === "string" && generationConfig.responseMimeType) {
     sanitized.responseMimeType = generationConfig.responseMimeType;
@@ -110,13 +111,13 @@ export async function callGeminiGenerateContent({
       status: 503,
       code: "GEMINI_API_KEY_MISSING",
       reason: "API 키 미설정",
-      model: normalizeGeminiModel(model) || "미선택",
+      model: GEMINI_CODE_MODEL,
       endpoint: "https://generativelanguage.googleapis.com"
     });
   }
 
   const selectedModel = GEMINI_CODE_MODEL;
-  const sanitizedGenerationConfig = sanitizeGeminiGenerationConfig(generationConfig);
+  const sanitizedGenerationConfig = sanitizeGeminiGenerationConfig(generationConfig, "medium", feature);
 
   const endpoint = authorization ? publicAssetUrl + "/api/ai/gemini/generate"
     : `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(selectedModel)}:generateContent`;
@@ -311,7 +312,7 @@ export async function callGeminiGenerateContentWithUsage({
     usageStore,
     userKey,
     feature,
-    model: normalizeGeminiModel(model),
+    model: GEMINI_CODE_MODEL,
     data,
     env
   });
@@ -335,7 +336,7 @@ export async function callGeminiStreamGenerateContentWithUsage({
   checkAIAgentLimit({ usageStore, userKey, env });
   const key = String(apiKey || readGeminiApiKey(env)).trim();
   const selectedModel = GEMINI_CODE_MODEL;
-  const sanitizedGenerationConfig = sanitizeGeminiGenerationConfig(generationConfig);
+  const sanitizedGenerationConfig = sanitizeGeminiGenerationConfig(generationConfig, "medium", feature);
   if (!key) {
     throw Object.assign(new Error("GEMINI_API_KEY가 설정되지 않았습니다."), {
       status: 503,

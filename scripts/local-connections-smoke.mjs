@@ -11,6 +11,34 @@ import { TURN_TIMEOUT_MS } from "../project/agentConfig.js";
 import { registry } from "../project/mcpTools/index.js";
 import { chatWindow, contextHistory } from "../project/agentContext.js";
 
+test("Helium fixes autocomplete at MINIMAL and preserves manual reasoning on both connections", async () => {
+  for (const connection of [{ apiKey: "test" }, { authorization: "Bearer mock" }]) {
+    for (const feature of ["inline_suggest", "inline_fix", "general_agent", "script_agent", "object_agent", "shader_agent", "timeline_agent"]) {
+      for (const level of ["LOW", "MEDIUM", "HIGH", "MINIMAL", "XHIGH", undefined]) {
+        let request;
+        await callGeminiGenerateContent({
+          ...connection, feature, model: "ignored", systemPrompt: "test", userPrompt: "test",
+          generationConfig: { thinkingConfig: { thinkingLevel: level, thinkingBudget: 5 }, frequencyPenalty: 1, maxOutputTokens: 256 },
+          fetchImpl: async (url, options) => {
+            request = { url, body: JSON.parse(options.body) };
+            return Response.json({});
+          }
+        });
+        if (connection.authorization) {
+          assert.ok(request.url.endsWith("/api/ai/gemini/generate"));
+          assert.equal(request.body.feature, feature);
+        } else {
+          assert.equal(request.url, "https://generativelanguage.googleapis.com/v1beta/models/gemini-helium:generateContent");
+        }
+        const manual = ["LOW", "MEDIUM", "HIGH"].includes(level) ? level : "MEDIUM";
+        assert.deepEqual(request.body.generationConfig, {
+          thinkingConfig: { thinkingLevel: feature === "inline_suggest" ? "MINIMAL" : manual }, maxOutputTokens: 256
+        });
+      }
+    }
+  }
+});
+
 test("sphere preview and editable mesh have identical outward geometry", async () => {
   const {buildMeshes,compileMeshes,newPart}=await import("../src/components/models3d/geometry.js");
   const {toEditable}=await import("../src/components/models3d/editableMesh.js");
