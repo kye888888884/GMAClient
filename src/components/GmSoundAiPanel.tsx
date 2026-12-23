@@ -1,4 +1,5 @@
 import { remoteRequest } from "../auth/remote";
+import { useAuth } from "../auth/AuthContext";
 import { useEffect, useRef, useState } from "react";
 import { Bot, Loader2, Play, Square, WandSparkles, X } from "lucide-react";
 import { getCachedChannelData } from "../utils/gmSoundAudioEditor";
@@ -102,6 +103,11 @@ export default function GmSoundAiPanel({
   onPlaybackStart,
   showNotice
 }: Props) {
+  const { authenticated, loading, user } = useAuth();
+  const [personal, setPersonal] = useState(() => sessionStorage.getItem("gm_sound_mode")==="personal");
+  const [key, setKey] = useState(() => sessionStorage.getItem("gm_sound_byok") || "");
+  const server = authenticated && !personal;
+  const [serverConfigured, setServerConfigured] = useState<boolean | null>(null);
   const [status, setStatus] = useState<Status | null>(null);
   const [prompt, setPrompt] = useState("");
   const [generationMode] = useState<"sfx">("sfx");
@@ -117,6 +123,7 @@ export default function GmSoundAiPanel({
   const [candidates, setCandidates] = useState<Candidate[]>([]);
   const [previewId, setPreviewId] = useState("");
   const [loadingCandidate, setLoadingCandidate] = useState("");
+  const balanceRevision = useRef(0);
   const [soundCredits, setSoundCredits] = useState<{
     usedCredits: number;
     weeklyLimit: number;
@@ -139,6 +146,9 @@ export default function GmSoundAiPanel({
 
   useEffect(() => {
     if (!open) return;
+    setSoundCredits(null);
+    setServerConfigured(null);
+    setError("");
     const timer = window.setTimeout(() => promptRef.current?.focus(), 50);
     let cancelled = false;
     fetch("/local/sounds/ai/status", { cache: "no-store", credentials: "include" })
@@ -150,17 +160,21 @@ export default function GmSoundAiPanel({
       .catch((caught) => {
         if (!cancelled) setError(caught instanceof Error ? caught.message : "AI 상태를 확인하지 못했습니다.");
       });
-    remoteRequest("/ai/credits")
+    const revision = balanceRevision.current;
+    if (server) remoteRequest("/ai/credits")
       .then(async (response) => {
         const data = await response.json();
-        if (response.ok && data.ok && data.sound && !cancelled) setSoundCredits(data.sound);
+        if (response.ok && data.ok && data.sound && !cancelled && revision === balanceRevision.current) {
+          setServerConfigured(data.sound.configured !== false);
+          setSoundCredits(data.quotaDisabled?.sound ? {...data.sound, remainingCredits:-1} : data.sound);
+        }
       })
       .catch(() => {});
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [open]);
+  }, [open, server, user]);
 
   useEffect(() => {
     generateControllerRef.current?.abort();
@@ -190,9 +204,15 @@ export default function GmSoundAiPanel({
   const estimatedPerCall = Math.ceil(clampedDuration * 14);
   const estimatedCredits = estimatedPerCall * variations;
   const remainingCredits = soundCredits?.remainingCredits ?? 0;
-  const hasEnoughCredits = !soundCredits || estimatedCredits <= remainingCredits;
+  const hasEnoughCredits = !server || !soundCredits || remainingCredits < 0 || estimatedCredits <= remainingCredits;
+  const ready = !loading && (server ? serverConfigured !== false : !!key.trim() || !!status?.elevenLabsConfigured);
 
   const generate = async () => {
+    if (generating || !ready || !hasEnoughCredits) return;
+    if (!server && !["localhost", "127.0.0.1"].includes(location.hostname)) {
+      setError("개인 키는 로컬 클라이언트에서 사용하세요.");
+      return;
+    }
     const requestPrompt = prompt.trim();
     if (!requestPrompt) {
       setError("생성할 효과음 설명을 입력해 주세요.");
@@ -209,7 +229,7 @@ export default function GmSoundAiPanel({
     setPromptOptimized(false);
     setCandidates([]);
     try {
-      const response = await fetch("/local/sounds/ai/elevenlabs/generate", {
+      const options = {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         signal: controller.signal,
@@ -221,30 +241,21 @@ export default function GmSoundAiPanel({
           loop,
           variations
         })
-      });
+      };
+      const response = server ? await remoteRequest("/api/ai/sound/generate", options)
+        : await fetch("/local/sounds/ai/elevenlabs/generate", {
+          ...options, redirect:"error", headers:{...options.headers,...(key.trim() ? {"X-GMA-ElevenLabs-Key":key.trim()} : {})}
+        });
       const data = await response.json();
+      if (server && data.credits && generateControllerRef.current === controller) {
+        balanceRevision.current++;
+        setSoundCredits(data.credits);
+      }
       if (!response.ok) throw new Error(data.error || "ElevenLabs 효과음 생성에 실패했습니다.");
       if (generateControllerRef.current !== controller) return;
       setUsedPrompt(typeof data.usedPrompt === "string" ? data.usedPrompt : requestPrompt);
       setPromptOptimized(data.optimized === true);
       setCandidates(Array.isArray(data.candidates) ? data.candidates : []);
-      if (data.credits?.usedCredits !== undefined
-        && data.credits?.weeklyLimit !== undefined
-        && data.credits?.remainingCredits !== undefined) {
-        setSoundCredits({
-          usedCredits: Number(data.credits.usedCredits),
-          weeklyLimit: Number(data.credits.weeklyLimit),
-          remainingCredits: Number(data.credits.remainingCredits)
-        });
-      } else {
-        remoteRequest("/ai/credits")
-          .then((response) => response.json())
-          .then((creditsData) => {
-            if (creditsData.ok && creditsData.sound) setSoundCredits(creditsData.sound);
-          })
-          .catch(() => {});
-      }
-      window.dispatchEvent(new Event("ai-credits-refresh"));
       if (!Array.isArray(data.candidates) || data.candidates.length === 0) {
         setError("생성된 후보가 없습니다.");
       }
@@ -252,6 +263,7 @@ export default function GmSoundAiPanel({
       if (controller.signal.aborted) return;
       setError(caught instanceof Error ? caught.message : "ElevenLabs 효과음 생성에 실패했습니다.");
     } finally {
+      if (server) window.dispatchEvent(new Event("ai-credits-refresh"));
       if (generateControllerRef.current === controller) {
         generateControllerRef.current = null;
         setGenerating(false);
@@ -325,23 +337,38 @@ export default function GmSoundAiPanel({
       </header>
 
       <div className="border-b border-[#171717] p-3">
-        {status ? (
-          <div className={`mb-3 rounded-[3px] border px-2 py-1.5 text-[9px] ${status.elevenLabsConfigured
-            ? "border-[#366A4A] bg-[#24382B] text-[#A6E3B9]"
-            : "border-[#774040] bg-[#4A2424] text-[#FFAAAA]"}`}>
-            {status.elevenLabsConfigured
-              ? "ElevenLabs 연결됨"
-              : "ELEVENLABS_API_KEY 미설정 (.env에 키를 추가하고 서버를 재시작하세요)"}
+        <fieldset disabled={loading || generating} className="mb-3 space-y-2 text-[11px] text-[#ddd]">
+          <legend className="mb-1 text-[#aaa]">ElevenLabs 연결</legend>
+          <div className="flex flex-wrap gap-3 accent-[#399e62]">
+            <label className="flex items-center gap-1 has-[:disabled]:opacity-50">
+              <input type="radio" name="soundMode" disabled={!authenticated} checked={server} onChange={()=>{
+                setPersonal(false); setKey(""); sessionStorage.removeItem("gm_sound_mode"); sessionStorage.removeItem("gm_sound_byok");
+              }}/>서버 요청
+            </label>
+            <label className="flex items-center gap-1">
+              <input type="radio" name="soundMode" checked={!server} onChange={()=>{
+                setPersonal(true); sessionStorage.setItem("gm_sound_mode","personal");
+              }}/>개인 키
+            </label>
           </div>
-        ) : (
-          <div className="mb-3 text-[9px] text-[#9E9E9E]">ElevenLabs 상태 확인 중...</div>
-        )}
-
-        {soundCredits && (
+          {!server && <>
+            <div className="flex gap-1">
+              <input type="password" autoComplete="off" aria-label="개인 ElevenLabs API 키" placeholder={status?.elevenLabsConfigured ? "비우면 로컬 환경 키 사용" : "ElevenLabs API 키"}
+                className="field min-w-0 flex-1" value={key} onChange={e=>{
+                  setKey(e.target.value);sessionStorage.setItem("gm_sound_byok",e.target.value);
+                  setPersonal(true);sessionStorage.setItem("gm_sound_mode","personal");
+                }}/>
+              <button type="button" onClick={()=>{setKey("");sessionStorage.removeItem("gm_sound_byok");}}>지우기</button>
+            </div>
+            <p className="text-[10px] leading-4 text-[#bbb]">{!authenticated && "로그인하면 서버 요청을 사용할 수 있습니다. "}키는 이 탭에만 보관합니다. 개인 계정에 비용이 청구되며 서버 크레딧은 차감되지 않습니다.</p>
+          </>}
+          {server && serverConfigured===false && <p role="alert" className="text-[#f3a3a3]">서버에 ElevenLabs 키가 없습니다.</p>}
+        </fieldset>
+        {server && soundCredits && (
           <div className={`mb-3 rounded-[3px] border px-2 py-1.5 text-[9px] ${hasEnoughCredits
             ? "border-[#366A4A] bg-[#24382B] text-[#A6E3B9]"
             : "border-[#774040] bg-[#4A2424] text-[#FFAAAA]"}`}>
-            <div>예상 소모: {estimatedCredits} 크레딧</div>
+            <div>이번 주 잔여 {remainingCredits < 0 ? "무제한" : remainingCredits+" / "+soundCredits.weeklyLimit} · 예상 소모 {estimatedCredits} 크레딧</div>
             {!hasEnoughCredits && <div className="mt-1">잔여 크레딧이 부족합니다.</div>}
           </div>
         )}
@@ -349,6 +376,7 @@ export default function GmSoundAiPanel({
         <label className="field-label">프롬프트
           <textarea
             ref={promptRef}
+            maxLength={200}
             value={prompt}
             onChange={(event) => setPrompt(event.target.value)}
             onKeyDown={(event) => {
@@ -445,7 +473,7 @@ export default function GmSoundAiPanel({
           </div>
         )}
 
-        <button type="button" disabled={generating || !prompt.trim() || !hasEnoughCredits} onClick={() => void generate()}
+        <button type="button" disabled={generating || !ready || !prompt.trim() || !hasEnoughCredits} onClick={() => void generate()}
           className="primary-button mt-3 h-9 w-full !min-h-9 text-[11px]">
           {generating ? <Loader2 size={13} className="animate-spin" /> : <WandSparkles size={13} />}
           {generating ? "효과음 생성 중..." : "효과음 생성"}

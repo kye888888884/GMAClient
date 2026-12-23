@@ -97,7 +97,7 @@ export default function AuthHeader() {
 
   const agentRemainingText = agentUnlimited
     ? "무제한"
-    : `${formatNumber(credits?.agent?.remainingCredits, 1)} / ${formatNumber(credits?.agent?.weeklyLimit)}`;
+    : `${formatNumber(credits?.agent?.remainingCredits, 4)} / ${formatNumber(credits?.agent?.weeklyLimit)}`;
   const soundRemainingText = soundUnlimited
     ? "무제한"
     : `${formatNumber(credits?.sound?.remainingCredits)} / ${formatNumber(credits?.sound?.weeklyLimit)} 크레딧`;
@@ -144,6 +144,7 @@ export default function AuthHeader() {
           <div className="mb-2.5">
             <div className="font-bold text-[#F1F1F1]">이번 주 AI 잔여 크레딧</div>
             <div className="mt-0.5 text-[9px] text-[#999]">매주 월요일 초기화</div>
+            {credits?.agent?.tokensPerCredit && <div className="text-[9px] text-[#aaa]">Gemini {formatNumber(credits.agent.tokensPerCredit)}토큰당 1크레딧</div>}
           </div>
 
           <div className="space-y-2.5">

@@ -111,7 +111,7 @@ try {
     "gemini",
     "sound_prompt",
     "gemini-test",
-    100000,
+    1_000_000,
     { weeklyCreditLimit: 100 }
   );
   let limitBlocked = false;
@@ -130,9 +130,9 @@ try {
     limitBlocked = error?.code === "AI_AGENT_WEEKLY_LIMIT_EXCEEDED"
       && error.status === 429
       && error.credits.weeklyLimit === 100
-      && error.credits.usedWeightedTokens === 100000;
+      && error.credits.usedWeightedTokens === 1_000_000;
   }
-  assert(limitBlocked, "dailyLimit block at 100 tokens failed");
+  assert(limitBlocked, "weekly block at 100 credits failed");
 
   const usage = store.getGeminiUsage(streamUser, 1000);
   assert(usage.requestCount === 1, "stream request count failed");
@@ -162,7 +162,7 @@ try {
     },
     dailyLimit: {
       blockedAtLimit: true,
-      todayWeightedTokens: 100000,
+      todayWeightedTokens: 1_000_000,
       dailyLimit: 100
     },
     featureLogs: {

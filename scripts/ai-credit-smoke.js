@@ -48,7 +48,7 @@ try {
   assert(weightedAIAgentTokens("gemini", 1000) === 1000, "Gemini weighting failed");
 
   const agentUser = "user:weekly-agent-smoke";
-  store.recordAIAgentUsage(agentUser, "gemini", "script_agent", "gemini-test", 1000000, {
+  store.recordAIAgentUsage(agentUser, "gemini", "script_agent", "gemini-test", 10_000_000, {
     weeklyCreditLimit: 1000,
     nowMs: sunday
   });

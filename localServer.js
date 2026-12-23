@@ -36,7 +36,7 @@ import { Worker } from "node:worker_threads";
 import { createGmlService } from "./project/gmlService.js";
 import { mapGmObjectEvent, resolveGmObjectEvent, sortGmObjectEvents } from "./project/gmObjectEvents.js";
 import { buildObjectAiContext } from "./project/buildObjectAiContext.js";
-import { optimizeElevenLabsSfxPrompt, containsHangul } from "./project/sfxPromptOptimizer.js";
+import { optimizeElevenLabsSfxPrompt } from "./project/sfxPromptOptimizer.js";
 import {
   geminiConnection,
   callGeminiGenerateContent,
@@ -48,8 +48,6 @@ import {
 } from "./project/geminiClient.js";
 import {
   calculateElevenLabsEstimatedCredits,
-  checkSoundLimit,
-  getCreditUserKey,
   readAIAgentWeeklyCreditLimit,
 } from "./project/creditManager.js";
 import { reencodeTileLayer, decodeTileLayer } from "./project/tileCodec.js";
@@ -4101,46 +4099,17 @@ app.post("/local/sounds/ai/elevenlabs/generate", async (req, res) => {
     const modelId = loop ? "eleven_text_to_sound_v2" : selectedModelId;
     const generationMode = "sfx";
     const { perCall, estimatedCredits } = calculateElevenLabsEstimatedCredits(durationSeconds, variations);
-    const soundUserKey = getCreditUserKey(req);
-    checkSoundLimit({
-
-      userKey: soundUserKey,
-      estimatedCredits,
-      env: process.env
-    });
-
-    const optimization = await optimizeElevenLabsSfxPrompt(originalPrompt, {
-      env: process.env,
-
-      userKey: soundUserKey
-    });
+    // Personal sound keys are local only. Do not look up or consume server credits.
+    if (req.headers.authorization) return res.status(400).json({error:"개인 키와 서버 인증을 동시에 사용할 수 없습니다."});
+    const personal = req.get("X-GMA-ElevenLabs-Key")?.trim();
+    const apiKey = personal || process.env.ELEVENLABS_API_KEY?.trim();
+    if (!apiKey) return res.status(400).json({error:"개인 ElevenLabs 키를 입력하세요."});
+    if (originalPrompt.length>200) return res.status(400).json({error:"효과음 설명은 200자까지 입력하세요."});
+    const optimization = !personal && process.env.GEMINI_API_KEY?.trim()
+      ? await optimizeElevenLabsSfxPrompt(originalPrompt,{env:process.env})
+      : {usedPrompt:originalPrompt,optimized:false};
     const usedPrompt = optimization.usedPrompt.trim();
-    if (!usedPrompt || containsHangul(usedPrompt)) {
-      throw Object.assign(
-        new Error("영문 프롬프트 변환에 실패했습니다: 응답에 한글 포함"),
-        {
-          status: 502,
-          code: "SFX_PROMPT_OPTIMIZATION_FAILED",
-          reason: "응답에 한글 포함",
-          model: optimization.model || null,
-          rawResponseText: usedPrompt
-        }
-      );
-    }
-    if (usedPrompt.length > 200) {
-      throw Object.assign(
-        new Error("영문 프롬프트 변환에 실패했습니다: 응답이 200자 초과"),
-        { status: 502, code: "SFX_PROMPT_OPTIMIZATION_FAILED", reason: "응답이 200자 초과" }
-      );
-    }
-
-    const apiKey = String(process.env.ELEVENLABS_API_KEY || "").trim();
-    if (!apiKey) {
-      throw Object.assign(
-        new Error("ELEVENLABS_API_KEY가 설정되지 않았습니다. 루트 .env에 키를 추가하고 서버를 재시작하세요."),
-        { status: 503 }
-      );
-    }
+    if (!usedPrompt || usedPrompt.length>200) throw Object.assign(new Error("효과음 설명을 확인하세요."),{status:400});
     const requestBody = {
       text: usedPrompt,
       model_id: modelId,
@@ -4154,7 +4123,7 @@ app.post("/local/sounds/ai/elevenlabs/generate", async (req, res) => {
         "https://api.elevenlabs.io/v1/sound-generation?output_format=mp3_44100_128",
         {
           method: "POST",
-          signal: AbortSignal.timeout(60_000),
+          signal: AbortSignal.timeout(60_000), redirect: "error",
           headers: {
             "xi-api-key": apiKey,
             "Content-Type": "application/json",
@@ -4164,16 +4133,16 @@ app.post("/local/sounds/ai/elevenlabs/generate", async (req, res) => {
         }
       );
       if (!response.ok) {
-        const detail = (await response.text()).slice(0, 1000);
+        await response.body?.cancel();
         throw Object.assign(
-          new Error(detail || `ElevenLabs 요청이 실패했습니다 (${response.status}).`),
+          new Error(`ElevenLabs 요청이 실패했습니다 (${response.status}).`),
           { status: response.status }
         );
       }
       const buffer = Buffer.from(await response.arrayBuffer());
       if (!buffer.length) throw Object.assign(new Error("ElevenLabs가 빈 오디오 응답을 반환했습니다."), { status: 502 });
       const characterCostHeader = response.headers.get("character-cost");
-      const parsedCharacterCost = Number(characterCostHeader);
+      const parsedCharacterCost = characterCostHeader?.trim() ? Number(characterCostHeader) : NaN;
       const characterCost = Number.isFinite(parsedCharacterCost) && parsedCharacterCost >= 0
         ? Math.floor(parsedCharacterCost)
         : perCall;
@@ -4242,24 +4211,6 @@ app.post("/local/sounds/ai/elevenlabs/generate", async (req, res) => {
       }
     });
   } catch (error) {
-    if (error?.code === "SOUND_AI_WEEKLY_LIMIT_EXCEEDED"
-      || error?.code === "SOUND_AI_DAILY_LIMIT_EXCEEDED") {
-      return res.status(429).json({
-        ok: false,
-        error: "주간 ElevenLabs 사운드 AI 크레딧 한도를 초과했습니다.",
-        credits: error.credits || null
-      });
-    }
-    if (error?.code === "AI_AGENT_WEEKLY_LIMIT_EXCEEDED"
-      || error?.code === "AI_AGENT_DAILY_LIMIT_EXCEEDED"
-      || error?.code === "GEMINI_DAILY_LIMIT_EXCEEDED") {
-      const weeklyLimit = readAIAgentWeeklyCreditLimit(process.env);
-      return res.status(429).json({
-        ok: false,
-        error: `주간 AI 에이전트 크레딧 한도(${weeklyLimit} 크레딧)를 초과했습니다.`,
-        credits: error.credits || null
-      });
-    }
     const payload = {
       ok: false,
       error: error.message,

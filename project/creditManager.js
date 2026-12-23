@@ -1,3 +1,7 @@
+export const GEMINI_TOKENS_PER_CREDIT = 10_000;
+const agentLimit = env => String(env?.GEMINI_WEEKLY_CREDIT_LIMIT ?? "").trim() || String(env?.AI_AGENT_WEEKLY_CREDIT_LIMIT ?? "").trim();
+const soundLimit = env => String(env?.SOUND_WEEKLY_CREDIT_LIMIT ?? "").trim() || String(env?.ELEVENLABS_WEEKLY_CREDIT_LIMIT ?? "").trim();
+
 export function readKoreanWeekStart(nowMs = Date.now()) {
   const kstNow = new Date(nowMs + 9 * 60 * 60 * 1000);
   const day = kstNow.getUTCDay();
@@ -8,7 +12,7 @@ export function readKoreanWeekStart(nowMs = Date.now()) {
 }
 
 export function readAIAgentWeeklyCreditLimit(env = process.env) {
-  const raw = String(env?.AI_AGENT_WEEKLY_CREDIT_LIMIT ?? "").trim();
+  const raw = agentLimit(env);
   if (/^\d+$/.test(raw)) {
     const parsed = Number(raw);
     if (Number.isSafeInteger(parsed) && parsed > 0) return parsed;
@@ -17,7 +21,7 @@ export function readAIAgentWeeklyCreditLimit(env = process.env) {
 }
 
 export function readElevenLabsWeeklyCreditLimit(env = process.env) {
-  const raw = String(env?.ELEVENLABS_WEEKLY_CREDIT_LIMIT ?? "").trim();
+  const raw = soundLimit(env);
   if (/^\d+$/.test(raw)) {
     const parsed = Number(raw);
     if (Number.isSafeInteger(parsed) && parsed > 0) return parsed;
@@ -35,13 +39,13 @@ export function readImageAIWeeklyLimit(env = process.env) {
 }
 
 export function isAIAgentQuotaDisabled(env = process.env) {
-  const unlimited = String(env?.AI_AGENT_WEEKLY_CREDIT_LIMIT ?? "").trim().toLowerCase() === "unlimited";
+  const unlimited = agentLimit(env).toLowerCase() === "unlimited";
   const disableFlag = String(env?.DISABLE_AI_QUOTA ?? "").trim().toLowerCase();
   return unlimited || ["true", "1", "yes", "on"].includes(disableFlag);
 }
 
 export function isElevenLabsQuotaDisabled(env = process.env) {
-  const unlimited = String(env?.ELEVENLABS_WEEKLY_CREDIT_LIMIT ?? "").trim().toLowerCase() === "unlimited";
+  const unlimited = soundLimit(env).toLowerCase() === "unlimited";
   const disableFlag = String(env?.DISABLE_AI_QUOTA ?? "").trim().toLowerCase();
   return unlimited || ["true", "1", "yes", "on"].includes(disableFlag);
 }

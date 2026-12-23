@@ -39,7 +39,7 @@ try {
   const agentLogs = store.getCreditUsageLogs(userKey, "agent", 100);
   const soundLogs = store.getCreditUsageLogs(userKey, "sound", 100);
   const imageLogs = store.getCreditUsageLogs(userKey, "image", 100);
-  assert(agentLogs.length === 1 && agentLogs[0].amount === 1, "agent log failed");
+  assert(agentLogs.length === 1 && agentLogs[0].amount === 0.1, "agent log failed");
   assert(soundLogs.length === 1 && soundLogs[0].amount === 40, "sound log failed");
   assert(imageLogs.length === 1 && imageLogs[0].amount === 1, "image log failed");
 

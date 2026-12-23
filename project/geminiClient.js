@@ -1,7 +1,7 @@
 import { publicAssetUrl } from "./localConfig.js";
 import {
   checkAIAgentLimit,
-  readAIAgentWeeklyCreditLimit,
+  GEMINI_TOKENS_PER_CREDIT,
   getEffectiveWeeklyLimits,
   weightedAIAgentTokens
 } from "./creditManager.js";
@@ -227,10 +227,6 @@ export function getGeminiUsageUserKey(req) {
   return ip ? `ip:${ip}` : "local";
 }
 
-function assertGeminiDailyLimit({ usageStore, userKey, env }) {
-  return checkAIAgentLimit({ usageStore, userKey, env });
-}
-
 function recordGeminiUsageAndLog({
   usageStore,
   userKey,
@@ -265,7 +261,7 @@ function recordGeminiUsageAndLog({
       )
     : null;
   const creditsUsed = recorded?.usedCredits
-    ?? Number((weightedTokens / 1000).toFixed(1));
+    ?? weightedTokens / GEMINI_TOKENS_PER_CREDIT;
   console.log(
     `[AI_USAGE] provider=gemini feature=${feature} model=${model} raw=${usage.totalTokens} ` +
     `weighted=${weightedTokens} creditsUsed=${creditsUsed}`
@@ -295,7 +291,7 @@ export async function callGeminiGenerateContentWithUsage({
   signal,
   timeoutMs = 30_000
 }) {
-  assertGeminiDailyLimit({ usageStore, userKey, env });
+  checkAIAgentLimit({ usageStore, userKey, env });
   const data = await callGeminiGenerateContent({
     env,
     apiKey,
@@ -336,7 +332,7 @@ export async function callGeminiStreamGenerateContentWithUsage({
   signal,
   timeoutMs = 30_000
 }) {
-  assertGeminiDailyLimit({ usageStore, userKey, env });
+  checkAIAgentLimit({ usageStore, userKey, env });
   const key = String(apiKey || readGeminiApiKey(env)).trim();
   const selectedModel = GEMINI_CODE_MODEL;
   const sanitizedGenerationConfig = sanitizeGeminiGenerationConfig(generationConfig);
