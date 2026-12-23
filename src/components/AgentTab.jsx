@@ -5,6 +5,9 @@ import { geminiCredentials, geminiMode, geminiRequest } from "../auth/gemini";
 import { useTabEffect } from "../utils/tabActivity";
 import { useEffect, useMemo, useRef, useState } from "react";
 import AgentComposer from "./AgentComposer";
+import { GM_AI_MODEL_STORAGE_KEYS, readGmAiModel, writeGmAiModel } from "./GmAiThinkingLevelControl";
+import { captureShaderPreviewPng } from "../utils/gmShaderPreview3d";
+import AgentAttachmentPicker from "./AgentAttachmentPicker";
 import { activeTurns, chatWindow, contextHistory } from "../../project/agentContext";
 import { createPortal } from "react-dom";
 import ReactMarkdown from "react-markdown";
@@ -17,6 +20,9 @@ import {
   Copy,
   FileCode2,
   Loader2,
+  MessageSquare,
+  PanelRightClose,
+  PanelRightOpen,
   Plus,
   Search,
   Trash2,
@@ -242,9 +248,232 @@ function formatTokenCount(totalTokens) {
   return `${tokens} tok`;
 }
 
-function ToolCards({ trace, restored = false, stopped = false }) {
+async function copyTextToClipboard(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    try {
+      const textarea = document.createElement("textarea");
+      textarea.value = text;
+      textarea.setAttribute("readonly", "");
+      textarea.style.cssText = "position:fixed;left:-9999px;top:0";
+      document.body.appendChild(textarea);
+      textarea.select();
+      const ok = document.execCommand("copy");
+      textarea.remove();
+      return ok;
+    } catch {
+      return false;
+    }
+  }
+}
+
+function formatToolTraceMarkdown(trace, restored = false, stopped = false) {
+  if (!trace?.length) return "";
+  const lines = ["### Tool Trace"];
+  trace.forEach((tool, i) => {
+    const status = tool.ok == null
+      ? (stopped ? "중단" : "실행 중")
+      : !tool.ok ? "실패" : restored ? "실행 기록" : tool.saved ? "저장" : "완료";
+    const ms = tool.ms != null ? ` · ${tool.ms} ms` : "";
+    const step = tool.step != null ? ` · S${tool.step}` : "";
+    lines.push(`#### ${i + 1}. [${status}] \`${tool.name}\`${step}${ms}`);
+    const argsVal = tool.args ?? tool.argsSummary;
+    if (argsVal) {
+      const text = typeof argsVal === "string" ? argsVal : JSON.stringify(argsVal, null, 2);
+      lines.push("**입력**", "```json", text, "```");
+    }
+    if (tool.image?.label) lines.push(`> 이미지: ${tool.image.label}`);
+    const resVal = tool.result ?? tool.resultSummary;
+    if (resVal) {
+      const text = typeof resVal === "string" ? resVal : JSON.stringify(resVal, null, 2);
+      lines.push("**결과**", "```text", text, "```");
+    }
+  });
+  return lines.join("\n");
+}
+
+function formatTurnForCopy(turn) {
+  if (!turn) return "";
+  if (turn.data?.mode === "compact") {
+    return [
+      `## [Compact] 약 ${Number(turn.data.before || 0).toLocaleString()} → ${Number(turn.data.after || 0).toLocaleString()} 토큰`,
+      turn.data.reply || ""
+    ].filter(Boolean).join("\n\n");
+  }
+  if (turn.role === "user") {
+    const header = `## [User]${turn.planOnly ? " (기획만)" : ""}`;
+    const parts = [header, turn.content || ""];
+    if (turn.attachments?.length) {
+      parts.push(`첨부 파일: ${turn.attachments.join(", ")}`);
+    }
+    return parts.filter(Boolean).join("\n\n");
+  }
+  const data = turn.data || {};
+  const level = data.thinkingLevel || data.reasoningEffort || data.effort;
+  const meta = [
+    data.model || "Project Agent",
+    level ? level.toUpperCase() : "",
+    `${Number(turn.elapsed || 0).toFixed(1)}초`,
+    data.totalUsage?.totalTokens > 0 ? formatTokenCount(data.totalUsage.totalTokens) : "",
+    data.totalUsage?.thoughtsTokens > 0 ? `사고 ${formatTokenCount(data.totalUsage.thoughtsTokens)}` : ""
+  ].filter(Boolean).join(" · ");
+  const restored = data.rolledBack || (data.mode === "error" && data.reply?.includes("변경을 자동 복원했습니다."));
+  const parts = [`## [Assistant] (${meta})`];
+  if (restored) parts.push("> 상태: 이 요청의 변경이 복원되었습니다.");
+  else if (data.mode === "error" && data.transactionId) parts.push("> 상태: 작업 중단 · 저장된 변경 유지");
+  if (data.changedPaths?.length) {
+    parts.push(`### 변경된 파일 (${data.changedPaths.length})\n${data.changedPaths.map((p) => `- ${p}`).join("\n")}`);
+  }
+  const traceMd = formatToolTraceMarkdown(data.toolTrace, restored, data.mode === "error");
+  if (traceMd) parts.push(traceMd);
+  if (data.mode === "clarify") {
+    const q = String(data.question || data.text || data.message || data.summary || data.reply || "").trim();
+    if (q) parts.push(`### 응답\n${q}`);
+    if (data.options?.length) parts.push(`옵션: ${data.options.join(" | ")}`);
+  } else if (data.reply) {
+    parts.push(`### 응답\n${data.reply}`);
+  }
+  if (data.actions?.length) {
+    parts.push(`### Actions (${data.actions.length})\n\`\`\`json\n${JSON.stringify(data.actions, null, 2)}\n\`\`\``);
+  }
+  return parts.join("\n\n");
+}
+
+function summarizeTurnTitle(text) {
+  const clean = String(text || "").replace(/\s+/g, " ").trim();
+  if (!clean) return "(빈 메시지)";
+  return clean.length > 48 ? `${clean.slice(0, 48)}…` : clean;
+}
+
+function ChatJumpRail({ turns, activeId, onJump }) {
+  const [hovered, setHovered] = useState(false);
+  if (!turns?.length) return null;
+  return (
+    <nav
+      aria-label="대화 바로가기"
+      className="pointer-events-none absolute inset-y-3 right-3 z-20 flex items-center"
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+    >
+      <div className="pointer-events-auto relative flex max-h-full items-center">
+        {hovered && (
+          <div
+            role="menu"
+            aria-label="지난 대화 목록"
+            className="absolute right-full top-1/2 mr-2 max-h-[60vh] w-[260px] -translate-y-1/2 overflow-y-auto rounded-[6px] border border-[#454545] bg-[#1F1F1F]/95 p-1.5 shadow-2xl backdrop-blur-sm"
+          >
+            <div className="mb-1 px-2 py-0.5 text-[10px] font-semibold text-[#8E9E94]">
+              대화 이동 ({turns.length})
+            </div>
+            <div className="space-y-0.5">
+              {turns.map((turn, index) => {
+                const active = turn.id === activeId;
+                return (
+                  <button
+                    key={turn.id}
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      onJump(turn.id);
+                      setHovered(false);
+                    }}
+                    className={`flex w-full items-center gap-2 rounded-[4px] px-2 py-1.5 text-left text-[11px] transition-colors ${
+                      active
+                        ? "bg-[#273B30] text-[#E6F8ED]"
+                        : "text-[#C6C6C6] hover:bg-[#303030] hover:text-white"
+                    }`}
+                  >
+                    <span className={`w-4 shrink-0 text-right font-mono text-[9px] ${active ? "text-[#5CD68D]" : "text-[#7A7A7A]"}`}>
+                      {index + 1}
+                    </span>
+                    <span className="min-w-0 truncate">{summarizeTurnTitle(turn.content)}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+        <div className="flex max-h-full flex-col items-center gap-1.5 overflow-y-auto rounded-full border border-[#363636]/80 bg-[#1B1B1B]/75 px-1.5 py-2 backdrop-blur-sm">
+          {turns.map((turn, index) => {
+            const active = turn.id === activeId;
+            return (
+              <button
+                key={turn.id}
+                type="button"
+                aria-label={`${index + 1}번째 대화로 이동: ${summarizeTurnTitle(turn.content)}`}
+                aria-current={active ? "true" : undefined}
+                onClick={() => {
+                  onJump(turn.id);
+                  setHovered(false);
+                }}
+                className={`shrink-0 rounded-full transition-all ${
+                  active
+                    ? "h-3 w-1.5 bg-[#5CD68D] shadow-[0_0_6px_rgba(92,214,141,0.55)]"
+                    : "h-1.5 w-1.5 bg-[#666666] hover:scale-125 hover:bg-[#9BD8B2]"
+                }`}
+              />
+            );
+          })}
+        </div>
+      </div>
+    </nav>
+  );
+}
+
+function StepChecklist({ steps, collapsed = false }) {
+  if (!steps?.length) return null;
+  const doneCount = steps.filter(s => s.status === "done" || s.status === "skipped").length;
+  const list = <ul className="space-y-1 text-[11px] leading-4 text-[#C6C6C6]">
+    {steps.map((step, i) => {
+      const done = step.status === "done";
+      const active = step.status === "in_progress";
+      const skipped = step.status === "skipped";
+      const icon = done ? "✓" : active ? "◉" : skipped ? "–" : "○";
+      const iconClass = done ? "text-[#5CD68D]" : active ? "text-[#80D4FF]" : "text-[#777]";
+      const textClass = done ? "text-[#A7D7BA]" : active ? "font-medium text-[#EFEFEF]" : skipped ? "text-[#777] line-through" : "text-[#9A9A9A]";
+      return (
+        <li key={`${i}-${step.title}`} className="flex items-start gap-1.5">
+          <span className={`w-3 shrink-0 text-center font-mono text-[10px] ${iconClass}`} aria-hidden="true">{icon}</span>
+          <span className={`min-w-0 break-words ${textClass}`}>{step.title}</span>
+        </li>
+      );
+    })}
+  </ul>;
+  if (!collapsed) {
+    return <div className="mt-2 rounded-[4px] border border-[#343434] bg-[#202020] px-2.5 py-2" aria-label="작업 단계">
+      <div className="mb-1.5 text-[10px] font-semibold text-[#9EB2A6]">작업 단계 · {doneCount}/{steps.length}</div>
+      {list}
+    </div>;
+  }
+  return <details className="mt-2 rounded-[4px] border border-[#333333] bg-[#212121]">
+    <summary className="cursor-pointer select-none px-2.5 py-1.5 text-[11px] text-[#9E9E9E] hover:text-[#DCDCDC]">
+      작업 단계 <span className="text-[#7E9E8B]">· {doneCount}/{steps.length} 완료</span>
+    </summary>
+    <div className="px-2.5 pb-2">{list}</div>
+  </details>;
+}
+
+function ProgressLog({ log }) {
+  if (!log?.length) return null;
+  return <ul className="mt-2 space-y-1 border-l border-[#3A3A3A] pl-2.5 text-[11px] leading-4 text-[#A9A9A9]">
+    {log.map((entry, i) => (
+      <li key={`${entry.phase || "step"}-${i}`} className="flex items-start gap-1.5">
+        <span className={entry.phase === "repair" ? "text-[#F0C66B]" : entry.phase === "plan" ? "text-[#80B9EB]" : "text-[#5CD68D]"}>•</span>
+        <span className="min-w-0 break-words">{entry.message}</span>
+      </li>
+    ))}
+  </ul>;
+}
+
+function ToolCards({ trace, restored = false, stopped = false, collapsed = true }) {
   if (!trace?.length) return null;
-  return <div className="mt-2 min-w-0 space-y-1">
+  const savedCount = trace.filter(tool => tool?.ok && tool?.saved).length;
+  const failCount = trace.filter(tool => tool?.ok === false).length;
+  const totalMs = trace.reduce((sum, tool) => sum + (Number(tool?.ms) || 0), 0);
+  const images = trace.filter(tool => tool?.image?.data);
+  const list = <div className="mt-1.5 min-w-0 space-y-1">
     {trace.map((tool, i) => (
       <details key={tool.index ?? i} className="rounded border border-[#414141] bg-[#202020] text-xs">
         <summary className="cursor-pointer break-all px-2 py-2 text-[#DCDCDC]">
@@ -264,6 +493,24 @@ function ToolCards({ trace, restored = false, stopped = false }) {
       </details>
     ))}
   </div>;
+  if (!collapsed) return <div className="mt-2">{list}</div>;
+  return <div className="mt-2 min-w-0">
+    {images.map((tool, i) => (
+      <figure key={`img-${tool.index ?? i}`} className="mb-2">
+        <img className="max-w-full rounded border border-[#3A3A3A]" src={"data:image/png;base64," + tool.image.data} alt={tool.image.label} />
+        <figcaption className="mt-1 text-[11px] text-[#AAA]">{tool.image.label}</figcaption>
+      </figure>
+    ))}
+    <details className="rounded border border-[#353535] bg-[#1E1E1E] text-[11px] text-[#A8A8A8]">
+      <summary className="cursor-pointer select-none px-2.5 py-1.5 hover:text-[#DCDCDC]">
+        세부 작업 {trace.length}건
+        {savedCount > 0 && <span className="text-[#92D8AE]"> · 저장 {savedCount}</span>}
+        {failCount > 0 && <span className="text-[#F0C66B]"> · 실패 {failCount}</span>}
+        {totalMs > 0 && <span className="text-[#888]"> · {totalMs >= 1000 ? `${(totalMs / 1000).toFixed(1)}s` : `${totalMs} ms`}</span>}
+      </summary>
+      <div className="px-2 pb-2">{list}</div>
+    </details>
+  </div>;
 }
 
 function ResponseMeta({ turn }) {
@@ -275,12 +522,19 @@ function ResponseMeta({ turn }) {
       <strong className="text-[#92D8AE]">{data.model || "Project Agent"}</strong>
       {level && <span>{level.toUpperCase()}</span>}
       <span>{Number(turn.elapsed || 0).toFixed(1)}초</span>
-      {data.totalUsage?.totalTokens > 0 && <span>{formatTokenCount(data.totalUsage.totalTokens)} 토큰</span>}
+      {data.totalUsage?.totalTokens > 0 && (
+        <span title={data.totalUsage.cachedTokens > 0 ? `캐시 히트 ${formatTokenCount(data.totalUsage.cachedTokens)} 토큰 포함` : undefined}>
+          {formatTokenCount(data.totalUsage.totalTokens)} 토큰
+          {data.totalUsage.cachedTokens > 0 ? ` (캐시 ${formatTokenCount(data.totalUsage.cachedTokens)})` : ""}
+        </span>
+      )}
     </div>
     {restored ? <p className="mt-2 text-xs text-[#bbb]">이 요청의 변경은 복원됐습니다. 아래는 당시 실행 기록입니다.</p>
       : data.mode === "error" && data.transactionId && <p className="mt-2 text-xs font-semibold text-[#F0C66B]">
         작업 중단 · 저장된 변경 유지
       </p>}
+    <StepChecklist steps={data.stepPlan} collapsed />
+    <ProgressLog log={data.progressLog} />
     <ToolCards trace={data.toolTrace} restored={restored} stopped={data.mode === "error"} />
   </div>;
 }
@@ -288,6 +542,8 @@ function ResponseMeta({ turn }) {
 export default function AgentTab({ planOnly, setPlanOnly, planRevision, initialPrompt = "", initialAttachedPaths = [], onConnectionSettings }) {
   const [compile, setCompile] = useState(false);
   const [playtest, setPlaytest] = useState(false);
+  const [allowPaidAuto, setAllowPaidAuto] = useState(false);
+  const [pendingApproval, setPendingApproval] = useState(null);
   const { authenticated, loading: checkingLogin } = useAuth();
   const [prompt, setPrompt] = useState("");
   const [projectMap, setProjectMap] = useState(null);
@@ -305,13 +561,12 @@ export default function AgentTab({ planOnly, setPlanOnly, planRevision, initialP
     ...attachedPaths, ...extractFollowupFilePaths(prompt, activeTurns(conversation))
   ])], [attachedPaths, prompt, conversation]);
   const [message, setMessage] = useState("");
+  const [model, setModel] = useState(() => readGmAiModel(GM_AI_MODEL_STORAGE_KEYS.agent));
   const [thinkingLevel, setThinkingLevel] = useState(() => {
     const level = localStorage.getItem("gm_agent_thinkingLevel") || localStorage.getItem("gm_assistant_reasoningEffort")?.toUpperCase();
     return ["LOW", "MEDIUM", "HIGH"].includes(level) ? level : "MEDIUM";
   });
   const [explorerOpen, setExplorerOpen] = useState(false);
-  const [search, setSearch] = useState("");
-  const [expandedFolders, setExpandedFolders] = useState({ Objects: true, Scripts: true });
   const [isLoading, setIsLoading] = useState(false);
   const [isApplying, setIsApplying] = useState(false);
   const [applyError, setApplyError] = useState(null);
@@ -319,9 +574,76 @@ export default function AgentTab({ planOnly, setPlanOnly, planRevision, initialP
   const [elapsed, setElapsed] = useState(0);
   const [liveStatus, setLiveStatus] = useState(null);
   const [liveStepTrace, setLiveStepTrace] = useState([]);
+  const [liveProgressLog, setLiveProgressLog] = useState([]);
+  const [liveStepPlan, setLiveStepPlan] = useState([]);
   const [projectChatKey, setProjectChatKey] = useState(null);
+  const [sessions, setSessions] = useState([]);
+  const [activeSessionId, setActiveSessionId] = useState(null);
+  const [sessionsOpen, setSessionsOpen] = useState(() => localStorage.getItem("gm_agent_sessions_open") !== "false");
   const [sessionHydrated, setSessionHydrated] = useState(false);
   const [applyStates, setApplyStates] = useState({});
+  const [copiedKey, setCopiedKey] = useState(null);
+  const copyTimerRef = useRef(0);
+  const chatScrollRef = useRef(null);
+  const userTurnRefs = useRef(new Map());
+  const scrollRafRef = useRef(0);
+  const highlightTimerRef = useRef(0);
+  const [activeJumpId, setActiveJumpId] = useState(null);
+  const [highlightedTurnId, setHighlightedTurnId] = useState(null);
+  const userTurns = useMemo(
+    () => conversation.filter((turn) => turn.role === "user" && turn.data?.mode !== "compact"),
+    [conversation]
+  );
+
+  const updateActiveJumpTurn = () => {
+    const container = chatScrollRef.current;
+    if (!container || !userTurns.length) {
+      setActiveJumpId(null);
+      return;
+    }
+    const containerTop = container.getBoundingClientRect().top;
+    let currentId = userTurns[0].id;
+    for (const turn of userTurns) {
+      const node = userTurnRefs.current.get(turn.id);
+      if (!node) continue;
+      if (node.getBoundingClientRect().top - containerTop <= 100) {
+        currentId = turn.id;
+      } else {
+        break;
+      }
+    }
+    setActiveJumpId(currentId);
+  };
+
+  useEffect(() => {
+    updateActiveJumpTurn();
+  }, [userTurns]);
+
+  useEffect(() => () => {
+    window.cancelAnimationFrame(scrollRafRef.current);
+    window.clearTimeout(highlightTimerRef.current);
+  }, []);
+
+  const jumpToUserTurn = (turnId) => {
+    const node = userTurnRefs.current.get(turnId);
+    if (!node) return;
+    setActiveJumpId(turnId);
+    node.scrollIntoView({ behavior: "smooth", block: "start" });
+    setHighlightedTurnId(turnId);
+    window.clearTimeout(highlightTimerRef.current);
+    highlightTimerRef.current = window.setTimeout(() => {
+      setHighlightedTurnId((current) => (current === turnId ? null : current));
+    }, 1200);
+  };
+  useEffect(() => () => window.clearTimeout(copyTimerRef.current), []);
+  async function handleCopy(key, text) {
+    if (!text) return;
+    if (await copyTextToClipboard(text)) {
+      setCopiedKey(key);
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => setCopiedKey(null), 1800);
+    }
+  }
   const [explorerPosition, setExplorerPosition] = useState({ top: 0, left: 0 });
   const [libraryModalOpen, setLibraryModalOpen] = useState(false);
   const [libraryStatusAvailable, setLibraryStatusAvailable] = useState(true);
@@ -362,10 +684,20 @@ export default function AgentTab({ planOnly, setPlanOnly, planRevision, initialP
         setProjectChatKey(chatKey);
         let remoteMessages = null;
         try {
-          const chatResponse = await fetch("/api/local/chat-history");
-          if (chatResponse.ok) {
-            const chatData = await chatResponse.json();
-            remoteMessages = Array.isArray(chatData.messages) ? chatData.messages : null;
+          const sessionResponse = await fetch("/api/local/chat-sessions");
+          if (sessionResponse.ok) {
+            const sessionData = await sessionResponse.json();
+            if (Array.isArray(sessionData.sessions)) {
+              setSessions(sessionData.sessions);
+              setActiveSessionId(sessionData.activeSessionId || sessionData.sessions[0]?.id || null);
+            }
+            remoteMessages = Array.isArray(sessionData.messages) ? sessionData.messages : null;
+          } else {
+            const chatResponse = await fetch("/api/local/chat-history");
+            if (chatResponse.ok) {
+              const chatData = await chatResponse.json();
+              remoteMessages = Array.isArray(chatData.messages) ? chatData.messages : null;
+            }
           }
         } catch {
           remoteMessages = null;
@@ -408,6 +740,10 @@ export default function AgentTab({ planOnly, setPlanOnly, planRevision, initialP
   }, []);
 
   useEffect(() => {
+    writeGmAiModel(GM_AI_MODEL_STORAGE_KEYS.agent, model);
+  }, [model]);
+
+  useEffect(() => {
     localStorage.setItem("gm_agent_thinkingLevel", thinkingLevel);
   }, [thinkingLevel]);
 
@@ -432,25 +768,42 @@ export default function AgentTab({ planOnly, setPlanOnly, planRevision, initialP
   }, [projectChatKey, sessionHydrated, conversation, attachedPaths, prompt, suggestion]);
 
   useEffect(() => {
+    localStorage.setItem("gm_agent_sessions_open", String(sessionsOpen));
+  }, [sessionsOpen]);
+
+  useEffect(() => {
     if (!projectChatKey || !sessionHydrated) return;
     if (skipNextPersistenceRef.current) {
       skipNextPersistenceRef.current = false;
       return;
     }
-    pendingHistory.current = pendingHistory.current.then(() => fetch("/api/local/chat-history", {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ messages: chatWindow(conversation) })
-    })).then(response => {
+    const targetSessionId = activeSessionId;
+    const payload = chatWindow(conversation);
+    pendingHistory.current = pendingHistory.current.then(async () => {
+      const response = targetSessionId
+        ? await fetch(`/api/local/chat-sessions/${encodeURIComponent(targetSessionId)}/messages`, {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ messages: payload })
+          })
+        : await fetch("/api/local/chat-history", {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ messages: payload })
+          });
       if (!response.ok) throw new Error();
+      if (targetSessionId) {
+        const data = await response.json().catch(() => null);
+        if (Array.isArray(data?.sessions)) setSessions(data.sessions);
+      }
     }).catch(() => setMessage("프로젝트에 채팅 기록을 저장하지 못했습니다."));
-  }, [projectChatKey, sessionHydrated, conversation]);
+  }, [projectChatKey, sessionHydrated, conversation, activeSessionId]);
 
   useEffect(() => () => requestControllerRef.current?.abort(), []);
 
   useTabEffect(() => {
     feedEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-  }, [conversation, isLoading, liveStepTrace.length]);
+  }, [conversation, isLoading, liveStepTrace.length, liveProgressLog.length]);
 
   function updateExplorerPosition() {
     if (!explorerButtonRef.current) return;
@@ -474,6 +827,87 @@ export default function AgentTab({ planOnly, setPlanOnly, planRevision, initialP
     });
   }
 
+  function applyLoadedSession(messages) {
+    const windowed = Array.isArray(messages) ? chatWindow(messages) : [];
+    const restoredStates = {};
+    for (const turn of windowed) {
+      if (turn.applyState) restoredStates[turn.id] = turn.applyState;
+    }
+    skipNextPersistenceRef.current = true;
+    setConversation(windowed);
+    setApplyStates(restoredStates);
+    setSuggestion(null);
+    setApplyError(null);
+    setApplySuccess(null);
+    setAttachedPaths([]);
+    setPrompt("");
+    setLiveTokens(0);
+    setLiveProgressLog([]);
+    setLiveStepPlan([]);
+    setLiveStepTrace([]);
+    setMessage("");
+  }
+
+  async function createSession() {
+    if (isLoading || isApplying) return;
+    try {
+      await pendingHistory.current;
+      const response = await fetch("/api/local/chat-sessions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({})
+      });
+      const data = await fetchJsonResponse(response);
+      if (!response.ok) throw new Error(data.error || "새 세션을 만들지 못했습니다.");
+      setSessions(Array.isArray(data.sessions) ? data.sessions : []);
+      setActiveSessionId(data.activeSessionId || data.session?.id || null);
+      applyLoadedSession([]);
+      setMessage("새 대화 세션을 만들었습니다.");
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "새 세션을 만들지 못했습니다.");
+    }
+  }
+
+  async function selectSession(id) {
+    if (!id || id === activeSessionId || isLoading || isApplying) return;
+    try {
+      await pendingHistory.current;
+      const response = await fetch(`/api/local/chat-sessions/${encodeURIComponent(id)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ activate: true })
+      });
+      const data = await fetchJsonResponse(response);
+      if (!response.ok) throw new Error(data.error || "세션을 불러오지 못했습니다.");
+      setSessions(Array.isArray(data.sessions) ? data.sessions : []);
+      setActiveSessionId(data.activeSessionId || id);
+      applyLoadedSession(data.messages);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "세션을 불러오지 못했습니다.");
+    }
+  }
+
+  async function deleteSession(id, event) {
+    event?.stopPropagation();
+    if (!id || isLoading || isApplying) return;
+    try {
+      await pendingHistory.current;
+      const response = await fetch(`/api/local/chat-sessions/${encodeURIComponent(id)}`, {
+        method: "DELETE"
+      });
+      const data = await fetchJsonResponse(response);
+      if (!response.ok) throw new Error(data.error || "세션을 삭제하지 못했습니다.");
+      setSessions(Array.isArray(data.sessions) ? data.sessions : []);
+      const nextActiveId = data.activeSessionId || null;
+      const deletedActive = id === activeSessionId;
+      setActiveSessionId(nextActiveId);
+      if (deletedActive) applyLoadedSession(data.messages);
+      setMessage("세션을 삭제했습니다.");
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "세션을 삭제하지 못했습니다.");
+    }
+  }
+
   async function clearConversation() {
     skipNextPersistenceRef.current = true;
     setConversation([]);
@@ -484,8 +918,22 @@ export default function AgentTab({ planOnly, setPlanOnly, planRevision, initialP
     setMessage("");
     if (projectChatKey) localStorage.removeItem(projectChatKey);
     try {
-      pendingHistory.current = pendingHistory.current.then(() => fetch("/api/local/chat-history", { method: "DELETE" }));
-      if (!(await pendingHistory.current).ok) throw new Error();
+      const targetSessionId = activeSessionId;
+      pendingHistory.current = pendingHistory.current.then(async () => {
+        const response = targetSessionId
+          ? await fetch(`/api/local/chat-sessions/${encodeURIComponent(targetSessionId)}/messages`, {
+              method: "PUT",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ messages: [] })
+            })
+          : await fetch("/api/local/chat-history", { method: "DELETE" });
+        if (!response.ok) throw new Error();
+        if (targetSessionId) {
+          const data = await response.json().catch(() => null);
+          if (Array.isArray(data?.sessions)) setSessions(data.sessions);
+        }
+      });
+      await pendingHistory.current;
     } catch {
       setMessage("화면은 초기화했지만 채팅 로그 삭제를 완료하지 못했습니다.");
     }
@@ -514,7 +962,33 @@ export default function AgentTab({ planOnly, setPlanOnly, planRevision, initialP
     };
   }, [explorerOpen]);
 
+  async function respondApproval(approved, allowAuto = false) {
+    const approval = pendingApproval;
+    if (!approval) return;
+    setPendingApproval(null);
+    if (approved && allowAuto) setAllowPaidAuto(true);
+    try {
+      const response = await fetch("/api/local/agent/approval", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          requestId: approval.requestId,
+          approvalId: approval.approvalId,
+          approved,
+          allowAuto
+        })
+      });
+      if (!response.ok) {
+        const data = await fetchJsonResponse(response).catch(() => ({}));
+        setMessage(data.error || "승인 응답을 전달하지 못했습니다.");
+      }
+    } catch {
+      setMessage("승인 응답을 전달하지 못했습니다.");
+    }
+  }
+
   async function cancelRequest() {
+    setPendingApproval(null);
     const controller = requestControllerRef.current;
     const requestId = requestIdRef.current;
     if (!requestId) return controller?.abort();
@@ -589,14 +1063,23 @@ export default function AgentTab({ planOnly, setPlanOnly, planRevision, initialP
     setLiveStatus({ phase: "thinking", message: "프로젝트 맥락을 확인하고 있습니다..." });
     setLiveStepTrace([]);
     const trace = [];
+    const progressLog = [];
+    let currentStepPlan = null;
+    setLiveProgressLog([]);
+    setLiveStepPlan([]);
     let checkpoint = {};
     let receivedError = false;
     try {
       const token = currentToken();
+      const personalSoundKey = !authenticated ? (sessionStorage.getItem("gm_sound_byok") || "").trim() : "";
       const response = await geminiRequest(compact ? "/api/local/agent/compact" : "/api/local/agent/chat", {
         method: "POST",
-        headers: { "Content-Type": "application/json", "Accept": "text/event-stream" },
-        body: JSON.stringify({ thinkingLevel, chatHistory, ...(!compact && { prompt: requestText, attachedPaths: files, planOnly, compile:compile && !planOnly, playtest:playtest && !planOnly, userMessageId: userId }) }),
+        headers: {
+          "Content-Type": "application/json",
+          "Accept": "text/event-stream",
+          ...(personalSoundKey ? { "X-GMA-ElevenLabs-Key": personalSoundKey } : {})
+        },
+        body: JSON.stringify({ model, thinkingLevel, chatHistory, ...(!compact && { prompt: requestText, attachedPaths: files, planOnly, compile:compile && !planOnly, playtest:playtest && !planOnly, allowPaidAuto, userMessageId: userId, sessionId: activeSessionId }) }),
         signal: controller.signal
       });
       if (!response.ok) throw new Error((await fetchJsonResponse(response)).error || "요청을 시작하지 못했습니다.");
@@ -606,7 +1089,61 @@ export default function AgentTab({ planOnly, setPlanOnly, planRevision, initialP
           checkpoint = data;
           setSavedCount(data.changedPaths.length);
         }
-        if (event === "status") setLiveStatus(data);
+        if (event === "approval_required") setPendingApproval(data);
+        if (event === "paid_auto" && data?.enabled) setAllowPaidAuto(true);
+        if (event === "step_plan" && Array.isArray(data?.steps)) {
+          currentStepPlan = data.steps;
+          setLiveStepPlan(data.steps);
+        }
+        if (event === "shader_preview_request" && data?.jobId && data?.name) {
+          void (async () => {
+            let previewResult;
+            try {
+              const detailRes = await fetch(`/local/shaders/detail?name=${encodeURIComponent(data.name)}`, { cache: "no-store" });
+              const detail = await detailRes.json();
+              if (!detailRes.ok) throw new Error(detail?.error || `셰이더 '${data.name}'를 찾을 수 없습니다.`);
+              if (detail.shaderType != null && Number(detail.shaderType) !== 1) {
+                throw new Error("WebGL 미리보기는 GLSL ES(타입 1) 셰이더만 지원합니다.");
+              }
+              previewResult = captureShaderPreviewPng({
+                shaderName: data.name,
+                vsh: detail.vsh || "",
+                fsh: detail.fsh || "",
+                mode: data.mode,
+                passMode: data.passMode,
+                baseBuffer: data.baseBuffer,
+                composite: data.composite,
+                width: data.width,
+                height: data.height,
+                elapsed: data.elapsed,
+                uniforms: data.uniforms,
+                camera: data.camera,
+                light: data.light
+              });
+            } catch (err) {
+              previewResult = { ok: false, error: err?.message || "셰이더 미리보기 캡처 실패" };
+            }
+            await fetch("/api/local/agent/shader-preview/result", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                requestId: data.requestId,
+                jobId: data.jobId,
+                result: previewResult
+              })
+            }).catch(() => {});
+          })();
+        }
+        if (event === "status") {
+          setLiveStatus(data);
+          if (["plan", "step", "verify", "repair", "play", "paid"].includes(data?.phase) && data?.message) {
+            if (progressLog.at(-1)?.message !== data.message) {
+              progressLog.push({ phase: data.phase, message: data.message });
+              if (progressLog.length > 30) progressLog.shift();
+              setLiveProgressLog([...progressLog]);
+            }
+          }
+        }
         if (event === "context") setLiveTokens(data.tokens);
         if (event === "tool") {
           trace[data.index - 1] = data;
@@ -628,7 +1165,7 @@ export default function AgentTab({ planOnly, setPlanOnly, planRevision, initialP
     } catch (error) {
       let reply = error.name === "AbortError" ? "요청을 취소했습니다." : error.message;
       if (!receivedError && checkpoint.transactionId) reply += " 마지막으로 확인된 저장 내역을 표시합니다.";
-      if (!compact) addReply({ mode: "error", reply, thinkingLevel, ...checkpoint, toolTrace: trace });
+      if (!compact) addReply({ mode: "error", reply, model, thinkingLevel, ...checkpoint, progressLog, ...(currentStepPlan ? { stepPlan: currentStepPlan } : {}), toolTrace: trace });
       setMessage(reply);
     } finally {
       window.dispatchEvent(new Event("ai-credits-refresh"));
@@ -637,6 +1174,9 @@ export default function AgentTab({ planOnly, setPlanOnly, planRevision, initialP
         requestIdRef.current = null;
         setIsLoading(false);
         setLiveStatus(null);
+        setLiveProgressLog([]);
+        setLiveStepPlan([]);
+        setPendingApproval(null);
       }
     }
     function addReply(data) {
@@ -869,75 +1409,56 @@ export default function AgentTab({ planOnly, setPlanOnly, planRevision, initialP
             )}
           </button>
           {conversation.length > 0 && (
-            <button type="button" disabled={isLoading || isApplying} onClick={clearConversation} className="flex h-8 items-center gap-1.5 rounded-[3px] px-2 text-xs text-[#9E9E9E] hover:bg-[#333333] hover:text-[#DCDCDC]">
-              <Trash2 size={13} /> 지우기
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => handleCopy("all", conversation.map(formatTurnForCopy).filter(Boolean).join("\n\n---\n\n"))}
+                className="flex h-8 items-center gap-1.5 rounded-[3px] border border-[#3F3F3F] bg-[#2B2B2B] px-2 text-xs text-[#DCDCDC] hover:border-[#5CD68D] hover:text-white"
+                title="전체 대화와 도구 실행 기록을 Markdown으로 복사"
+              >
+                {copiedKey === "all" ? <><Check size={13} className="text-[#5CD68D]" /> 복사됨</> : <><Copy size={13} /> 대화 복사</>}
+              </button>
+              <button type="button" disabled={isLoading || isApplying} onClick={clearConversation} className="flex h-8 items-center gap-1.5 rounded-[3px] px-2 text-xs text-[#9E9E9E] hover:bg-[#333333] hover:text-[#DCDCDC]">
+                <Trash2 size={13} /> 지우기
+              </button>
+            </>
           )}
+          <button
+            type="button"
+            onClick={() => setSessionsOpen((open) => !open)}
+            className="flex h-8 items-center gap-1 rounded-[3px] border border-[#3A3A3A] bg-[#2A2A2A] px-2 text-xs text-[#C8C8C8] hover:border-[#5CD68D] hover:text-white"
+            title={sessionsOpen ? "세션 목록 접기" : "세션 목록 펼치기"}
+            aria-expanded={sessionsOpen}
+          >
+            {sessionsOpen ? <PanelRightClose size={14} /> : <PanelRightOpen size={14} />}
+            <span className="hidden sm:inline">세션</span>
+          </button>
         </div>
       </header>
-      <main className="flex-1 min-h-0 overflow-y-auto">
-        {explorerOpen && createPortal(
-          <div ref={explorerRef} style={{ top: explorerPosition.top, left: explorerPosition.left }} className="fixed z-[100] w-[360px] max-w-[calc(100vw-24px)] rounded-[4px] border border-[#454545] bg-[#262626] p-3 shadow-none">
-            <div className="relative mb-2 flex items-center rounded-[3px] border border-[#424242] bg-[#333333] px-2">
-              <Search size={13} className="mr-2 shrink-0 text-[#9E9E9E]" />
-              <input ref={searchInputRef} className="h-8 min-w-0 flex-1 bg-transparent pr-8 text-xs text-[#DCDCDC] outline-none" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="파일 또는 오브젝트 검색" />
-              {search.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSearch("");
-                    searchInputRef.current?.focus();
-                  }}
-                  className="absolute right-2 grid h-6 w-6 place-items-center rounded-[2px] text-[#9E9E9E] hover:bg-[#3D3D3D] hover:text-[#DCDCDC]"
-                  title="검색어 지우기"
-                >
-                  <X size={14} />
-                </button>
-              )}
-            </div>
-            <div className="max-h-[360px] overflow-auto text-xs">
-              {Object.entries(projectMap?.resources || {}).map(([dir, items]) => [
-                ({ animcurves: "Animation Curves", particles: "Particle Systems" })[dir] || dir[0].toUpperCase() + dir.slice(1), items
-              ]).map(([folderName, resources]) => (
-                <div key={folderName} className="mb-1">
-                  <button type="button" onClick={() => setExpandedFolders((current) => ({ ...current, [folderName]: !current[folderName] }))} className="flex w-full items-center gap-1 py-1 text-[#DCDCDC]">
-                    {(search.trim() || expandedFolders[folderName]) ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-                    {folderName}
-                  </button>
-                  {(search.trim() || expandedFolders[folderName]) && resources
-                    .filter((resource) => {
-                      const normalizedSearch = search.toLowerCase().replace(/\.gml$/i, "").trim();
-                      if (!normalizedSearch) return true;
-                      if (folderName === "Objects") {
-                        const searchable = [resource.name, resource.path, ...(resource.events || []).map((event) => `${resource.name} ${event.name?.replace(/\.gml$/i, "") || ""}`), ...(resource.events || []).map((event) => formatGmFileLabel(event.path))].join(" ").toLowerCase();
-                        return searchable.includes(normalizedSearch);
-                      }
-                      return `${resource.name} ${formatGmFileLabel(resource.path)} ${resource.path}`.toLowerCase().includes(normalizedSearch);
-                    })
-                    .map((resource) => folderName === "Objects" ? (
-                      <div key={resource.name} className="ml-4">
-                        <label className="flex items-center gap-2 py-1 text-[#DCDCDC]">
-                          <input className="accent-[#2D8A56]" type="checkbox" checked={attachedPaths.includes(resource.path) && (resource.events || []).every((event) => attachedPaths.includes(event.path))} onChange={() => toggleObject(resource)} />
-                          <span title={resource.path || resource.name}>{resource.name}</span>
-                        </label>
-                        {(resource.events || []).map((event) => (
-                          <label key={event.path} className="ml-5 flex items-center gap-2 py-1 text-[#9E9E9E]">
-                            <input className="accent-[#2D8A56]" type="checkbox" checked={attachedPaths.includes(event.path)} onChange={() => togglePath(event.path)} />
-                            <span title={event.path}>{formatGmFileLabel(event.path)}</span>
-                          </label>
-                        ))}
-                      </div>
-                    ) : (
-                      <label key={resource.path} className="ml-5 flex items-center gap-2 py-1 text-[#9E9E9E]">
-                        <input className="accent-[#2D8A56]" type="checkbox" checked={attachedPaths.includes(resource.path)} onChange={() => togglePath(resource.path)} />
-                        <span title={resource.path}>{formatGmFileLabel(resource.path)}</span>
-                      </label>
-                    ))}
-                </div>
-              ))}
-            </div>
-          </div>,
-          document.body
+      <div className="flex flex-1 min-h-0 min-w-0">
+      <div className="flex flex-1 min-h-0 min-w-0 flex-col">
+      <div className="relative flex flex-1 min-h-0 min-w-0">
+      <main
+        ref={chatScrollRef}
+        className="flex-1 min-h-0 overflow-y-auto"
+        onScroll={() => {
+          if (scrollRafRef.current) return;
+          scrollRafRef.current = window.requestAnimationFrame(() => {
+            scrollRafRef.current = 0;
+            updateActiveJumpTurn();
+          });
+        }}
+      >
+        {explorerOpen && (
+          <AgentAttachmentPicker
+            projectMap={projectMap}
+            attachedPaths={attachedPaths}
+            position={explorerPosition}
+            containerRef={explorerRef}
+            inputRef={searchInputRef}
+            onToggleObject={toggleObject}
+            onTogglePath={togglePath}
+          />
         )}
 
         <div className="mx-auto max-w-4xl px-4 py-4">
@@ -955,7 +1476,27 @@ export default function AgentTab({ planOnly, setPlanOnly, planRevision, initialP
                 <p className="mt-2 whitespace-pre-wrap break-words">{turn.data.reply}</p>
               </details>
             ) : turn.role === "user" ? (
-              <div key={turn.id} className="ml-auto max-w-[85%] rounded-[4px] border border-[#46525E] bg-[#323A42] px-4 py-3">
+              <div
+                key={turn.id}
+                ref={(node) => {
+                  if (node) userTurnRefs.current.set(turn.id, node);
+                  else userTurnRefs.current.delete(turn.id);
+                }}
+                className={`group relative ml-auto max-w-[85%] scroll-mt-4 rounded-[4px] border px-4 py-3 pr-10 transition-all duration-300 ${
+                  highlightedTurnId === turn.id
+                    ? "border-[#5CD68D] bg-[#2D4336] ring-1 ring-[#5CD68D]/60"
+                    : "border-[#46525E] bg-[#323A42]"
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={() => handleCopy(turn.id, formatTurnForCopy(turn))}
+                  className="absolute right-2 top-2 grid h-6 w-6 place-items-center rounded-[3px] text-[#9EB0C0] opacity-60 hover:bg-[#3D4752] hover:text-white hover:opacity-100"
+                  title="이 메시지 복사"
+                  aria-label="이 메시지 복사"
+                >
+                  {copiedKey === turn.id ? <Check size={12} className="text-[#5CD68D]" /> : <Copy size={12} />}
+                </button>
                 {turn.planOnly && <p className="mb-1 text-[11px] text-[#98ddb3]">기획만</p>}
                 <p className="whitespace-pre-wrap text-sm text-[#E6E6E6]">{turn.content}</p>
                 {turn.attachments.length > 0 && (
@@ -966,8 +1507,16 @@ export default function AgentTab({ planOnly, setPlanOnly, planRevision, initialP
               </div>
             ) : (
               <article key={turn.id} className="max-w-[94%] rounded-[4px] border border-[#3C3C3C] bg-[#242424] p-4">
-                <div className="mb-3 flex items-center justify-between gap-3">
+                <div className="mb-3 flex items-start justify-between gap-3">
                   <ResponseMeta turn={turn} />
+                  <button
+                    type="button"
+                    onClick={() => handleCopy(turn.id, formatTurnForCopy(turn))}
+                    className="inline-flex h-6 shrink-0 items-center gap-1 rounded-[3px] border border-[#3C3C3C] bg-[#2B2B2B] px-2 text-[10px] text-[#BDBDBD] hover:border-[#5CD68D] hover:text-white"
+                    title="이 응답과 도구 실행 기록 복사"
+                  >
+                    {copiedKey === turn.id ? <><Check size={11} className="text-[#5CD68D]" /> 복사됨</> : <><Copy size={11} /> 복사</>}
+                  </button>
                 </div>
                 {turn.data.transactionId && <div className="mb-3 flex flex-wrap items-center gap-3 text-xs text-[#98DDB3]">
                   {turn.data.rolledBack ? "전체 복원 완료" : <>
@@ -1333,19 +1882,47 @@ export default function AgentTab({ planOnly, setPlanOnly, planRevision, initialP
             {isLoading && (
               <article className="max-w-[94%] rounded-[4px] border border-[#3C3C3C] bg-[#242424] p-4">
                 <div className="flex items-center gap-3">
-                  <Loader2 className="animate-spin text-[#36A364]" size={18} />
+                  <Loader2 className="shrink-0 animate-spin text-[#36A364]" size={18} />
                   <div className="min-w-0 flex-1">
-                    <p className="text-sm font-bold text-[#DCDCDC]">AI 응답 생성 중...</p>
                     {liveStatus?.phase === "retry" ? (
-                      <p className="mt-1 rounded-[3px] border border-[#80683A] bg-[#3A3020] px-2 py-1.5 text-xs text-[#F0C66B]">⚠️ {liveStatus.message}</p>
+                      <p className="rounded-[3px] border border-[#80683A] bg-[#3A3020] px-2 py-1.5 text-xs text-[#F0C66B]">⚠️ {liveStatus.message}</p>
                     ) : (
-                      <p className="mt-1 text-xs text-[#9E9E9E]">{liveStatus?.message || (elapsed < 2 ? "의도 분석 및 프로젝트 컨텍스트 확인 중..." : "코드 및 변경안을 정리하고 있습니다...")}</p>
+                      <p className="truncate text-xs font-medium text-[#DCDCDC]">{liveStatus?.message || (elapsed < 2 ? "의도 분석 및 프로젝트 컨텍스트 확인 중..." : "코드 및 변경안을 정리하고 있습니다...")}</p>
                     )}
                   </div>
                   <span className="shrink-0 font-mono text-[10px] text-[#5CD68D]">{elapsed.toFixed(1)}초</span>
-                  {savedCount > 0 && <span className="text-xs text-[#98DDB3]">변경 파일 {savedCount}개 저장됨</span>}
+                  {savedCount > 0 && <span className="shrink-0 text-[11px] text-[#98DDB3]">저장 {savedCount}</span>}
                   <button type="button" onClick={cancelRequest} title="완료된 작업을 유지하고 중단합니다" className="secondary-button min-h-[32px] px-3">취소</button>
                 </div>
+                <StepChecklist steps={liveStepPlan} />
+                <ProgressLog log={liveProgressLog} />
+                {pendingApproval && (
+                  <div className="mt-3 rounded-[4px] border border-[#80683A] bg-[#2F281B] p-3 text-xs text-[#F3E2BE]">
+                    <div className="font-semibold text-[#F0C66B]">
+                      유료 {pendingApproval.kind === "image" ? "이미지" : "효과음"} 생성 승인 요청 · {pendingApproval.name}
+                    </div>
+                    <p className="mt-1 whitespace-pre-wrap break-words text-[11px] text-[#E6DAC0]">{pendingApproval.prompt}</p>
+                    <p className="mt-1.5 text-[11px] text-[#C8B99B]">
+                      예상 비용: {pendingApproval.estimatedCost} · 방식: {pendingApproval.authMode === "personal" ? "개인 ElevenLabs 키" : "서버 크레딧"}
+                      {pendingApproval.details ? ` · ${pendingApproval.details}` : ""}
+                    </p>
+                    <p className="mt-1 text-[10px] text-[#D1AE72]">에셋 파일은 롤백할 수 있지만 소모된 유료 크레딧은 복구되지 않습니다.</p>
+                    <div className="mt-2.5 flex flex-wrap gap-2">
+                      <button type="button" onClick={() => respondApproval(true, false)}
+                        className="rounded-[3px] border border-[#4F8063] bg-[#294033] px-3 py-1.5 text-[11px] font-semibold text-[#A8DAB8] hover:border-[#66B985] hover:text-white">
+                        허가
+                      </button>
+                      <button type="button" onClick={() => respondApproval(true, true)}
+                        className="rounded-[3px] border border-[#6E6040] bg-[#3C3320] px-3 py-1.5 text-[11px] font-semibold text-[#F3D38A] hover:border-[#F0C66B] hover:text-white">
+                        허가 + 자동 허가 켜기
+                      </button>
+                      <button type="button" onClick={() => respondApproval(false, false)}
+                        className="rounded-[3px] border border-[#7A3535] bg-[#3A2222] px-3 py-1.5 text-[11px] font-semibold text-[#F2B8B8] hover:bg-[#4A2929]">
+                        거절
+                      </button>
+                    </div>
+                  </div>
+                )}
                 <ToolCards trace={liveStepTrace} />
               </article>
             )}
@@ -1353,6 +1930,8 @@ export default function AgentTab({ planOnly, setPlanOnly, planRevision, initialP
           </div>
         </div>
       </main>
+      <ChatJumpRail turns={userTurns} activeId={activeJumpId} onJump={jumpToUserTurn} />
+      </div>
       <footer className="shrink-0 border-t border-[#141414] bg-[#222222] px-4 py-3">
         <div className="mx-auto max-w-4xl">
           <div className="mb-2 flex flex-wrap items-center gap-1.5">
@@ -1378,6 +1957,11 @@ export default function AgentTab({ planOnly, setPlanOnly, planRevision, initialP
               <input type="checkbox" className="accent-[#368856]" disabled={isLoading || isApplying} checked={compile}
                 onChange={e=>setCompile(e.target.checked)} />VM 컴파일
             </label>}
+            {!planOnly && <label className="flex h-7 items-center gap-1.5 px-1 text-[11px] text-[#e2c68a]"
+              title="이미지·효과음 유료 생성 시 매번 묻지 않고 바로 실행합니다 (현재 브라우저 세션 동안 유지).">
+              <input type="checkbox" className="accent-[#d8a74a]" disabled={isApplying} checked={allowPaidAuto}
+                onChange={e=>setAllowPaidAuto(e.target.checked)} />유료 자동 허가
+            </label>}
             <button ref={explorerButtonRef} type="button" onClick={toggleExplorer} className="flex h-7 items-center gap-1 rounded-[3px] border border-[#424242] bg-[#333333] px-2 text-[10px] text-[#B8B8B8] hover:text-[#DCDCDC]">
               <Plus size={12} /> 파일 첨부
             </button>
@@ -1385,14 +1969,83 @@ export default function AgentTab({ planOnly, setPlanOnly, planRevision, initialP
               <FileCode2 size={12} /> 최근 수정 파일
             </button>
           </div>
-          {playtest && !planOnly && <p className="mb-2 text-xs text-[#e2b678]">신뢰하는 게임만 선택하세요. 변경된 코드가 PC에서 실행되며 게임 저장 데이터에 영향을 줄 수 있습니다. 화면 2장은 채팅에 저장되며 BYOK는 이미지와 측정값을, 서버 요청은 측정값을 Gemini에 보냅니다.</p>}
+          {playtest && !planOnly && <p className="mb-2 text-xs text-[#e2b678]">신뢰하는 게임만 선택하세요. 변경된 코드가 PC에서 실행되며 게임 저장 데이터에 영향을 줄 수 있습니다. 축소된 화면 2장은 채팅에 저장되며 이미지와 측정값을 Gemini에 보냅니다.</p>}
           <AgentComposer playtest={playtest} planOnly={planOnly} planRevision={planRevision} prompt={prompt} setPrompt={setPrompt} history={chatHistory} paths={requestAttachments}
             liveTokens={liveTokens} onSend={assist} onSettings={onConnectionSettings} onMessage={setMessage}
             ready={sessionHydrated} busy={isLoading} applying={isApplying}
-            thinkingLevel={thinkingLevel} setThinkingLevel={setThinkingLevel} />
+            model={model} setModel={setModel} thinkingLevel={thinkingLevel} setThinkingLevel={setThinkingLevel} />
           <p role="status" className="mt-2 min-h-4 text-[11px] text-[#aaa]">{message || (planOnly ? "기획만 저장합니다. 게임을 구현하려면 ‘기획만’을 꺼 주세요." : "편집 요청은 즉시 저장됩니다. 답변에서 요청 전체를 되돌릴 수 있습니다.")}</p>
         </div>
       </footer>
+      </div>
+      {sessionsOpen && (
+        <aside className="flex w-60 shrink-0 flex-col border-l border-[#2B2B2B] bg-[#1E1E1E]" aria-label="대화 세션 목록">
+          <div className="flex h-10 shrink-0 items-center justify-between border-b border-[#2B2B2B] px-3">
+            <span className="flex items-center gap-1.5 text-[11px] font-semibold text-[#C8C8C8]">
+              <MessageSquare size={12} className="text-[#5CD68D]" /> 세션 ({sessions.length})
+            </span>
+            <button
+              type="button"
+              onClick={createSession}
+              disabled={isLoading || isApplying || !sessionHydrated}
+              className="flex h-6 items-center gap-1 rounded-[3px] border border-[#3F5C4A] bg-[#24352B] px-2 text-[10px] font-medium text-[#98DDB3] hover:border-[#5CD68D] hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
+              title="새 대화 세션 추가"
+            >
+              <Plus size={11} /> 새 세션
+            </button>
+          </div>
+          <div className="flex-1 overflow-y-auto p-2 space-y-1">
+            {sessions.length === 0 ? (
+              <p className="px-2 py-4 text-center text-[11px] text-[#777]">세션이 없습니다.</p>
+            ) : sessions.map((session) => {
+              const active = session.id === activeSessionId;
+              const disabled = isLoading || isApplying;
+              return (
+                <div
+                  key={session.id}
+                  role="button"
+                  tabIndex={disabled ? -1 : 0}
+                  aria-current={active ? "true" : undefined}
+                  title={disabled ? "작업 완료 후 세션을 전환할 수 있습니다." : session.title}
+                  onClick={() => selectSession(session.id)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" || event.key === " ") {
+                      event.preventDefault();
+                      selectSession(session.id);
+                    }
+                  }}
+                  className={`group flex items-start gap-2 rounded-[3px] border px-2.5 py-2 text-left transition-colors ${
+                    active
+                      ? "border-[#46805A] bg-[#24332A] text-[#EAEAEA]"
+                      : "border-transparent bg-[#232323] text-[#BDBDBD] hover:border-[#3A3A3A] hover:bg-[#2A2A2A] hover:text-[#EAEAEA]"
+                  } ${disabled && !active ? "cursor-not-allowed opacity-55" : "cursor-pointer"}`}
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-[11px] font-medium leading-4">{session.title || "새 대화"}</div>
+                    <div className="mt-0.5 text-[10px] text-[#888]">
+                      메시지 {session.messageCount ?? 0}개
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={disabled}
+                    onClick={(event) => deleteSession(session.id, event)}
+                    className="grid h-5 w-5 shrink-0 place-items-center rounded-[2px] text-[#888] opacity-60 hover:bg-[#3A2626] hover:text-[#F2A6A6] hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-30"
+                    title="세션 삭제"
+                    aria-label={`${session.title || "새 대화"} 삭제`}
+                  >
+                    <Trash2 size={11} />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+          <div className="shrink-0 border-t border-[#2B2B2B] px-3 py-2 text-[10px] leading-4 text-[#7F7F7F]">
+            세션별로 대화 컨텍스트가 분리 저장됩니다.
+          </div>
+        </aside>
+      )}
+      </div>
       {libraryModalOpen && createPortal(
         <div className="fixed inset-0 z-[120] grid place-items-center bg-black/60 p-4" onMouseDown={(event) => {
           if (event.target === event.currentTarget) setLibraryModalOpen(false);

@@ -200,6 +200,30 @@ export default function CodeEditorSettingsPanel() {
             </select>
           </div>
 
+          <div>
+            <div className="mb-2 flex items-center justify-between">
+              <span className="text-xs font-bold text-[#9E9E9E]">들여쓰기 (Tab)</span>
+              <span className="font-mono text-xs text-[#75D69C]">{settings.indentSize}칸</span>
+            </div>
+            <div className="flex gap-1.5" role="group" aria-label="탭 들여쓰기 칸 수">
+              {[2, 4].map((size) => (
+                <button
+                  key={size}
+                  type="button"
+                  aria-pressed={settings.indentSize === size}
+                  onClick={() => updateSetting({ indentSize: size })}
+                  className={`h-8 flex-1 rounded-[3px] border text-xs ${
+                    settings.indentSize === size
+                      ? "border-[#36A364] bg-[#244D39] text-[#A6E3B9]"
+                      : "border-[#454545] bg-[#303030] text-[#BDBDBD] hover:border-[#56B67B]"
+                  }`}
+                >
+                  {size}칸
+                </button>
+              ))}
+            </div>
+          </div>
+
           <label className="flex items-start gap-2 text-xs text-[#DCDCDC]">
             <input
               type="checkbox"
@@ -267,7 +291,7 @@ export default function CodeEditorSettingsPanel() {
             <pre
               className="min-h-[72px] overflow-auto whitespace-pre-wrap rounded-[4px] border border-[#424242] bg-[#1D1D1D] p-3 leading-5 text-[#DCDCDC]"
               style={previewStyle}
-            >{`if (a != b && x <= 1.0 && y >= 0.0) { // -> => ===\n    vec4 col = texture2D(gm_BaseTexture, v_vTexcoord);\n}`}
+            >{`if (a != b && x <= 1.0 && y >= 0.0) { // -> => ===\n${" ".repeat(settings.indentSize)}vec4 col = texture2D(gm_BaseTexture, v_vTexcoord);\n}`}
             </pre>
           </div>
 

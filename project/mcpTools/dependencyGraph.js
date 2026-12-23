@@ -11,7 +11,7 @@ import { missingSequenceVersion } from "../spriteIntegrity.js";
 // A snapshot is deliberately short lived. IDE edits need no cache invalidation.
 export async function scanDependencies(ctx, focus) {
   const data = project(ctx);
-  const nodes = new Map(), edges = [], issues = [], sources = new Map(), textures = [];
+  const nodes = new Map(), edges = [], issues = [], sources = new Map(), shaders = new Map(), textures = [];
   const seen = new Set(), functions = new Map();
   let bytes = 0, incomplete = false;
   function issue(file, reason) {
@@ -103,6 +103,16 @@ export async function scanDependencies(ctx, focus) {
       if (type === "objects") {
         node.events = (doc.eventList ?? []).map(e=>mapGmObjectEvent(e).fileName);
       }
+      if (type === "shaders") {
+        node.shaderType = doc.type;
+        const dir = path.posix.dirname(file);
+        const vshPath = dir + "/" + name + ".vsh";
+        const fshPath = dir + "/" + name + ".fsh";
+        let vsh = null, fsh = null;
+        try { vsh = await read(vshPath); } catch { issue(vshPath, "vertex shader 파일 읽기 실패"); }
+        try { fsh = await read(fshPath); } catch { issue(fshPath, "fragment shader 파일 읽기 실패"); }
+        shaders.set(name, { name, type: doc.type, vshPath, fshPath, vsh, fsh });
+      }
       walk(name,file,doc,"");
       node.checked = true;
       if (!["objects","scripts","timelines","rooms"].includes(type)) continue;
@@ -138,7 +148,7 @@ export async function scanDependencies(ctx, focus) {
     }
   }
   ctx.signal?.throwIfAborted();
-  return {nodes,edges,rooms,issues,incomplete,sources,textures};
+  return {nodes,edges,rooms,issues,incomplete,sources,shaders,textures};
 }
 
 export const dependencyGraph = tool("project_dependency_graph",

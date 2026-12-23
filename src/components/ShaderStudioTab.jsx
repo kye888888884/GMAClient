@@ -5,6 +5,14 @@ import { useTabEffect } from "../utils/tabActivity";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Copy, Pause, Play, RotateCcw, Save, WandSparkles, X } from "lucide-react";
 import { GmShaderPreviewEngine } from "../utils/gmShaderPreview";
+import {
+  DEFAULT_SHADER_3D_CAMERA,
+  DEFAULT_SHADER_3D_LIGHT,
+  GmShaderPreview3DEngine,
+  defaultShaderUniformValue,
+  detectShader3DSettings,
+  shaderUniformRange
+} from "../utils/gmShaderPreview3d";
 import { convertShadertoyToGm } from "../utils/shadertoyToGm";
 import { GmGlslEditor } from "./GmGlslEditor";
 import GmShaderAiPanel from "./GmShaderAiPanel";
@@ -296,6 +304,37 @@ function createBuiltInCanvas(kind = "built-in") {
 }
 
 const ASPECT_STORAGE_KEY = "gm_shader_preview_aspect";
+const PREVIEW_MODE_STORAGE_KEY = "gm_shader_preview_mode";
+const SETTINGS_WIDTH_STORAGE_KEY = "gm_shader_settings_panel_width";
+const PREVIEW_SPLIT_STORAGE_KEY = "gm_shader_preview_split_pct";
+const DEFAULT_SETTINGS_PANEL_WIDTH = 248;
+const DEFAULT_PREVIEW_SPLIT_PCT = 54;
+
+function readSettingsPanelWidth() {
+  try {
+    const saved = Number(localStorage.getItem(SETTINGS_WIDTH_STORAGE_KEY));
+    return Number.isFinite(saved) ? Math.min(440, Math.max(190, Math.round(saved))) : DEFAULT_SETTINGS_PANEL_WIDTH;
+  } catch {
+    return DEFAULT_SETTINGS_PANEL_WIDTH;
+  }
+}
+
+function readPreviewSplitPct() {
+  try {
+    const saved = Number(localStorage.getItem(PREVIEW_SPLIT_STORAGE_KEY));
+    return Number.isFinite(saved) ? Math.min(78, Math.max(22, saved)) : DEFAULT_PREVIEW_SPLIT_PCT;
+  } catch {
+    return DEFAULT_PREVIEW_SPLIT_PCT;
+  }
+}
+
+function readPreviewMode() {
+  try {
+    return localStorage.getItem(PREVIEW_MODE_STORAGE_KEY) === "3d" ? "3d" : "2d";
+  } catch {
+    return "2d";
+  }
+}
 
 function readPreviewAspectSettings() {
   try {
@@ -346,6 +385,68 @@ export default function ShaderStudioTab({
   const [saving, setSaving] = useState(false);
   const [filter, setFilter] = useState("nearest");
   const [background, setBackground] = useState("checker");
+  const [previewMode, setPreviewMode] = useState(readPreviewMode);
+  const [passMode3D, setPassMode3D] = useState("auto");
+  const [baseBuffer3D, setBaseBuffer3D] = useState("auto");
+  const [composite3D, setComposite3D] = useState("auto");
+  const [camera3D, setCamera3D] = useState(DEFAULT_SHADER_3D_CAMERA);
+  const [light3D, setLight3D] = useState(DEFAULT_SHADER_3D_LIGHT);
+  const camera3DRef = useRef(DEFAULT_SHADER_3D_CAMERA);
+  const light3DRef = useRef(DEFAULT_SHADER_3D_LIGHT);
+  const options3DRef = useRef({ passMode: "auto", baseBuffer: "auto", composite: "auto" });
+  const orbitDragRef = useRef(null);
+  const bodyLayoutRef = useRef(null);
+  const leftColumnRef = useRef(null);
+  const splitDragRef = useRef(null);
+  const [splitDragging, setSplitDragging] = useState(false);
+  const [settingsPanelWidth, setSettingsPanelWidth] = useState(readSettingsPanelWidth);
+  const [previewSplitPct, setPreviewSplitPct] = useState(readPreviewSplitPct);
+
+  const changeSettingsPanelWidth = (nextWidth) => {
+    const clamped = Math.min(440, Math.max(190, Math.round(nextWidth)));
+    setSettingsPanelWidth(clamped);
+    try { localStorage.setItem(SETTINGS_WIDTH_STORAGE_KEY, String(clamped)); } catch {}
+  };
+
+  const changePreviewSplitPct = (nextPct) => {
+    const clamped = Math.min(78, Math.max(22, Math.round(nextPct * 10) / 10));
+    setPreviewSplitPct(clamped);
+    try { localStorage.setItem(PREVIEW_SPLIT_STORAGE_KEY, String(clamped)); } catch {}
+  };
+
+  const startSplitDrag = (event) => {
+    if (event.button !== 0 || !leftColumnRef.current) return;
+    event.preventDefault();
+    const containerHeight = Math.max(1, leftColumnRef.current.clientHeight);
+    splitDragRef.current = { startY: event.clientY, startPct: previewSplitPct, containerHeight };
+    const prevSelect = document.body.style.userSelect;
+    const prevCursor = document.body.style.cursor;
+    document.body.style.userSelect = "none";
+    document.body.style.cursor = "row-resize";
+    setSplitDragging(true);
+    const onMove = (nativeEvent) => {
+      const drag = splitDragRef.current;
+      if (!drag) return;
+      const deltaPct = ((nativeEvent.clientY - drag.startY) / drag.containerHeight) * 100;
+      changePreviewSplitPct(drag.startPct + deltaPct);
+    };
+    const onFinish = () => {
+      if (!splitDragRef.current) return;
+      splitDragRef.current = null;
+      setSplitDragging(false);
+      document.body.style.userSelect = prevSelect;
+      document.body.style.cursor = prevCursor;
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onFinish);
+      window.removeEventListener("pointercancel", onFinish);
+      window.removeEventListener("blur", onFinish);
+      window.dispatchEvent(new CustomEvent("gm-code-editor-resize"));
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onFinish);
+    window.addEventListener("pointercancel", onFinish);
+    window.addEventListener("blur", onFinish);
+  };
   const [timePlaying, setTimePlaying] = useState(true);
   const elapsedRef = useRef(0);
   const [elapsedText, setElapsedText] = useState("0.00");
@@ -451,6 +552,31 @@ export default function ShaderStudioTab({
     return () => controller.abort();
   }, []);
 
+  useEffect(() => {
+    try { localStorage.setItem(PREVIEW_MODE_STORAGE_KEY, previewMode); } catch {}
+  }, [previewMode]);
+
+  useEffect(() => {
+    camera3DRef.current = camera3D;
+    light3DRef.current = light3D;
+    options3DRef.current = { passMode: passMode3D, baseBuffer: baseBuffer3D, composite: composite3D };
+    requestPreview.current?.();
+  }, [camera3D, light3D, passMode3D, baseBuffer3D, composite3D]);
+
+  useEffect(() => {
+    if (!canvasEl || previewMode !== "3d") return undefined;
+    const onWheel = (event) => {
+      event.preventDefault();
+      const delta = event.deltaY * 0.18;
+      setCamera3D((current) => ({
+        ...current,
+        distance: Math.max(60, Math.min(420, Math.round(current.distance + delta)))
+      }));
+    };
+    canvasEl.addEventListener("wheel", onWheel, { passive: false });
+    return () => canvasEl.removeEventListener("wheel", onWheel);
+  }, [canvasEl, previewMode]);
+
   const [contextVersion, setContextVersion] = useState(0);
   useEffect(() => {
     if (!canvasEl) return;
@@ -463,7 +589,9 @@ export default function ShaderStudioTab({
       setCompileError({ stage: "vsh", line: null, message: "GPU 연결 복구 대기 중" });
     });
     try {
-      const engine = new GmShaderPreviewEngine(canvasEl);
+      const engine = previewMode === "3d"
+        ? new GmShaderPreview3DEngine(canvasEl)
+        : new GmShaderPreviewEngine(canvasEl);
       engineRef.current = engine;
       engine.syncCanvasSize();
       setEngineReady(true);
@@ -478,7 +606,7 @@ export default function ShaderStudioTab({
       engineRef.current = null;
       setEngineReady(false);
     };
-  }, [canvasEl, contextVersion]);
+  }, [canvasEl, contextVersion, previewMode]);
 
   useEffect(() => {
     try {
@@ -541,7 +669,9 @@ export default function ShaderStudioTab({
     const timer = window.setTimeout(() => {
       const engine = engineRef.current;
       if (!engine) return;
-      const result = engine.recompile(vsh, fsh);
+      const result = previewMode === "3d"
+        ? engine.recompile(vsh, fsh, shaderName)
+        : engine.recompile(vsh, fsh);
       requestPreview.current?.();
       if (result.success) {
         setCompileError(null);
@@ -550,7 +680,7 @@ export default function ShaderStudioTab({
           const next = { ...current };
           for (const uniform of result.uniforms) {
             if (uniform.category !== "custom") continue;
-            if (!(uniform.name in next)) next[uniform.name] = defaultUniformValue(uniform.type);
+            if (!(uniform.name in next)) next[uniform.name] = defaultShaderUniformValue(uniform);
           }
           return next;
         });
@@ -560,7 +690,7 @@ export default function ShaderStudioTab({
       }
     }, 150);
     return () => window.clearTimeout(timer);
-  }, [vsh, fsh, isGlslEs, isNonGlsl, engineReady]);
+  }, [vsh, fsh, shaderName, isGlslEs, isNonGlsl, engineReady, previewMode]);
 
   useEffect(() => {
     if (engineReady) engineRef.current?.setFilter(filter);
@@ -630,7 +760,19 @@ export default function ShaderStudioTab({
       const delta = Math.min(0.05, (now - previous) / 1000);
       previous = now;
       if (timePlaying) elapsedRef.current += delta;
-      engineRef.current?.render(uniformValuesRef.current, elapsedRef.current);
+      if (previewMode === "3d") {
+        const detected = detectShader3DSettings(shaderName, vsh, fsh);
+        const opts = options3DRef.current;
+        engineRef.current?.render(uniformValuesRef.current, elapsedRef.current, {
+          passMode: opts.passMode,
+          baseBuffer: opts.baseBuffer === "auto" ? detected.baseBuffer : opts.baseBuffer,
+          composite: opts.composite === "auto" ? detected.composite : opts.composite,
+          camera: camera3DRef.current,
+          light: light3DRef.current
+        });
+      } else {
+        engineRef.current?.render(uniformValuesRef.current, elapsedRef.current);
+      }
       if (now - lastLabel >= 80) {
         setElapsedText(elapsedRef.current.toFixed(2));
         lastLabel = now;
@@ -646,7 +788,7 @@ export default function ShaderStudioTab({
       if (renderAnimationRef.current) cancelAnimationFrame(renderAnimationRef.current);
       renderAnimationRef.current = 0;
     };
-  }, [canvasEl, timePlaying, engineReady]);
+  }, [canvasEl, timePlaying, engineReady, previewMode, shaderName, vsh, fsh]);
 
   const save = async ({ silent = false } = {}) => {
     if (!shaderName || detail?.name !== shaderName) return false;
@@ -766,6 +908,8 @@ export default function ShaderStudioTab({
     }
   };
 
+  const detected3D = useMemo(() => detectShader3DSettings(shaderName, vsh, fsh), [shaderName, vsh, fsh]);
+  const resolvedPass3D = passMode3D === "auto" ? detected3D.passMode : passMode3D;
   const customUniforms = uniformSpecs.filter((uniform) => uniform.category === "custom");
   const autoUniforms = uniformSpecs.filter((uniform) => uniform.category !== "custom");
   const codeSource = activeCodeTab === "fsh" ? fsh : vsh;
@@ -788,7 +932,7 @@ export default function ShaderStudioTab({
   return (
     <div ref={studioLayoutRef} className="ml-2 flex min-h-0 flex-1 min-w-0">
     <aside
-      className="flex min-h-0 flex-1 min-w-0 flex-col overflow-y-auto rounded-[4px] border border-[#424242] bg-[#282828]"
+      className="flex min-h-0 flex-1 min-w-0 flex-col overflow-hidden rounded-[4px] border border-[#424242] bg-[#282828]"
       style={{ overscrollBehavior: "contain" }}
     >
       <header className="flex min-h-12 shrink-0 flex-wrap items-center gap-2 border-b border-[#141414] px-3 py-2">
@@ -814,9 +958,26 @@ export default function ShaderStudioTab({
         <button type="button" onClick={flushCode} disabled={saving} className="primary-button !h-8 !min-h-8 !px-2 text-[10px]"><Save size={13} /> {saving ? "저장 중" : "저장 (Ctrl+S)"}</button>
       </header>
 
-      <div className="grid min-h-[330px] flex-1 grid-cols-[minmax(260px,1fr)_220px] gap-2 p-2">
-        <section className="flex min-h-0 min-w-0 flex-col">
+      <div ref={bodyLayoutRef} className="flex min-h-0 flex-1 overflow-hidden">
+        <div ref={leftColumnRef} className="flex min-h-0 min-w-[260px] flex-1 flex-col overflow-hidden">
+        <section
+          className="flex min-h-[150px] min-w-0 shrink-0 flex-col p-2 pb-1"
+          style={{ height: `${previewSplitPct}%` }}
+        >
           <div className="mb-2 flex shrink-0 flex-wrap items-center gap-2">
+            <div className="flex h-8 shrink-0 items-center rounded-[4px] border border-[#454545] bg-[#1D1D1D] p-0.5" role="group" aria-label="셰이더 프리뷰 뷰 모드">
+              {(["2d", "3d"]).map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  aria-pressed={previewMode === m}
+                  onClick={() => setPreviewMode(m)}
+                  className={`h-7 rounded-[3px] px-2.5 text-[10px] font-semibold ${previewMode === m ? "bg-[#4FAE74] text-[#102016]" : "text-[#AFAFAF] hover:text-[#EFEFEF]"}`}
+                >
+                  {m.toUpperCase()}
+                </button>
+              ))}
+            </div>
             <select
               aria-label="내장 테스트 이미지"
               className="field h-8 min-w-[150px] flex-1 !py-1 text-[10px]"
@@ -858,10 +1019,21 @@ export default function ShaderStudioTab({
               }}
             >
               <canvas
+                key={previewMode}
                 ref={setCanvasEl}
-                className="block h-full w-full"
-                style={{ imageRendering: filter === "nearest" ? "pixelated" : "auto" }}
+                className={`block h-full w-full ${previewMode === "3d" ? "cursor-grab active:cursor-grabbing" : ""}`}
+                style={{ imageRendering: previewMode === "2d" && filter === "nearest" ? "pixelated" : "auto" }}
                 onPointerDown={(event) => {
+                  if (previewMode === "3d") {
+                    orbitDragRef.current = {
+                      x: event.clientX,
+                      y: event.clientY,
+                      yaw: camera3DRef.current.yaw,
+                      pitch: camera3DRef.current.pitch
+                    };
+                    event.currentTarget.setPointerCapture?.(event.pointerId);
+                    return;
+                  }
                   const rect = event.currentTarget.getBoundingClientRect();
                   const resolution = engineRef.current?.getRenderResolution();
                   const x = resolution ? ((event.clientX - rect.left) / Math.max(1, rect.width)) * resolution.width : 0;
@@ -872,6 +1044,18 @@ export default function ShaderStudioTab({
                   event.currentTarget.setPointerCapture?.(event.pointerId);
                 }}
                 onPointerMove={(event) => {
+                  if (previewMode === "3d") {
+                    const drag = orbitDragRef.current;
+                    if (!drag) return;
+                    const dx = event.clientX - drag.x;
+                    const dy = event.clientY - drag.y;
+                    setCamera3D((current) => ({
+                      ...current,
+                      yaw: drag.yaw + dx * 0.45,
+                      pitch: Math.max(-5, Math.min(82, drag.pitch + dy * 0.35))
+                    }));
+                    return;
+                  }
                   const rect = event.currentTarget.getBoundingClientRect();
                   const resolution = engineRef.current?.getRenderResolution();
                   const x = resolution ? ((event.clientX - rect.left) / Math.max(1, rect.width)) * resolution.width : 0;
@@ -880,9 +1064,16 @@ export default function ShaderStudioTab({
                   requestPreview.current?.();
                 }}
                 onPointerUp={(event) => {
+                  orbitDragRef.current = null;
                   if (event.currentTarget.hasPointerCapture?.(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
                 }}
               />
+              {previewMode === "3d" && (
+                <div className="pointer-events-none absolute left-2 top-2 flex items-center gap-1.5 rounded-[3px] border border-black/30 bg-black/65 px-2 py-1 text-[9px] text-[#DCE6DF]">
+                  <span>가상 3D · {resolvedPass3D === "post" ? `후처리(${baseBuffer3D === "auto" ? detected3D.baseBuffer : baseBuffer3D})` : "메시"}</span>
+                  <span className="text-[#8FA396]">드래그 회전 · 휠 줌</span>
+                </div>
+              )}
               {!isBuiltInTexture(textureChoice) && spriteDetail?.frameIds?.length > 1 && (
                 <span className="absolute bottom-2 left-2 rounded-[2px] bg-black/70 px-1.5 py-1 text-[9px] text-white">{frameIndex + 1}/{spriteDetail.frameIds.length}</span>
               )}
@@ -898,7 +1089,89 @@ export default function ShaderStudioTab({
           </div>
         </section>
 
-        <aside className="flex min-h-0 flex-col overflow-hidden rounded-[3px] border border-[#3A3A3A] bg-[#242424]">
+        <div
+          role="separator"
+          aria-orientation="horizontal"
+          aria-label="프리뷰와 코드 영역 높이 조절"
+          tabIndex={0}
+          onPointerDown={startSplitDrag}
+          onDoubleClick={() => {
+            changePreviewSplitPct(DEFAULT_PREVIEW_SPLIT_PCT);
+            window.dispatchEvent(new CustomEvent("gm-code-editor-resize"));
+          }}
+          onKeyDown={(event) => {
+            if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+              event.preventDefault();
+              const step = event.shiftKey ? 5 : 2;
+              changePreviewSplitPct(previewSplitPct + (event.key === "ArrowDown" ? step : -step));
+              window.dispatchEvent(new CustomEvent("gm-code-editor-resize"));
+            }
+          }}
+          className={`group relative z-10 h-[6px] shrink-0 cursor-row-resize touch-none ${splitDragging ? "bg-[#36A364]/35" : "bg-transparent"}`}
+        >
+          <div className={`absolute inset-x-0 top-1/2 h-px -translate-y-1/2 transition-colors ${splitDragging ? "bg-[#36A364]" : "bg-[#454545] group-hover:bg-[#36A364]"}`} />
+        </div>
+
+        <section className="flex min-h-[150px] flex-1 flex-col p-2 pt-1">
+          <div className="mb-1 flex h-8 shrink-0 items-center gap-1">
+            <button type="button" onClick={() => setActiveCodeTab("fsh")} className={`h-8 rounded-t-[3px] border px-3 text-[10px] ${activeCodeTab === "fsh" ? "border-[#4A4A4A] border-b-[#242424] bg-[#242424] text-[#EFEFEF]" : "border-transparent text-[#9E9E9E]"}`}>.fsh (Fragment)</button>
+            <button type="button" onClick={() => setActiveCodeTab("vsh")} className={`h-8 rounded-t-[3px] border px-3 text-[10px] ${activeCodeTab === "vsh" ? "border-[#4A4A4A] border-b-[#242424] bg-[#242424] text-[#EFEFEF]" : "border-transparent text-[#9E9E9E]"}`}>.vsh (Vertex)</button>
+            <span className="ml-2 truncate text-[9px] text-[#929292]" aria-live="polite">
+              {inlineSuggestState?.mode === "fix"
+                ? "Tab 수정 적용 · Esc 취소"
+                : inlineSuggestState?.loading
+                  ? "AI 제안 중..."
+                  : inlineSuggestState?.text
+                    ? "Tab 전체 수락 · Ctrl+→ 단어 수락 · Esc 취소"
+                    : "Ctrl+Shift+Space AI 제안 (선택 시 자동 수정)"}
+            </span>
+            <button
+              type="button"
+              onClick={() => onAiPanelOpenChange(!aiPanelOpen)}
+              aria-pressed={aiPanelOpen}
+              className={`ml-auto h-8 rounded-[3px] border px-2.5 text-[10px] ${aiPanelOpen ? "border-[#36A364] bg-[#244D39] text-[#A6E3B9]" : "border-[#454545] bg-[#303030] text-[#CFCFCF] hover:border-[#56B67B] hover:text-[#A6E3B9]"}`}
+            >
+              <WandSparkles size={12} className="mr-1 inline" /> AI 생성
+            </button>
+          </div>
+          <div className="relative flex h-full min-h-[120px] min-w-0 flex-1 overflow-hidden rounded-[3px] border border-[#3A3A3A] bg-[#1D1D1D]">
+            <GmGlslEditor
+              ref={codeEditorRef}
+              value={codeSource}
+              stage={activeCodeTab}
+              fileName={shaderName}
+              onChange={setCodeSource}
+              onSave={() => { void flushCode(); }}
+              compileError={compileError?.stage === activeCodeTab ? compileError : null}
+              onInlineSuggestStateChange={setInlineSuggestState}
+            />
+          </div>
+          {compileError && (
+            <button type="button" onClick={() => {
+              setActiveCodeTab(compileError.stage);
+              window.requestAnimationFrame(() => codeEditorRef.current?.jumpToLine(compileError.line || 1));
+            }} className="mt-1 shrink-0 rounded-[3px] border border-[#774040] bg-[#4A2424] px-3 py-2 text-left text-[10px] text-[#FFAAAA]" role="alert">
+              [{compileError.stage === "fsh" ? ".fsh" : ".vsh"} Line {compileError.line ?? "?"}] {compileError.message}
+            </button>
+          )}
+        </section>
+        </div>
+
+        <PanelResizeHandle
+          width={settingsPanelWidth}
+          defaultWidth={DEFAULT_SETTINGS_PANEL_WIDTH}
+          minWidth={190}
+          maxWidth={() => Math.min(440, Math.max(190, (bodyLayoutRef.current?.clientWidth ?? 800) - 280))}
+          direction="right"
+          label="프리뷰 설정 패널 너비 조절"
+          onWidthChange={changeSettingsPanelWidth}
+          onResizeEnd={() => window.dispatchEvent(new CustomEvent("gm-code-editor-resize"))}
+        />
+
+        <aside
+          className="flex min-h-0 shrink-0 flex-col overflow-hidden border-l border-[#3A3A3A] bg-[#242424]"
+          style={{ width: `${settingsPanelWidth}px` }}
+        >
           <section className="shrink-0 border-b border-[#3A3A3A] p-2">
             <h3 className="mb-2 text-[10px] font-bold tracking-[0.08em] text-[#AFAFAF]">프리뷰 설정</h3>
             <div className="grid grid-cols-2 gap-[6px]">
@@ -954,6 +1227,58 @@ export default function ShaderStudioTab({
                 />
               </div>
             )}
+            {previewMode === "3d" && (
+              <div className="mt-2 space-y-1.5 border-t border-[#3A3A3A] pt-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-[9px] font-bold text-[#9BD8B2]">3D 씬 설정</span>
+                  <button
+                    type="button"
+                    onClick={() => { setCamera3D(DEFAULT_SHADER_3D_CAMERA); setLight3D(DEFAULT_SHADER_3D_LIGHT); }}
+                    className="rounded-[2px] border border-[#454545] px-1.5 py-0.5 text-[8px] text-[#BDBDBD] hover:text-white"
+                  >
+                    시점 초기화
+                  </button>
+                </div>
+                <label className="block text-[9px] text-[#9E9E9E]">
+                  적용 방식
+                  <select className="field mt-0.5 h-7 w-full !py-0.5 text-[9px]" value={passMode3D} onChange={(e) => setPassMode3D(e.target.value)}>
+                    <option value="auto">자동 ({detected3D.passMode === "post" ? "화면 전체" : "3D 메시"})</option>
+                    <option value="post">화면 전체 (후처리)</option>
+                    <option value="mesh">3D 메시 직접</option>
+                  </select>
+                </label>
+                {resolvedPass3D === "post" && (
+                  <div className="grid grid-cols-2 gap-[6px]">
+                    <label className="min-w-0 text-[9px] text-[#9E9E9E]">
+                      입력 버퍼
+                      <select className="field mt-0.5 h-7 w-full !py-0.5 text-[9px]" value={baseBuffer3D} onChange={(e) => setBaseBuffer3D(e.target.value)}>
+                        <option value="auto">자동</option>
+                        <option value="color">컬러 화면</option>
+                        <option value="gbuffer">G-Buffer</option>
+                        <option value="shadow">그림자 맵</option>
+                      </select>
+                    </label>
+                    <label className="min-w-0 text-[9px] text-[#9E9E9E]">
+                      합성
+                      <select className="field mt-0.5 h-7 w-full !py-0.5 text-[9px]" value={composite3D} onChange={(e) => setComposite3D(e.target.value)}>
+                        <option value="auto">자동</option>
+                        <option value="raw">단독 출력</option>
+                        <option value="multiply">곱하기</option>
+                        <option value="add">더하기</option>
+                      </select>
+                    </label>
+                  </div>
+                )}
+                <label className="block text-[9px] text-[#9E9E9E]">
+                  <span className="flex justify-between"><span>조명 방위각</span><span className="font-mono">{Math.round(light3D.azimuth)}°</span></span>
+                  <input className="w-full" type="range" min="-180" max="180" step="1" value={light3D.azimuth} onChange={(e) => setLight3D((c) => ({ ...c, azimuth: Number(e.target.value) }))} />
+                </label>
+                <label className="block text-[9px] text-[#9E9E9E]">
+                  <span className="flex justify-between"><span>조명 고도</span><span className="font-mono">{Math.round(light3D.elevation)}°</span></span>
+                  <input className="w-full" type="range" min="10" max="85" step="1" value={light3D.elevation} onChange={(e) => setLight3D((c) => ({ ...c, elevation: Number(e.target.value) }))} />
+                </label>
+              </div>
+            )}
           </section>
           <section className="flex min-h-0 flex-1 flex-col p-2">
             <h3 className="mb-2 shrink-0 text-[10px] font-bold tracking-[0.08em] text-[#AFAFAF]">유니폼</h3>
@@ -967,6 +1292,7 @@ export default function ShaderStudioTab({
                     {uniform.category === "time" ? `${elapsedText} s` :
                     uniform.category === "resolution" ? `${previewRenderResolution.width}, ${previewRenderResolution.height}` :
                         uniform.category === "mouse" ? "xy: current · zw: click" :
+                        uniform.category === "auto3d" ? (uniform.type === "sampler2D" ? "자동 텍스처 (3D)" : uniform.type === "mat4" ? "자동 행렬 (3D)" : "자동 3D 바인딩") :
                           "1 / texture (w, h)"}
                   </div>
                 </div>
@@ -978,14 +1304,17 @@ export default function ShaderStudioTab({
           ) : (
             <div className="space-y-3">
               {customUniforms.map((uniform) => {
-                const value = uniformValues[uniform.name] ?? defaultUniformValue(uniform.type);
+                const value = uniformValues[uniform.name] ?? defaultShaderUniformValue(uniform);
                 const color = isColorUniform(uniform);
-                if (uniform.type === "float") return (
-                  <label key={uniform.name} className="block">
-                    <span className="mb-1 flex justify-between text-[10px] text-[#DCDCDC]"><span>{uniform.name}</span><DeferredInput className="field h-6 w-16 !px-1 text-right font-mono text-[9px]" numeric step="0.01" value={Number(value)} onCommit={(rawValue) => setCustomValue(uniform.name, Number(rawValue))} /></span>
-                    <input className="w-full" type="range" min="0" max="1" step="0.01" value={Number(value)} onChange={(event) => setCustomValue(uniform.name, Number(event.target.value))} />
-                  </label>
-                );
+                if (uniform.type === "float") {
+                  const range = shaderUniformRange(uniform);
+                  return (
+                    <label key={uniform.name} className="block">
+                      <span className="mb-1 flex justify-between text-[10px] text-[#DCDCDC]"><span>{uniform.name}</span><DeferredInput className="field h-6 w-16 !px-1 text-right font-mono text-[9px]" numeric step={String(range.step)} value={Number(value)} onCommit={(rawValue) => setCustomValue(uniform.name, Number(rawValue))} /></span>
+                      <input className="w-full" type="range" min={range.min} max={range.max} step={range.step} value={Number(value)} onChange={(event) => setCustomValue(uniform.name, Number(event.target.value))} />
+                    </label>
+                  );
+                }
                 if (uniform.type === "int") return (
                   <label key={uniform.name} className="flex items-center justify-between text-[10px] text-[#DCDCDC]"><span>{uniform.name}</span><DeferredInput className="field h-7 w-20 !px-1 text-right" numeric step="1" value={Number(value)} onCommit={(rawValue) => setCustomValue(uniform.name, Number.parseInt(rawValue, 10) || 0)} /></label>
                 );
@@ -1028,50 +1357,6 @@ export default function ShaderStudioTab({
           </section>
         </aside>
       </div>
-
-      <section className="flex min-h-[250px] flex-1 flex-col border-t border-[#141414] p-2">
-        <div className="mb-1 flex h-8 shrink-0 items-center gap-1">
-          <button type="button" onClick={() => setActiveCodeTab("fsh")} className={`h-8 rounded-t-[3px] border px-3 text-[10px] ${activeCodeTab === "fsh" ? "border-[#4A4A4A] border-b-[#242424] bg-[#242424] text-[#EFEFEF]" : "border-transparent text-[#9E9E9E]"}`}>.fsh (Fragment)</button>
-          <button type="button" onClick={() => setActiveCodeTab("vsh")} className={`h-8 rounded-t-[3px] border px-3 text-[10px] ${activeCodeTab === "vsh" ? "border-[#4A4A4A] border-b-[#242424] bg-[#242424] text-[#EFEFEF]" : "border-transparent text-[#9E9E9E]"}`}>.vsh (Vertex)</button>
-          <span className="ml-2 truncate text-[9px] text-[#929292]" aria-live="polite">
-            {inlineSuggestState?.mode === "fix"
-              ? "Tab 수정 적용 · Esc 취소"
-              : inlineSuggestState?.loading
-                ? "AI 제안 중..."
-                : inlineSuggestState?.text
-                  ? "Tab 전체 수락 · Ctrl+→ 단어 수락 · Esc 취소"
-                  : "Ctrl+Shift+Space AI 제안 (선택 시 자동 수정)"}
-          </span>
-          <button
-            type="button"
-            onClick={() => onAiPanelOpenChange(!aiPanelOpen)}
-            aria-pressed={aiPanelOpen}
-            className={`ml-auto h-8 rounded-[3px] border px-2.5 text-[10px] ${aiPanelOpen ? "border-[#36A364] bg-[#244D39] text-[#A6E3B9]" : "border-[#454545] bg-[#303030] text-[#CFCFCF] hover:border-[#56B67B] hover:text-[#A6E3B9]"}`}
-          >
-            <WandSparkles size={12} className="mr-1 inline" /> AI 생성
-          </button>
-        </div>
-        <div className="relative flex h-full min-h-[210px] min-w-0 flex-1 overflow-hidden rounded-[3px] border border-[#3A3A3A] bg-[#1D1D1D]">
-          <GmGlslEditor
-            ref={codeEditorRef}
-            value={codeSource}
-            stage={activeCodeTab}
-            fileName={shaderName}
-            onChange={setCodeSource}
-            onSave={() => { void flushCode(); }}
-            compileError={compileError?.stage === activeCodeTab ? compileError : null}
-            onInlineSuggestStateChange={setInlineSuggestState}
-          />
-        </div>
-        {compileError && (
-          <button type="button" onClick={() => {
-            setActiveCodeTab(compileError.stage);
-            window.requestAnimationFrame(() => codeEditorRef.current?.jumpToLine(compileError.line || 1));
-          }} className="mt-1 shrink-0 rounded-[3px] border border-[#774040] bg-[#4A2424] px-3 py-2 text-left text-[10px] text-[#FFAAAA]" role="alert">
-            [{compileError.stage === "fsh" ? ".fsh" : ".vsh"} Line {compileError.line ?? "?"}] {compileError.message}
-          </button>
-        )}
-      </section>
 
       {convertOpen && (
         <div className="fixed inset-0 z-[10070] flex items-center justify-center bg-black/70 p-4" role="dialog" aria-modal="true" aria-label="Shadertoy 변환">

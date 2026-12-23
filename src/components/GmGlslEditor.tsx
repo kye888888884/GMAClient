@@ -672,6 +672,7 @@ export const GmGlslEditor = forwardRef<GmGlslEditorHandle, GmGlslEditorProps>(fu
   const suspended = useRef<{ state: EditorState; top: number; left: number } | null>(null);
   const languageCompartmentRef = useRef(new Compartment());
   const settingsCompartmentRef = useRef(new Compartment());
+  const indentCompartmentRef = useRef(new Compartment());
   const codeEditorSettings = useCodeEditorSettings();
   const valueRef = useRef(props.value);
   const stageRef = useRef(props.stage);
@@ -763,7 +764,10 @@ export const GmGlslEditor = forwardRef<GmGlslEditorHandle, GmGlslEditorProps>(fu
         highlightActiveLine(),
         bracketMatching(),
         indentOnInput(),
-        indentUnit.of("  "),
+        indentCompartmentRef.current.of([
+          indentUnit.of(" ".repeat(codeEditorSettings.indentSize)),
+          EditorState.tabSize.of(codeEditorSettings.indentSize)
+        ]),
         history(),
         languageCompartmentRef.current.of(gmGlslLanguageForStage(stageRef.current)),
         gmGlslHighlightExtension,
@@ -838,6 +842,19 @@ export const GmGlslEditor = forwardRef<GmGlslEditorHandle, GmGlslEditorProps>(fu
     });
     view.requestMeasure();
   }, [codeEditorSettings.fontFamily, codeEditorSettings.fontSize, codeEditorSettings.fontWeight, codeEditorSettings.ligatures]);
+
+  useTabEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    const size = codeEditorSettings.indentSize;
+    view.dispatch({
+      effects: indentCompartmentRef.current.reconfigure([
+        indentUnit.of(" ".repeat(size)),
+        EditorState.tabSize.of(size)
+      ])
+    });
+    view.requestMeasure();
+  }, [codeEditorSettings.indentSize]);
 
   useTabEffect(() => {
     const handleFontReady = () => {

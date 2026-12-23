@@ -12,7 +12,12 @@ import {
   X
 } from "lucide-react";
 import GmObjectEventIcon from "./GmObjectEventIcon";
-import GmAiThinkingLevelControl, { readGmAiThinkingLevel } from "./GmAiThinkingLevelControl";
+import GmAiThinkingLevelControl, {
+  GM_AI_MODEL_STORAGE_KEYS,
+  readGmAiModel,
+  readGmAiThinkingLevel,
+  writeGmAiModel
+} from "./GmAiThinkingLevelControl";
 
 type ObjectEventChange = {
   action: "create" | "update" | "delete";
@@ -90,7 +95,12 @@ export default function GmObjectAiPanel({
   showNotice
 }: Props) {
   const [prompt, setPrompt] = useState("");
+  const [model, setModel] = useState(() => readGmAiModel(GM_AI_MODEL_STORAGE_KEYS.object));
   const [thinkingLevel, setThinkingLevel] = useState(readGmAiThinkingLevel);
+  const updateModel = (nextModel: string) => {
+    setModel(nextModel);
+    writeGmAiModel(GM_AI_MODEL_STORAGE_KEYS.object, nextModel);
+  };
   const [generating, setGenerating] = useState(false);
   const [applying, setApplying] = useState(false);
   const [rollingBack, setRollingBack] = useState(false);
@@ -165,6 +175,7 @@ export default function GmObjectAiPanel({
         signal: controller.signal,
         body: JSON.stringify({
           prompt: requestPrompt,
+          model,
           thinkingLevel,
           history,
           attachedFiles: attachments,
@@ -300,6 +311,9 @@ export default function GmObjectAiPanel({
           <GmAiThinkingLevelControl
             value={thinkingLevel}
             onChange={setThinkingLevel}
+            model={model}
+            onModelChange={updateModel}
+            modelDisabled={generating}
             className="min-w-0 flex-1"
           />
           <div className="relative">

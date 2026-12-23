@@ -27,6 +27,7 @@ test("Helium fixes autocomplete at MINIMAL and preserves manual reasoning on bot
         if (connection.authorization) {
           assert.ok(request.url.endsWith("/api/ai/gemini/generate"));
           assert.equal(request.body.feature, feature);
+          assert.equal(request.body.model, "gemini-helium");
         } else {
           assert.equal(request.url, "https://generativelanguage.googleapis.com/v1beta/models/gemini-helium:generateContent");
         }
@@ -35,6 +36,22 @@ test("Helium fixes autocomplete at MINIMAL and preserves manual reasoning on bot
           thinkingConfig: { thinkingLevel: feature === "inline_suggest" ? "MINIMAL" : manual }, maxOutputTokens: 256
         });
       }
+    }
+  }
+  for (const connection of [{ apiKey: "test" }, { authorization: "Bearer mock" }]) {
+    let request;
+    await callGeminiGenerateContent({
+      ...connection, feature: "script_agent", model: "gemini-3.1-flash-lite", systemPrompt: "test", userPrompt: "test",
+      generationConfig: { thinkingConfig: { thinkingLevel: "LOW" } },
+      fetchImpl: async (url, options) => {
+        request = { url, body: JSON.parse(options.body) };
+        return Response.json({});
+      }
+    });
+    if (connection.authorization) {
+      assert.equal(request.body.model, "gemini-3.1-flash-lite");
+    } else {
+      assert.equal(request.url, "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:generateContent");
     }
   }
 });
@@ -99,7 +116,7 @@ test("sphere preview and editable mesh have identical outward geometry", async (
   }
 });
 
-test("playtest is opt-in, unavailable in plan mode, once per turn, and images stay out of server payloads", async t => {
+test("playtest is opt-in, unavailable in plan mode, once per turn, and attaches PNG only when vision is enabled", async t => {
   const {compareFrames}=await import("../project/agentPlaytest.js");
   const tool=registry.get("game_playtest");
   await assert.rejects(tool.handler(agentFixture()),/플레이 검사/);

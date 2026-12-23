@@ -1,10 +1,61 @@
 import { acceptCompletion } from "@codemirror/autocomplete";
 import { indentLess, indentMore, redo } from "@codemirror/commands";
 import { getIndentUnit } from "@codemirror/language";
-import { EditorSelection, Prec, type Extension } from "@codemirror/state";
+import { EditorSelection, Prec, type ChangeSpec, type Extension } from "@codemirror/state";
 import { EditorView, keymap, type EditorView as EditorViewType } from "@codemirror/view";
 import { acceptInlineSuggestion } from "./codeEditorInlineSuggest";
 import { stepCodeEditorFontSize } from "./codeEditorSettings";
+
+export function toggleLineComments(view: EditorViewType): boolean {
+  const { doc, selection } = view.state;
+  const lineNumbers = new Set<number>();
+  for (const range of selection.ranges) {
+    const startLine = doc.lineAt(range.from).number;
+    let endPos = range.to;
+    if (!range.empty && endPos > range.from && doc.lineAt(endPos).from === endPos) {
+      endPos -= 1;
+    }
+    const endLine = doc.lineAt(endPos).number;
+    for (let n = startLine; n <= endLine; n++) lineNumbers.add(n);
+  }
+  if (!lineNumbers.size) return false;
+
+  const lines = [...lineNumbers].sort((a, b) => a - b).map((n) => doc.line(n));
+  const nonEmptyLines = lines.filter((line) => line.text.trim().length > 0);
+  const targets = nonEmptyLines.length > 0 ? nonEmptyLines : lines;
+  const allCommented = targets.every((line) => /^\s*\/\//.test(line.text));
+
+  const changes: ChangeSpec[] = [];
+  if (allCommented) {
+    for (const line of targets) {
+      const match = line.text.match(/^(\s*)(\/\/ ?)/);
+      if (!match) continue;
+      const from = line.from + match[1].length;
+      changes.push({ from, to: from + match[2].length, insert: "" });
+    }
+  } else {
+    let minIndent = Infinity;
+    for (const line of targets) {
+      const indent = line.text.match(/^\s*/)?.[0].length ?? 0;
+      if (indent < minIndent) minIndent = indent;
+    }
+    if (!Number.isFinite(minIndent)) minIndent = 0;
+    for (const line of targets) {
+      const col = Math.min(minIndent, line.text.length);
+      changes.push({ from: line.from + col, insert: "// " });
+    }
+  }
+
+  if (!changes.length) return false;
+  const changeSet = view.state.changes(changes);
+  const nextSelection = selection.map(changeSet, 1);
+  view.dispatch({
+    changes: changeSet,
+    selection: nextSelection,
+    scrollIntoView: true
+  });
+  return true;
+}
 
 function insertIndentAtCursor(view: EditorViewType) {
   const indent = " ".repeat(getIndentUnit(view.state));
@@ -51,6 +102,10 @@ export function createCodeEditorTabKeymap(): Extension {
     {
       key: "Shift-Tab",
       run: (view) => indentLess(view)
+    },
+    {
+      key: "Mod-/",
+      run: (view) => toggleLineComments(view)
     },
     {
       key: "Mod-y",

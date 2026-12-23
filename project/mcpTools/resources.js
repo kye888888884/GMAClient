@@ -95,8 +95,18 @@ export function detail(ctx, type, name) {
 
 // Untrusted regular expressions run outside the server event loop and have a hard deadline.
 async function search(ctx, args) {
-  const paths = entries(ctx).filter(id => /^(scripts|objects|timelines|rooms)\//.test(id.path))
-    .flatMap(id => codeFiles(ctx, id)).filter(file => file.endsWith(".gml"));
+  const allPaths = entries(ctx).filter(id => /^(scripts|objects|timelines|rooms|shaders)\//.test(id.path))
+    .flatMap(id => codeFiles(ctx, id)).filter(file => /\.(?:gml|vsh|fsh)$/i.test(file));
+  let paths = allPaths;
+  if (Array.isArray(args.paths) && args.paths.length) {
+    const filters = args.paths
+      .map(p => String(p).replace(/\\/g, "/").replace(/^\.?\//, "").replace(/\/+$/, "").toLowerCase())
+      .filter(Boolean);
+    paths = allPaths.filter(file => {
+      const lower = file.toLowerCase();
+      return filters.some(f => lower === f || lower.startsWith(f + "/"));
+    });
+  }
   const worker = new Worker(new URL("./searchWorker.js", import.meta.url), {
     workerData: { ...args, root: ctx.projectRoot, paths }, execArgv: []
   });
@@ -143,14 +153,53 @@ export const resources = [
     const all = entries(ctx,type).filter(id => id.name.toLowerCase().includes(query.toLowerCase()));
     return { total: all.length, items: all.slice(offset,offset+limit) };
   }),
-  tool("resource_get", "개별 리소스의 원본 속성과 GML, 셰이더, 텍스트. 긴 결과는 offset으로 JSON 문자 단위 조회.", {
-    type, name, offset: uint.optional()
-  }, null, (ctx, { type, name, offset = 0 }) => {
-    const result = detail(ctx,type,name), text = JSON.stringify(result);
+  tool("resource_get", "개별 리소스의 원본 속성과 GML, 셰이더, 텍스트. 토큰 절약을 위해 file(파일명/상대 경로)과 startLine/endLine(1-based)으로 필요한 구간만 조회하고, includeMetadata=false로 속성을 생략할 수 있다. 긴 결과는 offset으로 JSON 문자 단위 조회.", {
+    type, name,
+    file: z.string().min(1).max(320).optional(),
+    startLine: z.number().int().min(1).optional(),
+    endLine: z.number().int().min(1).optional(),
+    includeMetadata: z.boolean().optional(),
+    offset: uint.optional()
+  }, null, (ctx, { type, name, file, startLine, endLine, includeMetadata, offset = 0 }) => {
+    if (startLine != null && endLine != null && endLine < startLine) {
+      throw new Error("endLine은 startLine 이상이어야 합니다.");
+    }
+    const targeted = file != null || startLine != null || endLine != null;
+    const shouldIncludeMeta = includeMetadata ?? !targeted;
+    let result;
+    if (targeted) {
+      const metadata = shouldIncludeMeta ? dataOf(ctx, type, name) : (dataOf(ctx, type, name), undefined);
+      const available = codeFiles(ctx, { path: `${type}/${name}/${name}.yy` });
+      let selected = available;
+      if (file != null) {
+        const needle = file.replace(/\\/g, "/").replace(/^\.?\//, "").toLowerCase();
+        selected = available.filter(rel => rel.toLowerCase() === needle || path.posix.basename(rel).toLowerCase() === needle);
+        if (!selected.length) {
+          throw new Error(`리소스 '${name}'에서 파일을 찾을 수 없습니다: ${file}. 가능한 파일: ${available.map(rel => path.posix.basename(rel)).join(", ") || "없음"}`);
+        }
+      }
+      const files = selected.map(rel => {
+        const raw = fs.readFileSync(projectFile(ctx, rel), "utf8");
+        if (startLine == null && endLine == null) return { path: rel, content: raw };
+        const lines = raw.split(/\r?\n/);
+        if (!lines.length) return { path: rel, totalLines: 0, startLine: 0, endLine: 0, content: "" };
+        const from = Math.min(Math.max(1, startLine ?? 1), lines.length);
+        const to = Math.min(Math.max(from, endLine ?? lines.length), lines.length);
+        return { path: rel, totalLines: lines.length, startLine: from, endLine: to, content: lines.slice(from - 1, to).join("\n") };
+      });
+      result = shouldIncludeMeta ? { name, files, metadata } : { name, files };
+    } else {
+      const full = detail(ctx, type, name);
+      result = shouldIncludeMeta ? full : { name: full.name, files: full.files };
+    }
+    const text = JSON.stringify(result);
     return text.length <= 44000 ? result : { total: text.length, offset, excerpt: text.slice(offset, offset + 20000) };
   }),
-  tool("project_search_gml", "스크립트, 오브젝트, 타임라인, 룸과 인스턴스 생성 코드 검색.", {
+  tool("project_search_gml", "스크립트, 오브젝트, 타임라인, 룸, 셰이더(.vsh/.fsh) 코드 검색. paths(폴더/파일 필터), contextLines(주변 줄 0~5), maxResults(1~120)로 불필요한 조회를 줄일 수 있다.", {
     query: z.string().min(1).max(300), regex: z.boolean().optional(), caseSensitive: z.boolean().optional(),
+    paths: z.array(z.string().min(1).max(320)).min(1).max(50).optional(),
+    contextLines: z.number().int().min(0).max(5).optional(),
+    maxResults: z.number().int().min(1).max(120).optional(),
     offset: uint.optional()
   }, null, search),
   ...["sounds","fonts"].map(kind => tool(kind.slice(0,-1) + "_list", kind + " 리소스 목록", {}, null, ctx => entries(ctx,kind))),

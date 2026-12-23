@@ -1,4 +1,4 @@
-import { GEMINI_CODE_MODEL } from "./agentConfig.js";
+import { GEMINI_CODE_MODEL, normalizeGeminiCodeModel } from "./agentConfig.js";
 import { publicAssetUrl } from "./localConfig.js";
 import {
   checkAIAgentLimit,
@@ -11,7 +11,7 @@ export function readGeminiApiKey(env = process.env) {
   return String(env.GEMINI_API_KEY || "").trim();
 }
 
-export { GEMINI_CODE_MODEL };
+export { GEMINI_CODE_MODEL, normalizeGeminiCodeModel };
 
 // Resolve credentials per HTTP request. Never inherit the bridge process's
 // environment key or send credentials to a user-configured asset server.
@@ -116,7 +116,7 @@ export async function callGeminiGenerateContent({
     });
   }
 
-  const selectedModel = GEMINI_CODE_MODEL;
+  const selectedModel = normalizeGeminiCodeModel(model);
   const sanitizedGenerationConfig = sanitizeGeminiGenerationConfig(generationConfig, "medium", feature);
 
   const endpoint = authorization ? publicAssetUrl + "/api/ai/gemini/generate"
@@ -132,7 +132,7 @@ export async function callGeminiGenerateContent({
         ...(authorization ? { Authorization: authorization } : { "x-goog-api-key": key })
       },
       body: JSON.stringify({
-        ...(authorization ? { feature } : {}),
+        ...(authorization ? { feature, model: selectedModel } : {}),
         systemInstruction: { parts: [{ text: systemPrompt }] },
         contents: contents ?? [{ role: "user", parts: [{ text: userPrompt }] }],
         ...(tools ? { tools } : {}),
@@ -206,12 +206,14 @@ export function extractGeminiUsageMetadata(data) {
     return Number.isFinite(parsed) ? Math.max(0, Math.floor(parsed)) : 0;
   };
   const promptTokens = normalizeCount(metadata.promptTokenCount);
+  const cachedTokens = normalizeCount(metadata.cachedContentTokenCount);
   const candidatesTokens = normalizeCount(metadata.candidatesTokenCount);
   const thoughtsTokens = normalizeCount(metadata.thoughtsTokenCount);
   const outputTokens = candidatesTokens + thoughtsTokens;
   const reportedTotal = normalizeCount(metadata.totalTokenCount);
   return {
     promptTokens: Number.isFinite(promptTokens) ? promptTokens : 0,
+    cachedTokens: Number.isFinite(cachedTokens) ? cachedTokens : 0,
     candidatesTokens: Number.isFinite(candidatesTokens) ? candidatesTokens : 0,
     thoughtsTokens: Number.isFinite(thoughtsTokens) ? thoughtsTokens : 0,
     outputTokens,
@@ -269,7 +271,7 @@ function recordGeminiUsageAndLog({
   );
   console.log(
     `[GEMINI_USAGE] feature=${feature} model=${model} prompt=${usage.promptTokens} ` +
-    `output=${usage.outputTokens} candidates=${usage.candidatesTokens} thoughts=${usage.thoughtsTokens} ` +
+    `cached=${usage.cachedTokens} output=${usage.outputTokens} candidates=${usage.candidatesTokens} thoughts=${usage.thoughtsTokens} ` +
     `total=${usage.totalTokens}`
   );
   return usage;
@@ -293,12 +295,13 @@ export async function callGeminiGenerateContentWithUsage({
   timeoutMs = 30_000
 }) {
   checkAIAgentLimit({ usageStore, userKey, env });
+  const selectedModel = normalizeGeminiCodeModel(model);
   const data = await callGeminiGenerateContent({
     env,
     apiKey,
     authorization,
     feature,
-    model,
+    model: selectedModel,
     systemPrompt,
     userPrompt,
     contents,
@@ -312,7 +315,7 @@ export async function callGeminiGenerateContentWithUsage({
     usageStore,
     userKey,
     feature,
-    model: GEMINI_CODE_MODEL,
+    model: selectedModel,
     data,
     env
   });
@@ -335,7 +338,7 @@ export async function callGeminiStreamGenerateContentWithUsage({
 }) {
   checkAIAgentLimit({ usageStore, userKey, env });
   const key = String(apiKey || readGeminiApiKey(env)).trim();
-  const selectedModel = GEMINI_CODE_MODEL;
+  const selectedModel = normalizeGeminiCodeModel(model);
   const sanitizedGenerationConfig = sanitizeGeminiGenerationConfig(generationConfig, "medium", feature);
   if (!key) {
     throw Object.assign(new Error("GEMINI_API_KEY가 설정되지 않았습니다."), {

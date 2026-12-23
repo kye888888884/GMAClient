@@ -10,7 +10,12 @@ import {
   WandSparkles,
   X
 } from "lucide-react";
-import GmAiThinkingLevelControl, { readGmAiThinkingLevel } from "./GmAiThinkingLevelControl";
+import GmAiThinkingLevelControl, {
+  GM_AI_MODEL_STORAGE_KEYS,
+  readGmAiModel,
+  readGmAiThinkingLevel,
+  writeGmAiModel
+} from "./GmAiThinkingLevelControl";
 
 function buildFocusSelection(code, selection) {
   if (!selection || selection.empty || !selection.selectedText) return null;
@@ -41,7 +46,12 @@ export default function GmGmlAiPanel({
   showNotice
 }) {
   const [prompt, setPrompt] = useState("");
+  const [model, setModel] = useState(() => readGmAiModel(GM_AI_MODEL_STORAGE_KEYS.script));
   const [thinkingLevel, setThinkingLevel] = useState(readGmAiThinkingLevel);
+  const updateModel = (nextModel) => {
+    setModel(nextModel);
+    writeGmAiModel(GM_AI_MODEL_STORAGE_KEYS.script, nextModel);
+  };
   const [useContext, setUseContext] = useState(true);
   const [applyImmediately, setApplyImmediately] = useState(true);
   const [generating, setGenerating] = useState(false);
@@ -95,6 +105,7 @@ export default function GmGmlAiPanel({
           diagnostics: mode === "fix_error" ? diagnostics : undefined,
           projectAssets,
           focusSelection: focusSelection || undefined,
+          model,
           thinkingLevel
         })
       });
@@ -267,6 +278,9 @@ export default function GmGmlAiPanel({
         <GmAiThinkingLevelControl
           value={thinkingLevel}
           onChange={setThinkingLevel}
+          model={model}
+          onModelChange={updateModel}
+          modelDisabled={generating}
           className="mb-2"
         />
         <textarea

@@ -10,7 +10,12 @@ import {
   Sparkles,
   X
 } from "lucide-react";
-import GmAiThinkingLevelControl, { readGmAiThinkingLevel } from "./GmAiThinkingLevelControl";
+import GmAiThinkingLevelControl, {
+  GM_AI_MODEL_STORAGE_KEYS,
+  readGmAiModel,
+  readGmAiThinkingLevel,
+  writeGmAiModel
+} from "./GmAiThinkingLevelControl";
 
 type TimelineMoment = {
   moment: number;
@@ -82,7 +87,12 @@ export default function GmTimelineAiPanel({
   showNotice
 }: Props) {
   const [prompt, setPrompt] = useState("");
+  const [model, setModel] = useState(() => readGmAiModel(GM_AI_MODEL_STORAGE_KEYS.timeline));
   const [thinkingLevel, setThinkingLevel] = useState(readGmAiThinkingLevel);
+  const updateModel = (nextModel: string) => {
+    setModel(nextModel);
+    writeGmAiModel(GM_AI_MODEL_STORAGE_KEYS.timeline, nextModel);
+  };
   const [generating, setGenerating] = useState(false);
   const [applying, setApplying] = useState(false);
   const [rollingBack, setRollingBack] = useState(false);
@@ -137,6 +147,7 @@ export default function GmTimelineAiPanel({
         signal: controller.signal,
         body: JSON.stringify({
           prompt: requestPrompt,
+          model,
           thinkingLevel,
           activeMoment,
           history
@@ -263,6 +274,9 @@ export default function GmTimelineAiPanel({
         <GmAiThinkingLevelControl
           value={thinkingLevel}
           onChange={setThinkingLevel}
+          model={model}
+          onModelChange={updateModel}
+          modelDisabled={generating}
           className="mb-2"
         />
         <textarea

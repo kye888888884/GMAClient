@@ -46,6 +46,7 @@ import {
   getGeminiUsageUserKey,
   readGeminiMainModel,
   readGeminiInlineModel,
+  normalizeGeminiCodeModel,
   normalizeGeminiThinkingLevel
 } from "./project/geminiClient.js";
 import {
@@ -706,9 +707,22 @@ function createScriptMetadata(name) {
 const historyDir = cachePath(projectRoot, "history");
 const workLogPath = path.join(historyDir, "work_log.jsonl");
 const chatLogPath = path.join(historyDir, "chat_log.json");
+const chatSessionsPath = path.join(historyDir, "chat_sessions.json");
+const MAX_CHAT_SESSIONS = 50;
 
-function readChatLog() {
-  fs.mkdirSync(historyDir, { recursive: true });
+function isValidChatSessionId(id) {
+  return typeof id === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(id);
+}
+
+function deriveChatSessionTitle(messages, fallback = "새 대화") {
+  if (!Array.isArray(messages)) return fallback;
+  const firstUser = messages.find((item) => item?.role === "user" && typeof item?.content === "string" && item.content.trim());
+  if (!firstUser) return fallback;
+  const firstLine = firstUser.content.trim().split(/\r?\n/)[0].trim();
+  return firstLine.length > 32 ? `${firstLine.slice(0, 32)}…` : firstLine;
+}
+
+function readLegacyChatLog() {
   if (!fs.existsSync(chatLogPath)) return [];
   try {
     const parsed = JSON.parse(fs.readFileSync(chatLogPath, "utf8"));
@@ -718,10 +732,105 @@ function readChatLog() {
   }
 }
 
-function writeChatLog(messages) {
+function createEmptyChatSession(title = "새 대화", id = `s_${randomUUID().replace(/-/g, "").slice(0, 12)}`) {
+  const now = Date.now();
+  return { id, title, createdAt: now, updatedAt: now, messages: [] };
+}
+
+function readChatSessions() {
   fs.mkdirSync(historyDir, { recursive: true });
+  if (fs.existsSync(chatSessionsPath)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(chatSessionsPath, "utf8"));
+      if (parsed && Array.isArray(parsed.sessions) && parsed.sessions.length > 0) {
+        const sessions = parsed.sessions
+          .filter((item) => item && isValidChatSessionId(item.id))
+          .slice(0, MAX_CHAT_SESSIONS)
+          .map((item) => ({
+            id: item.id,
+            title: typeof item.title === "string" && item.title.trim() ? item.title.trim().slice(0, 60) : deriveChatSessionTitle(item.messages),
+            createdAt: Number.isFinite(Number(item.createdAt)) ? Number(item.createdAt) : Date.now(),
+            updatedAt: Number.isFinite(Number(item.updatedAt)) ? Number(item.updatedAt) : Date.now(),
+            messages: Array.isArray(item.messages) ? chatWindow(item.messages) : []
+          }));
+        if (sessions.length > 0) {
+          const activeSessionId = sessions.some((s) => s.id === parsed.activeSessionId)
+            ? parsed.activeSessionId
+            : sessions[0].id;
+          return { activeSessionId, sessions };
+        }
+      }
+    } catch {
+      // Fall through to legacy migration when file is damaged.
+    }
+  }
+  const legacyMessages = readLegacyChatLog();
+  const now = Date.now();
+  const defaultSession = {
+    id: "default",
+    title: legacyMessages.length ? deriveChatSessionTitle(legacyMessages, "기본 대화") : "새 대화",
+    createdAt: now,
+    updatedAt: now,
+    messages: legacyMessages
+  };
+  return { activeSessionId: defaultSession.id, sessions: [defaultSession] };
+}
+
+function writeChatSessions(state) {
+  fs.mkdirSync(historyDir, { recursive: true });
+  const sessions = Array.isArray(state?.sessions) && state.sessions.length
+    ? state.sessions.slice(0, MAX_CHAT_SESSIONS).map((item) => ({
+        ...item,
+        messages: Array.isArray(item.messages) ? chatWindow(item.messages) : []
+      }))
+    : [createEmptyChatSession()];
+  const activeSessionId = sessions.some((s) => s.id === state?.activeSessionId)
+    ? state.activeSessionId
+    : sessions[0].id;
+  const normalized = { activeSessionId, sessions };
+  writeJsonAtomic(chatSessionsPath, normalized);
+  const active = sessions.find((s) => s.id === activeSessionId) || sessions[0];
+  writeJsonAtomic(chatLogPath, active.messages);
+  return normalized;
+}
+
+function summarizeChatSessions(state) {
+  return {
+    activeSessionId: state.activeSessionId,
+    sessions: state.sessions
+      .slice()
+      .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
+      .map(({ id, title, createdAt, updatedAt, messages }) => ({
+        id,
+        title,
+        createdAt,
+        updatedAt,
+        messageCount: Array.isArray(messages) ? messages.length : 0
+      }))
+  };
+}
+
+function readChatLog(sessionId) {
+  const state = readChatSessions();
+  const targetId = isValidChatSessionId(sessionId) ? sessionId : state.activeSessionId;
+  const target = state.sessions.find((s) => s.id === targetId) || state.sessions.find((s) => s.id === state.activeSessionId) || state.sessions[0];
+  return target ? target.messages : [];
+}
+
+function writeChatLog(messages, sessionId) {
+  const state = readChatSessions();
+  const targetId = isValidChatSessionId(sessionId) && state.sessions.some((s) => s.id === sessionId)
+    ? sessionId
+    : state.activeSessionId;
   const recent = Array.isArray(messages) ? chatWindow(messages) : [];
-  writeJsonAtomic(chatLogPath, recent);
+  const nextSessions = state.sessions.map((s) => {
+    if (s.id !== targetId) return s;
+    const nextTitle = (!s.title || s.title === "새 대화") && recent.length
+      ? deriveChatSessionTitle(recent, s.title || "새 대화")
+      : s.title;
+    return { ...s, title: nextTitle, updatedAt: Date.now(), messages: recent };
+  });
+  writeChatSessions({ activeSessionId: targetId, sessions: nextSessions });
   return recent;
 }
 
@@ -3587,7 +3696,7 @@ Response shape:
       );
     }
 
-    const model = readMainGeminiModel();
+    const model = normalizeGeminiCodeModel(req.body?.model);
     const thinkingLevel = normalizeGeminiThinkingLevel(req.body?.thinkingLevel);
     const generationConfig = {
       responseMimeType: "application/json",
@@ -3893,15 +4002,20 @@ Strict rules:
 5. Vertex shaders must preserve in_Position (vec3), in_Colour (vec4), in_TextureCoord (vec2), gm_Matrices[MATRIX_WORLD_VIEW_PROJECTION], v_vTexcoord, v_vColour.
 6. Fragment shaders must preserve gm_BaseTexture, v_vTexcoord, v_vColour and sprite alpha.
 7. Never use implicit float/int conversions. Write 0.0, 1.0, 2.0 and integer for-loop bounds.
-8. Prefer uniforms: uniform float u_time; uniform vec2 u_resolution; uniform vec2 u_texel; uniform vec4 u_mouse;.
+8. Prefer uniforms (one per line):
+   uniform float u_time;
+   uniform vec2 u_resolution;
+   uniform vec2 u_texel;
+   uniform vec4 u_mouse;
 9. Color uniforms with Color/Tint/Glow in the name use vec4, for example u_outlineColor or u_flashColor.
 10. Custom float uniforms should normally be in 0.0 to 1.0 range.
+11. Formatting: NEVER output minified or single-line GLSL. Use real JSON newline escapes (\\n) so every declaration (varying, attribute, uniform), statement, and opening/closing brace is on its own line. Use 4-space indentation inside functions/blocks, add a blank line between declaration groups and functions, and keep comments on their own lines.
 
 Return strict JSON only:
 {
   "summary": "1-2 Korean lines summarizing the effect and uniforms",
-  "vsh": "complete .vsh code, or null when unchanged",
-  "fsh": "complete .fsh code, or null"
+  "vsh": "properly formatted multi-line .vsh code with \\n newlines and 4-space indentation, or null when unchanged",
+  "fsh": "properly formatted multi-line .fsh code with \\n newlines and 4-space indentation, or null"
 }`;
 
     const contextParts = [
@@ -3917,7 +4031,7 @@ Return strict JSON only:
       contextParts.push(`WEBGL_COMPILE_ERROR:\n${req.body.compileError}`);
     }
 
-    const model = readMainGeminiModel();
+    const model = normalizeGeminiCodeModel(req.body?.model);
     const thinkingLevel = normalizeGeminiThinkingLevel(req.body?.thinkingLevel);
     const geminiResult = await callGeminiGenerateContentWithUsage({
       env: process.env,
@@ -7926,8 +8040,10 @@ controllers.routes.post("/local/objects/:name/properties", async (req, res) => {
       return { backupPath: path.relative(projectRoot, backupRoot).replace(/\\/g, "/") };
     });
     manager.initialize();
-    await gmlParserManager.refresh().catch(() => {});
-    invalidateGmlProjectSymbols();
+    if (!(req.agent === true && req.body?.skipParserReload === true)) {
+      await gmlParserManager.refresh().catch(() => {});
+      invalidateGmlProjectSymbols();
+    }
     const { metadata } = loadObject(name);
     res.json({ ok: true, object: objectListItem(name, metadata), detail: objectEventDetail(metadata).length, ...result });
   } catch (error) {
@@ -7966,8 +8082,10 @@ controllers.routes.post("/local/objects/:name/event/save", async (req, res) => {
       fs.writeFileSync(gmlPath, req.body.code, "utf8");
       return { backupPath: path.relative(projectRoot, backupRoot).replace(/\\/g, "/") };
     });
-    await gmlParserManager.reloadObjectInParser(name).catch(() => gmlParserManager.refresh().catch(() => {}));
-    invalidateGmlProjectSymbols();
+    if (!(req.agent === true && req.body?.skipParserReload === true)) {
+      await gmlParserManager.reloadObjectInParser(name).catch(() => gmlParserManager.refresh().catch(() => {}));
+      invalidateGmlProjectSymbols();
+    }
     manager.updateFileCache(relativePath);
     res.json({
       ok: true,
@@ -8028,8 +8146,10 @@ controllers.routes.post("/local/objects/:name/event/add", async (req, res) => {
       eventNum: spec.eventNum,
       collisionObjectName
     };
-    await gmlParserManager.reloadObjectInParser(name).catch(() => gmlParserManager.refresh().catch(() => {}));
-    invalidateGmlProjectSymbols();
+    if (!(req.agent === true && req.body?.skipParserReload === true)) {
+      await gmlParserManager.reloadObjectInParser(name).catch(() => gmlParserManager.refresh().catch(() => {}));
+      invalidateGmlProjectSymbols();
+    }
     manager.initialize();
     res.status(201).json({
       ok: true,
@@ -8074,8 +8194,10 @@ controllers.routes.post("/local/objects/:name/event/delete", async (req, res) =>
       return { backupPath: path.relative(projectRoot, backupRoot).replace(/\\/g, "/") };
     });
     const eventList = objectEventDetail({ eventList: sortedRemainingEvents });
-    await gmlParserManager.reloadObjectInParser(name).catch(() => gmlParserManager.refresh().catch(() => {}));
-    invalidateGmlProjectSymbols();
+    if (!(req.agent === true && req.body?.skipParserReload === true)) {
+      await gmlParserManager.reloadObjectInParser(name).catch(() => gmlParserManager.refresh().catch(() => {}));
+      invalidateGmlProjectSymbols();
+    }
     manager.initialize();
     res.json({ ok: true, name, fileName: spec.fileName, relativePath, eventList, ...result });
   } catch (error) {
@@ -8172,7 +8294,7 @@ GameMaker rules:
       historyText
     ].filter(Boolean);
 
-    const model = readMainGeminiModel();
+    const model = normalizeGeminiCodeModel(req.body?.model);
     const thinkingLevel = normalizeGeminiThinkingLevel(req.body?.thinkingLevel);
     const generationConfig = {
       responseMimeType: "application/json",
@@ -10859,7 +10981,7 @@ Rules:
         : []),
       "Return only JSON."
     ];
-    const model = readMainGeminiModel();
+    const model = normalizeGeminiCodeModel(req.body?.model);
     const thinkingLevel = normalizeGeminiThinkingLevel(req.body?.thinkingLevel);
     const generationConfig = {
       responseMimeType: "application/json",
@@ -12242,6 +12364,79 @@ function registerChatHistoryRoutes(routePrefix) {
     writeChatLog([]);
     res.json({ messages: [] });
   });
+
+  app.get(`${routePrefix}/chat-sessions`, (_req, res) => {
+    const state = readChatSessions();
+    const active = state.sessions.find((s) => s.id === state.activeSessionId) || state.sessions[0];
+    res.json({ ...summarizeChatSessions(state), messages: active?.messages || [] });
+  });
+
+  app.post(`${routePrefix}/chat-sessions`, (req, res) => {
+    const state = readChatSessions();
+    if (state.sessions.length >= MAX_CHAT_SESSIONS) {
+      return res.status(400).json({ error: `세션은 최대 ${MAX_CHAT_SESSIONS}개까지 생성할 수 있습니다.` });
+    }
+    const rawTitle = typeof req.body?.title === "string" ? req.body.title.trim().slice(0, 60) : "";
+    const session = createEmptyChatSession(rawTitle || "새 대화");
+    const next = writeChatSessions({ activeSessionId: session.id, sessions: [session, ...state.sessions] });
+    res.status(201).json({
+      ...summarizeChatSessions(next),
+      session: { id: session.id, title: session.title, createdAt: session.createdAt, updatedAt: session.updatedAt, messageCount: 0 },
+      messages: []
+    });
+  });
+
+  app.patch(`${routePrefix}/chat-sessions/:id`, (req, res) => {
+    const id = req.params.id;
+    if (!isValidChatSessionId(id)) return res.status(400).json({ error: "Invalid session id" });
+    const state = readChatSessions();
+    const target = state.sessions.find((s) => s.id === id);
+    if (!target) return res.status(404).json({ error: "세션을 찾을 수 없습니다." });
+    const nextTitle = typeof req.body?.title === "string" && req.body.title.trim()
+      ? req.body.title.trim().slice(0, 60)
+      : target.title;
+    const activate = req.body?.activate === true;
+    const nextSessions = state.sessions.map((s) => s.id === id ? { ...s, title: nextTitle } : s);
+    const next = writeChatSessions({ activeSessionId: activate ? id : state.activeSessionId, sessions: nextSessions });
+    const updated = next.sessions.find((s) => s.id === id);
+    res.json({
+      ...summarizeChatSessions(next),
+      session: { id: updated.id, title: updated.title, createdAt: updated.createdAt, updatedAt: updated.updatedAt, messageCount: updated.messages.length },
+      messages: updated.messages
+    });
+  });
+
+  app.put(`${routePrefix}/chat-sessions/:id/messages`, (req, res) => {
+    const id = req.params.id;
+    if (!isValidChatSessionId(id)) return res.status(400).json({ error: "Invalid session id" });
+    const state = readChatSessions();
+    if (!state.sessions.some((s) => s.id === id)) return res.status(404).json({ error: "세션을 찾을 수 없습니다." });
+    const messages = Array.isArray(req.body?.messages) ? req.body.messages : null;
+    if (!messages) return res.status(400).json({ error: "messages is required" });
+    const saved = writeChatLog(messages, id);
+    const next = readChatSessions();
+    const updated = next.sessions.find((s) => s.id === id);
+    res.json({
+      ...summarizeChatSessions(next),
+      session: { id: updated.id, title: updated.title, createdAt: updated.createdAt, updatedAt: updated.updatedAt, messageCount: saved.length },
+      messages: saved
+    });
+  });
+
+  app.delete(`${routePrefix}/chat-sessions/:id`, (req, res) => {
+    const id = req.params.id;
+    if (!isValidChatSessionId(id)) return res.status(400).json({ error: "Invalid session id" });
+    const state = readChatSessions();
+    if (!state.sessions.some((s) => s.id === id)) return res.status(404).json({ error: "세션을 찾을 수 없습니다." });
+    let remaining = state.sessions.filter((s) => s.id !== id);
+    if (!remaining.length) remaining = [createEmptyChatSession()];
+    const nextActiveId = state.activeSessionId === id
+      ? remaining.slice().sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))[0].id
+      : state.activeSessionId;
+    const next = writeChatSessions({ activeSessionId: nextActiveId, sessions: remaining });
+    const active = next.sessions.find((s) => s.id === next.activeSessionId) || next.sessions[0];
+    res.json({ ...summarizeChatSessions(next), messages: active?.messages || [] });
+  });
 }
 
 registerChatHistoryRoutes("/api/local");
@@ -12497,16 +12692,57 @@ function executeLocalReadTool(name, args) {
   }
 }
 
+function saveSoundBufferFile(name, buffer, ext, { duration, sampleRate, bitDepth } = {}) {
+  const { directory, metadata, yyPath } = loadSound(name);
+  if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
+    throw Object.assign(new Error("Audio payload is empty"), { status: 400 });
+  }
+  const normalizedExt = ext.toLocaleLowerCase();
+  if (!SOUND_EXTENSIONS.has(normalizedExt)) {
+    throw Object.assign(new Error("Unsupported audio extension."), { status: 400 });
+  }
+  const soundFile = `${name}${normalizedExt}`;
+  const targetFile = path.join(directory, soundFile);
+  return withProjectBackup([directory, yyPath], (backupRoot) => {
+    fs.mkdirSync(directory, { recursive: true });
+    fs.writeFileSync(targetFile, buffer);
+    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+      if (!entry.isFile()) continue;
+      const entryPath = path.join(directory, entry.name);
+      const isOldSoundFile = entry.name === name || entry.name.startsWith(`${name}.`);
+      if (isOldSoundFile && entryPath !== targetFile) fs.rmSync(entryPath, { force: true });
+    }
+    metadata.soundFile = soundFile;
+    if (Number.isFinite(Number(duration)) && Number(duration) >= 0) metadata.duration = Number(duration);
+    if (Number.isFinite(Number(sampleRate)) && Number(sampleRate) > 0) metadata.sampleRate = Number(sampleRate);
+    if ([0, 1].includes(Number(bitDepth))) metadata.bitDepth = Number(bitDepth);
+    fs.writeFileSync(yyPath, `${JSON.stringify(metadata, null, 2)}\n`, "utf8");
+    return {
+      ok: true,
+      soundFile,
+      duration: Number(metadata.duration ?? 0),
+      sampleRate: Number(metadata.sampleRate ?? 44100),
+      sizeBytes: fs.statSync(targetFile).size,
+      backupPath: path.relative(projectRoot, backupRoot).replace(/\\/g, "/")
+    };
+  });
+}
+
 const agentBusy = registerAgent(app, {
   diagnose: gmlParserManager.diagnose,
+  saveSoundBuffer: saveSoundBufferFile,
+  async reloadObjectParser(name) {
+    await gmlParserManager.reloadObjectInParser(name).catch(() => gmlParserManager.refresh().catch(() => {}));
+    invalidateGmlProjectSymbols();
+  },
   gameBusy: () => Boolean(gameProcess && gameProcess.exitCode === null),
   compileVm: async ctx => (await import("./project/agentCompile.js")).compileVm(ctx),
-  recordInterrupted(userMessageId, data) {
+  recordInterrupted(userMessageId, data, sessionId) {
     // A closed tab cannot append the reply with the manual rollback handle.
-    const messages = readChatLog();
+    const messages = readChatLog(sessionId);
     const user = messages.at(-1);
     if (!userMessageId || user?.role !== "user" || user.id !== userMessageId) return;
-    writeChatLog([...messages, { role: "assistant", id: userMessageId + "-reply", data }]);
+    writeChatLog([...messages, { role: "assistant", id: userMessageId + "-reply", data }], sessionId);
   },
   planChanged() { broadcast({ planRevision: randomUUID() }); },
   manager, gmCli, projectRoot, requireProjectYyp, getProjectResourceOrderPath,

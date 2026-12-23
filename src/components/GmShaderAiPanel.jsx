@@ -1,6 +1,12 @@
 import { geminiRequest } from "../auth/gemini";
 import { useEffect, useRef, useState } from "react";
 import {
+  GM_AI_MODEL_STORAGE_KEYS,
+  GmAiModelSelect,
+  readGmAiModel,
+  writeGmAiModel
+} from "./GmAiThinkingLevelControl";
+import {
   AlertTriangle,
   Bot,
   Check,
@@ -30,7 +36,12 @@ export default function GmShaderAiPanel({
   showNotice
 }) {
   const [prompt, setPrompt] = useState("");
+  const [model, setModel] = useState(() => readGmAiModel(GM_AI_MODEL_STORAGE_KEYS.shader));
   const [useContext, setUseContext] = useState(true);
+  const updateModel = (nextModel) => {
+    setModel(nextModel);
+    writeGmAiModel(GM_AI_MODEL_STORAGE_KEYS.shader, nextModel);
+  };
   const [applyImmediately, setApplyImmediately] = useState(true);
   const [generating, setGenerating] = useState(false);
   const [requestError, setRequestError] = useState("");
@@ -75,7 +86,8 @@ export default function GmShaderAiPanel({
           compileError: mode === "fix_error" && compileError
             ? `[${compileError.stage}] ${compileError.message}`
             : undefined,
-          shaderName
+          shaderName,
+          model
         })
       });
       const data = await response.json();
@@ -191,6 +203,9 @@ export default function GmShaderAiPanel({
       )}
 
       <div className="border-b border-[#171717] p-3">
+        <div className="mb-2 flex items-center">
+          <GmAiModelSelect value={model} onChange={updateModel} disabled={generating} />
+        </div>
         <textarea
           ref={promptRef}
           value={prompt}

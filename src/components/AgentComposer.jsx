@@ -1,8 +1,9 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { Bot, Loader2 } from "lucide-react";
 import { useTabEffect } from "../utils/tabActivity";
-import { CONTEXT_TOKENS, GEMINI_CODE_MODEL } from "../../project/agentConfig";
+import { CONTEXT_TOKENS } from "../../project/agentConfig";
 import { estimateTokens } from "../../project/agentContext";
+import { GmAiModelSelect } from "./GmAiThinkingLevelControl";
 
 const commands = [
   ["/compact", "대화를 요약해 다음 요청에 사용합니다. Gemini 사용량이 발생합니다."],
@@ -60,7 +61,7 @@ function ContextMeter({ playtest, planOnly, planRevision, history, paths, prompt
 }
 
 export default function AgentComposer({ playtest, planOnly, planRevision, prompt, setPrompt, history, paths, liveTokens, onSend, onSettings,
-  onMessage, ready, busy, applying, thinkingLevel, setThinkingLevel }) {
+  onMessage, ready, busy, applying, model, setModel, thinkingLevel, setThinkingLevel }) {
   const [open, setOpen] = useState(false);
   const [hidden, setHidden] = useState(false);
   const [index, setIndex] = useState(0);
@@ -127,7 +128,7 @@ export default function AgentComposer({ playtest, planOnly, planRevision, prompt
     </div>
     <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
       <div className="flex flex-wrap items-center gap-1">
-        <span className="mr-1 text-[11px] text-[#98DDB3]">{GEMINI_CODE_MODEL}</span>
+        <GmAiModelSelect value={model} onChange={setModel} disabled={busy} placement="top" variant="text" className="mr-1" />
         {["LOW", "MEDIUM", "HIGH"].map(level =>
           <button key={level} type="button" disabled={busy} onClick={() => setThinkingLevel(level)}
             className={`rounded-[3px] px-2 py-1 text-[11px] disabled:opacity-50 ${thinkingLevel === level ? "border-b-2 border-[#36A364] bg-[#333333] text-[#DCDCDC]" : "text-[#9E9E9E] hover:bg-[#333333] hover:text-[#DCDCDC]"}`}>

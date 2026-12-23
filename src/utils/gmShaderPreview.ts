@@ -1,5 +1,13 @@
-export type ShaderUniformType = "float" | "int" | "vec2" | "vec3" | "vec4";
-export type ShaderUniformCategory = "custom" | "time" | "resolution" | "texel" | "mouse" | "timeDelta" | "frame";
+export type ShaderUniformType = "float" | "int" | "vec2" | "vec3" | "vec4" | "mat4" | "sampler2D";
+export type ShaderUniformCategory =
+  | "custom"
+  | "time"
+  | "resolution"
+  | "texel"
+  | "mouse"
+  | "timeDelta"
+  | "frame"
+  | "auto3d";
 
 export type ShaderUniform = {
   name: string;
@@ -25,6 +33,22 @@ const TEXEL_NAMES = new Set(["u_texel", "u_texelSize", "texelSize", "u_pixelSize
 const MOUSE_NAMES = new Set(["u_mouse", "iMouse"]);
 const TIME_DELTA_NAMES = new Set(["u_timeDelta", "iTimeDelta"]);
 const FRAME_NAMES = new Set(["u_frame", "iFrame"]);
+const AUTO_3D_NAMES = new Set([
+  "u_projScale",
+  "u_lightDirView",
+  "u_upDirView",
+  "u_viewToLightView",
+  "u_lightProj",
+  "u_lightViewProj",
+  "u_viewMatrix",
+  "u_projMatrix",
+  "u_shadowTexelSize",
+  "u_shadowMap",
+  "s_shadowMap",
+  "u_gbuffer",
+  "s_gbuffer",
+  "u_direction"
+]);
 
 function stripShaderComments(source: string) {
   return source
@@ -34,7 +58,7 @@ function stripShaderComments(source: string) {
 
 export function parseShaderUniforms(vertexSource: string, fragmentSource: string): ShaderUniform[] {
   const combined = stripShaderComments(`${vertexSource}\n${fragmentSource}`);
-  const regex = /\buniform\s+(float|int|vec2|vec3|vec4)\s+([A-Za-z_][A-Za-z0-9_]*)\s*;/g;
+  const regex = /\buniform\s+(float|int|vec2|vec3|vec4|mat4|sampler2D)\s+([A-Za-z_][A-Za-z0-9_]*)\s*;/g;
   const uniforms = new Map<string, ShaderUniform>();
   let match: RegExpExecArray | null;
   while ((match = regex.exec(combined))) {
@@ -47,6 +71,7 @@ export function parseShaderUniforms(vertexSource: string, fragmentSource: string
     else if (MOUSE_NAMES.has(name)) category = "mouse";
     else if (TIME_DELTA_NAMES.has(name)) category = "timeDelta";
     else if (FRAME_NAMES.has(name)) category = "frame";
+    else if (type === "mat4" || type === "sampler2D" || AUTO_3D_NAMES.has(name)) category = "auto3d";
     uniforms.set(name, { name, type: type as ShaderUniformType, category });
   }
   return [...uniforms.values()];
@@ -125,11 +150,11 @@ export class GmShaderPreviewEngine {
   private fixedRenderWidth: number | null = null;
   private fixedRenderHeight: number | null = null;
 
-  constructor(canvas: HTMLCanvasElement) {
+  constructor(canvas: HTMLCanvasElement, preserveDrawingBuffer = false) {
     const gl = canvas.getContext("webgl", {
       alpha: true,
       antialias: false,
-      preserveDrawingBuffer: false
+      preserveDrawingBuffer
     });
     if (!gl) throw new Error("This browser does not support WebGL1.");
     this.canvas = canvas;

@@ -5,6 +5,7 @@ export type CodeEditorSettings = {
   fontSize: number;
   fontWeight: number;
   ligatures: boolean;
+  indentSize: 2 | 4;
   autoSave: boolean;
   autoSaveIntervalSec: number;
 };
@@ -19,6 +20,7 @@ export const DEFAULT_CODE_EDITOR_SETTINGS: CodeEditorSettings = {
   fontSize: 13,
   fontWeight: 400,
   ligatures: true,
+  indentSize: 4,
   autoSave: true,
   autoSaveIntervalSec: 0.7
 };
@@ -45,6 +47,7 @@ function normalizeSettings(value: Partial<CodeEditorSettings> | null): CodeEdito
     ligatures: typeof value?.ligatures === "boolean"
       ? value.ligatures
       : DEFAULT_CODE_EDITOR_SETTINGS.ligatures,
+    indentSize: value?.indentSize === 2 ? 2 : 4,
     autoSave: typeof value?.autoSave === "boolean"
       ? value.autoSave
       : DEFAULT_CODE_EDITOR_SETTINGS.autoSave,

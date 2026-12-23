@@ -1,11 +1,232 @@
 import fs from "node:fs";
 import path from "node:path";
+import { randomUUID } from "node:crypto";
 import { z } from "zod";
+import { publicAssetUrl } from "../localConfig.js";
 import { appendIncludedFile } from "../models3d/routes.js";
 import { identifier, project, tool } from "./registry.js";
 import { projectFile, safeRelative } from "./transaction.js";
-import { colour, num, optional, ref, uint, update, upsert } from "./resources.js";
+import { colour, dataOf, ensure, num, optional, ref, targets, uint, update, upsert } from "./resources.js";
 import { pixelTools } from "./spritePixels.js";
+
+const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+function sleep(ms, signal) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal.reason || new Error("요청이 취소되었습니다."));
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+    if (signal?.aborted) onAbort();
+  });
+}
+
+async function generateSpriteImage(ctx, { name, prompt, width, height, frameCount = 1, folderPath }) {
+  const authorization = ctx.connection?.authorization;
+  if (!authorization) {
+    throw new Error("이미지 생성은 로그인(중앙 서버 크레딧) 상태에서 사용할 수 있습니다.");
+  }
+  if (typeof ctx.requestPaidApproval !== "function") {
+    throw new Error("유료 호출 승인 경로가 설정되지 않았습니다.");
+  }
+  const existing = dataOf(ctx, "sprites", name, true);
+  const targetW = width ?? existing?.width ?? 64;
+  const targetH = height ?? existing?.height ?? 64;
+  if (existing && (existing.width !== targetW || existing.height !== targetH)) {
+    throw new Error(`기존 스프라이트 크기(${existing.width}x${existing.height})와 요청 크기(${targetW}x${targetH})가 다릅니다.`);
+  }
+  const baseUrl = ctx.assetServerUrl || publicAssetUrl;
+  const fetchFn = ctx.fetchImpl || fetch;
+  await ctx.requestPaidApproval({
+    tool: "sprite_generate_image",
+    kind: "image",
+    name,
+    prompt,
+    authMode: "server",
+    estimatedCost: `${frameCount}프레임 (${targetW}×${targetH})`,
+    details: existing ? "기존 스프라이트 교체" : "새 스프라이트 생성"
+  });
+  ctx.signal?.throwIfAborted();
+  const submitRes = await fetchFn(`${baseUrl}/api/jobs`, {
+    method: "POST",
+    redirect: "error",
+    signal: ctx.signal ? AbortSignal.any([ctx.signal, AbortSignal.timeout(30_000)]) : AbortSignal.timeout(30_000),
+    headers: { "Content-Type": "application/json", Authorization: authorization },
+    body: JSON.stringify({ type: "pixel", prompt, options: { width: targetW, height: targetH, frameCount } })
+  });
+  const submitData = await submitRes.json().catch(() => ({}));
+  if (!submitRes.ok) {
+    throw new Error(submitData?.error || `이미지 생성 요청 실패 (HTTP ${submitRes.status})`);
+  }
+  const jobId = submitData.jobId;
+  if (!jobId) throw new Error("이미지 생성 작업 ID를 받지 못했습니다.");
+
+  const deadline = Date.now() + 120_000;
+  let job = submitData;
+  while (job.status !== "done") {
+    if (job.status === "error") throw new Error(job.log || "이미지 생성 작업이 실패했습니다.");
+    if (Date.now() > deadline) throw new Error("이미지 생성 대기 시간이 초과되었습니다 (120초).");
+    await sleep(1200, ctx.signal);
+    const pollRes = await fetchFn(`${baseUrl}/api/jobs/${encodeURIComponent(jobId)}`, {
+      redirect: "error",
+      signal: ctx.signal ? AbortSignal.any([ctx.signal, AbortSignal.timeout(15_000)]) : AbortSignal.timeout(15_000),
+      headers: { Authorization: authorization }
+    });
+    job = await pollRes.json().catch(() => ({}));
+    if (!pollRes.ok) throw new Error(job?.error || `이미지 작업 조회 실패 (HTTP ${pollRes.status})`);
+  }
+
+  const urls = Array.isArray(job.frames) && job.frames.length
+    ? job.frames
+    : (job.resultUrl ? [job.resultUrl] : []);
+  if (!urls.length) throw new Error("생성된 이미지 URL이 비어 있습니다.");
+
+  const pngs = [];
+  for (const rawUrl of urls) {
+    const absUrl = new URL(rawUrl, `${baseUrl}/`);
+    const imgRes = await fetchFn(absUrl.href, {
+      redirect: "error",
+      signal: ctx.signal ? AbortSignal.any([ctx.signal, AbortSignal.timeout(30_000)]) : AbortSignal.timeout(30_000)
+    });
+    if (!imgRes.ok) throw new Error(`생성 이미지 다운로드 실패 (HTTP ${imgRes.status})`);
+    const buf = Buffer.from(await imgRes.arrayBuffer());
+    if (buf.length < 8 || !buf.subarray(0, 8).equals(PNG_MAGIC)) {
+      throw new Error("유효한 PNG 이미지가 반환되지 않았습니다.");
+    }
+    pngs.push(buf);
+  }
+
+  const sprite = await ensure(ctx, "sprites", { name, folderPath }, { width: targetW, height: targetH }, existing);
+  const oldIds = (sprite.frames || []).map((f) => f["%Name"] ?? f.name).filter(Boolean);
+  const payload = pngs.length > 1
+    ? {
+        width: targetW,
+        height: targetH,
+        baseFrameIds: oldIds,
+        frames: pngs.map((buf, index) => ({
+          index,
+          frameId: oldIds[index] || randomUUID(),
+          base64: buf.toString("base64")
+        }))
+      }
+    : {
+        frames: [{ index: 0, base64: pngs[0].toString("base64") }]
+      };
+  await ctx.crud("PUT /local/sprites/:name/frames", name, payload);
+  return {
+    name,
+    saved: true,
+    width: targetW,
+    height: targetH,
+    frames: pngs.length,
+    enhancedPrompt: job.enhancedPrompt,
+    note: "에셋 파일은 롤백 가능하지만 소모된 크레딧은 복구되지 않습니다."
+  };
+}
+
+async function generateSoundSfx(ctx, { name, prompt, durationSeconds = 1, loop = false, modelId = "eleven_text_to_sound_v3", promptInfluence = 0.3, folderPath }) {
+  const authorization = ctx.connection?.authorization;
+  const personalKey = ctx.elevenLabsKey;
+  if (!authorization && !personalKey) {
+    throw new Error("효과음 생성을 위해 로그인하거나 사운드 탭/환경 변수에 개인 ElevenLabs 키를 설정하세요.");
+  }
+  if (typeof ctx.requestPaidApproval !== "function") {
+    throw new Error("유료 호출 승인 경로가 설정되지 않았습니다.");
+  }
+  const authMode = authorization ? "server" : "personal";
+  const clampedDuration = Math.max(0.5, Math.min(10, Number(durationSeconds)));
+  const effectiveModelId = loop ? "eleven_text_to_sound_v2" : modelId;
+  const estimatedCredits = Math.ceil(clampedDuration * 14);
+  const baseUrl = ctx.assetServerUrl || publicAssetUrl;
+  const fetchFn = ctx.fetchImpl || fetch;
+
+  await ctx.requestPaidApproval({
+    tool: "sound_generate_sfx",
+    kind: "sound",
+    name,
+    prompt,
+    authMode,
+    estimatedCost: authMode === "server"
+      ? `약 ${estimatedCredits}크레딧 (${clampedDuration}초)`
+      : `개인 키 과금 (${clampedDuration}초)`,
+    details: `${loop ? "반복(Loop) · " : ""}${effectiveModelId}`
+  });
+  ctx.signal?.throwIfAborted();
+
+  let mp3Buffer;
+  let usedPrompt = prompt;
+  if (authMode === "server") {
+    const response = await fetchFn(`${baseUrl}/api/ai/sound/generate`, {
+      method: "POST",
+      redirect: "error",
+      signal: ctx.signal ? AbortSignal.any([ctx.signal, AbortSignal.timeout(65_000)]) : AbortSignal.timeout(65_000),
+      headers: { "Content-Type": "application/json", Authorization: authorization },
+      body: JSON.stringify({
+        prompt,
+        modelId: effectiveModelId,
+        durationSeconds: clampedDuration,
+        promptInfluence,
+        loop,
+        variations: 1
+      })
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data?.error || `효과음 생성 실패 (HTTP ${response.status})`);
+    const candidate = Array.isArray(data.candidates) ? data.candidates[0] : null;
+    if (!candidate?.base64) throw new Error("생성된 효과음 데이터가 비어 있습니다.");
+    usedPrompt = typeof data.usedPrompt === "string" ? data.usedPrompt : prompt;
+    mp3Buffer = Buffer.from(candidate.base64, "base64");
+  } else {
+    const response = await fetchFn("https://api.elevenlabs.io/v1/sound-generation?output_format=mp3_44100_128", {
+      method: "POST",
+      redirect: "error",
+      signal: ctx.signal ? AbortSignal.any([ctx.signal, AbortSignal.timeout(65_000)]) : AbortSignal.timeout(65_000),
+      headers: {
+        "xi-api-key": personalKey,
+        "Content-Type": "application/json",
+        "Accept": "audio/mpeg"
+      },
+      body: JSON.stringify({
+        text: prompt,
+        model_id: effectiveModelId,
+        prompt_influence: promptInfluence,
+        loop,
+        duration_seconds: clampedDuration
+      })
+    });
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {});
+      throw new Error(`ElevenLabs 효과음 생성 실패 (HTTP ${response.status})`);
+    }
+    mp3Buffer = Buffer.from(await response.arrayBuffer());
+  }
+  if (!mp3Buffer.length) throw new Error("빈 오디오 응답이 반환되었습니다.");
+
+  const existing = dataOf(ctx, "sounds", name, true);
+  await ensure(ctx, "sounds", { name, folderPath }, {}, existing);
+  if (typeof ctx.saveSoundBuffer !== "function") {
+    throw new Error("사운드 저장 경로가 설정되지 않았습니다.");
+  }
+  const saved = ctx.saveSoundBuffer(name, mp3Buffer, ".mp3", {
+    duration: clampedDuration,
+    sampleRate: 44100
+  });
+  return {
+    name,
+    saved: true,
+    soundFile: saved.soundFile,
+    durationSeconds: clampedDuration,
+    authMode,
+    sizeBytes: mp3Buffer.length,
+    usedPrompt,
+    note: "에셋 파일은 롤백 가능하지만 소모된 크레딧은 복구되지 않습니다."
+  };
+}
 
 const bool = z.boolean();
 const text = z.string();
@@ -85,10 +306,27 @@ export const assetTools = [
     fontName:text.optional(), ...optional("size antiAlias sdfSpread"), ...optional("bold italic usesSDF",bool),
     sampleText:text.optional(), ranges:z.array(z.strictObject({lower:uint,upper:uint})).optional()
   }),
-  upsert("sounds","sound_upsert","사운드 리소스 생성 및 메타데이터 편집. 오디오 생성은 지원하지 않음.",{
+  upsert("sounds","sound_upsert","사운드 리소스 생성 및 메타데이터 편집. AI 효과음 생성은 sound_generate_sfx 사용.",{
     volume:num.min(0).max(1).optional(), ...optional("compression channelFormat sampleRate bitDepth bitRate",uint),
     preload:bool.optional(), audioGroupName:identifier.optional()
   },(ctx,name,patch) => ctx.crud("POST /local/sounds/:name/properties",name,patch)),
+  tool("sprite_generate_image","유료 AI 이미지(픽셀아트)를 생성해 스프라이트에 저장한다. 로그인(서버 크레딧) 전용이며 자동 허가 OFF 시 사용자 승인을 기다린다.",{
+    name:identifier,
+    prompt:text.min(1).max(400),
+    width:uint.min(16).max(512).optional(),
+    height:uint.min(16).max(512).optional(),
+    frameCount:uint.min(1).max(16).optional(),
+    folderPath:text.optional()
+  },args => targets("sprites",args.name),generateSpriteImage),
+  tool("sound_generate_sfx","유료 AI 효과음(ElevenLabs SFX)을 생성해 사운드에 저장한다. durationSeconds 기본값은 1초(0.5~10초 자율 설정 가능). 로그인 시 서버 크레딧, 비로그인 시 개인 ElevenLabs 키를 사용하며 자동 허가 OFF 시 사용자 승인을 기다린다.",{
+    name:identifier,
+    prompt:text.min(1).max(200),
+    durationSeconds:num.min(0.5).max(10).optional(),
+    loop:bool.optional(),
+    modelId:z.enum(["eleven_text_to_sound_v3","eleven_text_to_sound_v2"]).optional(),
+    promptInfluence:num.min(0).max(1).optional(),
+    folderPath:text.optional()
+  },args => targets("sounds",args.name),generateSoundSfx),
   upsert("particles","particle_system_upsert","파티클 시스템과 이름별 이미터 병합. 기본 texture는 Pixel(0)부터 Snow(13), 색상은 ABGR. replaceAll은 이미터 전체 교체.",{
     emitters:z.array(emitter).optional(),replaceAll:bool.optional(),drawOrder:uint.max(1).optional(),
     ...optional("backdropHeight backdropImageOpacity backdropWidth backdropXOffset backdropYOffset xorigin yorigin"),

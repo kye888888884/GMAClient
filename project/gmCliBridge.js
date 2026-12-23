@@ -188,11 +188,19 @@ export function resolveObjectEventSpec(eventName) {
   const compact = rawName.toLowerCase().replace(/[^a-z0-9]/g, "");
   const normalizedNames = {
     create: "Create",
+    create0: "Create",
     destroy: "Destroy",
+    destroy0: "Destroy",
     cleanup: "CleanUp",
+    cleanup0: "CleanUp",
     step: "Step",
+    step0: "Step",
     beginstep: "BeginStep",
+    beginstep1: "BeginStep",
+    step1: "BeginStep",
     endstep: "EndStep",
+    endstep2: "EndStep",
+    step2: "EndStep",
     draw: "Draw",
     draw0: "Draw",
     drawgui: "Draw_GUI",
@@ -252,7 +260,9 @@ export function resolveObjectEventSpec(eventName) {
       normalizedName: `Collision:${targetObj}`
     };
   }
-  throw new Error(`Unsupported object event: ${name}`);
+  throw new Error(
+    `Unsupported object event: ${name}. Supported names: ${Object.keys(direct).join(", ")}, Alarm_0..11, Collision:<ObjectName> (or pass eventType/eventNum).`
+  );
 }
 
 export function applyTextMode(originalContent, mode, code, search) {
