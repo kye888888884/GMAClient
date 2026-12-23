@@ -721,21 +721,30 @@ export class GmCliBridge {
     };
   }
 
+  // shell:true joins argv with spaces on Windows. Run npm's JS entry point
+  // directly so paths remain individual arguments, including in ResourceTool.
+  gmCliCommand(args) {
+    const argv = ["--yes", "@gamemaker/gm-cli@latest", ...args];
+    if (process.platform !== "win32") return { file: "npx", args: argv };
+    const bundled = path.join(path.dirname(process.execPath), "node_modules", "npm", "bin", "npx-cli.js");
+    const npm = process.env.npm_execpath;
+    const npx = fs.existsSync(bundled) ? bundled
+      : npm && path.isAbsolute(npm) && path.join(path.dirname(npm), "npx-cli.js");
+    if (!npx || !fs.existsSync(npx)) throw new Error("Node.js 설치 폴더에서 npm의 npx-cli.js를 찾지 못했습니다.");
+    return { file: process.execPath, args: [npx, ...argv] };
+  }
+
+  execGmCli(args, cwd = this.projectRoot, timeout = 120000) {
+    const command = this.gmCliCommand(args);
+    return execFileAsync(command.file, command.args, {
+      cwd, env: this.getGmCliEnv(), windowsHide: true, shell: false, timeout
+    });
+  }
+
   async status() {
     if (!this.yypPath) return { available: false, yypPath: null, error: "No .yyp project was detected" };
     try {
-      const npxCommand = process.platform === "win32" ? "npx.cmd" : "npx";
-      const result = await execFileAsync(npxCommand, [
-        "--yes",
-        "@gamemaker/gm-cli@latest",
-        "--version"
-      ], {
-        cwd: this.projectRoot,
-        env: this.getGmCliEnv(),
-        windowsHide: true,
-        shell: process.platform === "win32",
-        timeout: 60000
-      });
+      const result = await this.execGmCli(["--version"], this.projectRoot, 60000);
       return { available: true, yypPath: this.yypPath, version: result.stdout.trim() || "gm-cli available" };
     } catch (error) {
       return {
@@ -747,22 +756,10 @@ export class GmCliBridge {
   }
 
   async getOfficialCacheRoot() {
-    const npxCommand = process.platform === "win32" ? "npx.cmd" : "npx";
     const stripAnsi = (text) => String(text || "")
       .replace(/\x1B(?:\[[0-?]*[ -\/]*[@-~]|\][^\x07]*(?:\x07|\x1B\\)|[@-_])/g, "")
       .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, "");
-    const info = await execFileAsync(npxCommand, [
-      "--yes",
-      "@gamemaker/gm-cli@latest",
-      "cache",
-      "info"
-    ], {
-      cwd: os.tmpdir(),
-      env: this.getGmCliEnv(),
-      windowsHide: true,
-      shell: process.platform === "win32",
-      timeout: 120000
-    });
+    const info = await this.execGmCli(["cache", "info"], os.tmpdir());
     const infoText = stripAnsi(`${info.stdout || ""}\n${info.stderr || ""}`);
     const absoluteCachePath = infoText
       .split(/\r?\n/)
@@ -779,39 +776,12 @@ export class GmCliBridge {
   }
 
   async cleanCache() {
-    const npxCommand = process.platform === "win32" ? "npx.cmd" : "npx";
     const stripAnsi = (text) => String(text || "")
       .replace(/\x1B(?:\[[0-?]*[ -\/]*[@-~]|\][^\x07]*(?:\x07|\x1B\\)|[@-_])/g, "")
       .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, "");
 
     try {
-      const info = await execFileAsync(npxCommand, [
-        "--yes",
-        "@gamemaker/gm-cli@latest",
-        "cache",
-        "info"
-      ], {
-        cwd: os.tmpdir(),
-        env: this.getGmCliEnv(),
-        windowsHide: true,
-        shell: process.platform === "win32",
-        timeout: 120000
-      });
-
-      const infoText = stripAnsi(`${info.stdout || ""}\n${info.stderr || ""}`);
-      const absoluteCachePath = infoText
-        .split(/\r?\n/)
-        .map((line) => line.trim())
-        .find((line) => /^(?:[A-Za-z]:[\\/]|\/)/.test(line));
-      if (!absoluteCachePath) {
-        throw new Error(`gm-cli cache info에서 공식 캐시 경로를 찾지 못했습니다.\n${infoText.trim()}`);
-      }
-
-      const cacheRoot = path.resolve(absoluteCachePath);
-      if (!fs.existsSync(cacheRoot) || !fs.statSync(cacheRoot).isDirectory()) {
-        throw new Error(`gm-cli 공식 캐시 경로가 존재하지 않습니다: ${cacheRoot}`);
-      }
-
+      const { cacheRoot, infoText } = await this.getOfficialCacheRoot();
       const removed = [];
       for (const entry of fs.readdirSync(cacheRoot, { withFileTypes: true })) {
         if (!entry.isDirectory() || entry.isSymbolicLink() || !/^build-/i.test(entry.name)) continue;
@@ -873,28 +843,15 @@ export class GmCliBridge {
     const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "gm-cli-"));
     const scriptPath = path.join(tempDir, "apply.txt");
     fs.writeFileSync(scriptPath, commands.join("\n") + "\n", "utf8");
-    const npxCommand = process.platform === "win32" ? "npx.cmd" : "npx";
     try {
-      const result = await execFileAsync(npxCommand, [
-        "--yes", "@gamemaker/gm-cli@latest",
-        "resourcetool",
-        "script",
-        scriptPath,
-        this.yypPath
-      ], {
-        cwd: this.projectRoot,
-        env: this.getGmCliEnv(),
-        windowsHide: true,
-        shell: process.platform === "win32",
-        timeout: 120000
-      });
+      const result = await this.execGmCli(["resourcetool", "script", scriptPath, this.yypPath]);
       return {
         stdout: result.stdout,
         stderr: result.stderr,
         backup: path.relative(this.projectRoot, backupRoot).replace(/\\/g, "/")
       };
     } catch (error) {
-      const fullCommand = `${npxCommand} --yes @gamemaker/gm-cli@latest resourcetool script "${scriptPath}" "${this.yypPath}"`;
+      const fullCommand = `npx --yes @gamemaker/gm-cli@latest resourcetool script "${scriptPath}" "${this.yypPath}"`;
       const stdoutFull = String(error.stdout || "").trim();
       const stderrFull = String(error.stderr || "").trim();
       const detail = [
@@ -952,7 +909,7 @@ export class GmCliBridge {
       throw new Error("A source GML file is required");
     }
     const result = await this.runScript([
-      `RESOURCE CREATE TYPE=scripts NAME=${name} FOLDER=${folder}`,
+      `RESOURCE CREATE TYPE=script NAME=${name} FOLDER=${folder}`,
       `GML SETGMLFILE NAME=${name} PATH="${path.resolve(gmlPath)}"`
     ], [path.resolve(gmlPath)]);
     this.ensureResourceInYyp({

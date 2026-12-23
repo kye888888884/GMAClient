@@ -12062,28 +12062,18 @@ function registerGameRoutes(routePrefix) {
     setGameStatus("building");
     appendGameLog("stdout", `Starting gm-cli run in ${projectRoot}`);
 
-    const npxCommand = process.platform === "win32" ? "npx.cmd" : "npx";
     let child;
     try {
       const { cacheRoot } = await gmCli.getOfficialCacheRoot();
-      appendGameLog("stdout", `Command: ${npxCommand} --yes @gamemaker/gm-cli@latest run --verbose --target windows --runtime vm --cache-dir "${cacheRoot}" "${gmCli.yypPath}"`);
-      child = spawn(npxCommand, [
-        "--yes",
-        "@gamemaker/gm-cli@latest",
-        "run",
-        "--verbose",
-        "--target",
-        "windows",
-        "--runtime",
-        "vm",
-        "--cache-dir",
-        cacheRoot,
-        gmCli.yypPath
-      ], {
+      const args = ["run", "--verbose", "--target", "windows", "--runtime", "vm", "--cache-dir", cacheRoot, gmCli.yypPath];
+      const command = gmCli.gmCliCommand(args);
+      const display = [command.file, ...command.args].map(arg => /\s/.test(arg) ? '"' + arg + '"' : arg).join(" ");
+      appendGameLog("stdout", "Command: " + display);
+      child = spawn(command.file, command.args, {
         cwd: projectRoot,
         env: gmCli.getGmCliEnv(),
         windowsHide: true,
-        shell: process.platform === "win32",
+        shell: false,
         stdio: ["ignore", "pipe", "pipe"]
       });
     } catch (error) {
