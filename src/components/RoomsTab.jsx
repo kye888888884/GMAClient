@@ -14,7 +14,7 @@ import { lazyPanel } from "./lazyPanel";
 import { Palette3D, SpatialInspector } from "./room3d/Room3DFields";
 import { modelBuiltEvent, modelVersion } from "./models3d/buildEvents";
 import { drawFloorLayer } from "./room3d/floor";
-import { PROP, CAMERA, drawSpatial, footprint, isSpatial, patchSpatial, valuesOf } from "./room3d/instances";
+import { PROP, CAMERA, drawSpatial, footprint, planePose, patchPlane, visitBounds, isSpatial, patchSpatial, valuesOf } from "./room3d/instances";
 import {
   ChevronLeft,
   ChevronRight,
@@ -1040,12 +1040,11 @@ export default function RoomsTab({ active, flushRef }) {
         ? layer.instances.map((instance) => instance.name === gizmo.name
           ? (() => {
               if (!centerHeld) {
-                return {
-                  ...instance,
+                return patchPlane(instance,{
                   x: finiteNumber(gizmo.startX),
                   y: finiteNumber(gizmo.startY),
                   rotation: nextRotation
-                };
+                },plane);
               }
               const rotationRad = -nextRotation * Math.PI / 180;
               const cos = Math.cos(rotationRad);
@@ -1054,12 +1053,11 @@ export default function RoomsTab({ active, flushRef }) {
               const scaledMidY = finiteNumber(gizmo.midY, 0) * finiteNumber(gizmo.startScaleY, 1);
               const rotCenterX = cos * scaledMidX - sin * scaledMidY;
               const rotCenterY = sin * scaledMidX + cos * scaledMidY;
-              return {
-                ...instance,
+              return patchPlane(instance,{
                 x: finiteNumber(gizmo.centerWorldX) - rotCenterX,
                 y: finiteNumber(gizmo.centerWorldY) - rotCenterY,
                 rotation: nextRotation
-              };
+              },plane);
             })()
           : instance)
         : layer.instances
@@ -1192,13 +1190,12 @@ export default function RoomsTab({ active, flushRef }) {
               if (!names.has(instance.name)) return instance;
               const initial = gizmo.startStates?.get(instance.name);
               if (!initial) return instance;
-              return {
-                ...instance,
+              return patchPlane(instance,{
                 x: pivotX + (finiteNumber(initial.x) - pivotX) * factorX,
                 y: pivotY + (finiteNumber(initial.y) - pivotY) * factorY,
                 scaleX: finiteNumber(initial.scaleX, 1) * factorX,
                 scaleY: finiteNumber(initial.scaleY, 1) * factorY
-              };
+              },plane);
             })
           : layer.instances
       }));
@@ -1220,13 +1217,12 @@ export default function RoomsTab({ active, flushRef }) {
       ...layer,
       instances: Array.isArray(layer.instances)
         ? layer.instances.map((instance) => instance.name === gizmo.name
-          ? {
-              ...instance,
+          ? patchPlane(instance,{
               x: result.newX,
               y: result.newY,
               scaleX: result.nextScaleX,
               scaleY: result.nextScaleY
-            }
+            },plane)
           : instance)
         : layer.instances
     }));
@@ -2472,18 +2468,39 @@ export default function RoomsTab({ active, flushRef }) {
     canvasSizeRef.current = canvasSize;
   }, [canvasSize]);
 
+  const plane=draft?.floorPlane==="XZ"?"XZ":"XY";
+  const planRenderer=useRef(null);
+  const hasProps=renderLayers.some(l=>l.instances?.some(i=>isSpatial(i) && i.objectId?.name!==CAMERA));
+  useEffect(()=>{
+    if(!active || view3d || !hasProps) return;
+    let disposed=false;
+    import("./room3d/planRenderer").then(({createPlanRenderer})=>{
+      if (disposed) return;
+      planRenderer.current=createPlanRenderer(requestPreview,showNotice);
+      requestPreview();
+    }).catch(()=>{if (!disposed) showNotice("3D 미리보기 로드 실패 · 경계로 표시합니다.");});
+    return ()=>{disposed=true;planRenderer.current?.dispose();planRenderer.current=null;};
+  },[active,view3d,hasProps,selectedName,showNotice]);
+
   const fitRoom = useCallback(() => {
     if (!draft) return;
     const width = Number(draft.roomSettings?.Width) || 1366;
     const height = Number(draft.roomSettings?.Height) || 768;
-    const zoom = Math.max(0.05, Math.min(
-      (canvasSize.width - 40) / width,
-      (canvasSize.height - 40) / height
-    ));
-    const nextView = { x: width / 2, y: height / 2, zoom };
+    let minX=0,minY=0,maxX=width,maxY=height;
+    for(const layer of renderLayers) for(const instance of layer.instances??[]) {
+      if (!isSpatial(instance)) continue;
+      visitBounds(instance,models3d,(x,y,z)=>{
+        const v=plane==="XZ"?-z:y;
+        minX=Math.min(minX,x); minY=Math.min(minY,v);
+        maxX=Math.max(maxX,x); maxY=Math.max(maxY,v);
+      });
+    }
+    const zoom = Math.max(0.001,Math.min((canvasSize.width-40)/(maxX-minX),(canvasSize.height-40)/(maxY-minY)));
+    const nextView = { x:(minX+maxX)/2,y:(minY+maxY)/2,zoom };
     viewRef.current = nextView;
     setView(nextView);
-  }, [draft, canvasSize]);
+  }, [draft,canvasSize,renderLayers,models3d,plane]);
+
 
   useTabEffect(() => {
     const wrapper = canvasWrapperRef.current;
@@ -2529,7 +2546,7 @@ export default function RoomsTab({ active, flushRef }) {
         y: current.y + (sy - size.height / 2) / current.zoom
       };
       const zoomFactor = event.deltaY > 0 ? 0.9 : 1.1;
-      const nextZoom = Math.max(0.05, Math.min(8, current.zoom * zoomFactor));
+      const nextZoom = Math.max(0.001, Math.min(8, current.zoom * zoomFactor));
       const nextView = {
         zoom: nextZoom,
         x: before.x - (sx - size.width / 2) / nextZoom,
@@ -2587,6 +2604,8 @@ export default function RoomsTab({ active, flushRef }) {
     ctx.fillRect(topLeft.x, topLeft.y, roomWidth, roomHeight);
 
     const objectByName = new Map(objectItems.map((object) => [object.name, object]));
+    planRenderer.current?.retain(currentLayers);
+    const hovered=hasProps && hoverScreen ? findInstanceAtWorld(screenToWorld(hoverScreen.x,hoverScreen.y))?.instance : null;
     for (const source of renderLayers) {
       const layer = preview?.draft ? currentLayers.find(item => item[layerKey] === source[layerKey]) ?? source : source;
       if (layer.resourceType === "GMREffectLayer" && previewFx) {
@@ -2600,9 +2619,12 @@ export default function RoomsTab({ active, flushRef }) {
           cssWidth,cssHeight,tileSetItems,getSpriteImage,abgrToCss});
       }
       if (layer.resourceType === "GMRInstanceLayer" && Array.isArray(layer.instances)) {
+        const loaded=planRenderer.current?.draw(ctx,layer,models3d,spriteItems,plane,view,cssWidth,cssHeight,dpr);
         for (const instance of layer.instances) {
           if (isSpatial(instance)) {
-            drawSpatial(ctx,instance,models3d,worldToScreen(instance.x,instance.y),view.zoom);
+            const pose=planePose(instance,plane);
+            drawSpatial(ctx,instance,models3d,worldToScreen(pose.x,pose.y),view.zoom,plane,loaded?.has(instance.name),
+              hovered?.name===instance.name || selectedInstanceName===instance.name);
             continue;
           }
           const objectName = instance.objectId?.name || "";
@@ -3292,7 +3314,7 @@ export default function RoomsTab({ active, flushRef }) {
     ctx.strokeRect(topLeft.x, topLeft.y, roomWidth, roomHeight);
     ctx.restore();
   }, [
-    active, view3d, models3d, renderLayers, resources.revision, selectedPaletteAsset, previewFx, previewRevision,
+    active, view3d, models3d, spriteItems, plane, renderLayers, resources.revision, selectedPaletteAsset, previewFx, previewRevision,
     draft, canvasSize, view, gridSettings, worldToScreen, screenToWorld, selectedInstanceName, selectedInstanceSet,
     selectedAssetName, selectedAssetSet, transformMode, gizmoHud, hoverScreen, marqueeRect, placementObjectName, placementSpriteName, altPressed, snapEnabled, shiftPressed, controlPressed,
     paintRef, objectItems, getSpriteMetadata, getSpriteImage, imageRevision, tileSetItems, tileStamp, tileHoverCell,
@@ -3301,21 +3323,8 @@ export default function RoomsTab({ active, flushRef }) {
 
   useTabEffect(() => {
     if (!draft || canvasSize.width <= 1 || canvasSize.height <= 1) return;
-    if (!view.zoom) fitRoom();
-  }, [draft, canvasSize, fitRoom, view.zoom]);
-
-  useEffect(() => {
-    if (!selectedName || !draft || canvasSize.width <= 1 || canvasSize.height <= 1) return;
-    const width = Number(draft.roomSettings?.Width) || 1366;
-    const height = Number(draft.roomSettings?.Height) || 768;
-    const zoom = Math.max(0.05, Math.min(
-      (canvasSize.width - 40) / width,
-      (canvasSize.height - 40) / height
-    ));
-    const nextView = { x: width / 2, y: height / 2, zoom };
-    viewRef.current = nextView;
-    setView(nextView);
-  }, [selectedName, Boolean(draft), canvasSize.width, canvasSize.height]);
+    fitRoom();
+  }, [active,selectedName,Boolean(draft),canvasSize.width,canvasSize.height,plane,hasProps,models3d.size>0]);
 
   const getCanvasWorld = (event) => {
     const rect = canvasRef.current?.getBoundingClientRect();
@@ -3436,15 +3445,16 @@ export default function RoomsTab({ active, flushRef }) {
         const objectName = instance.objectId?.name || "";
         const spriteName = objectByName.get(objectName)?.spriteName;
         const spriteMeta = spriteName ? getSpriteMetadata(spriteName) : null;
-        const metrics = isSpatial(instance) ? footprint(instance,models3d) : getSpriteTransformMetrics(spriteMeta, 32, 32);
+        const metrics = isSpatial(instance) ? footprint(instance,models3d,plane) : getSpriteTransformMetrics(spriteMeta, 32, 32);
+        const pose = planePose(instance,plane);
         const origin = { x: metrics.xorigin, y: metrics.yorigin };
         const width = metrics.width;
         const height = metrics.height;
-        const scaleX = finiteNumber(instance.scaleX, 1);
-        const scaleY = finiteNumber(instance.scaleY, 1);
-        const canvasAngle = -finiteNumber(instance.rotation, 0) * Math.PI / 180;
-        const dx = world.x - finiteNumber(instance.x);
-        const dy = world.y - finiteNumber(instance.y);
+        const scaleX = finiteNumber(pose.scaleX, 1);
+        const scaleY = finiteNumber(pose.scaleY, 1);
+        const canvasAngle = -finiteNumber(pose.rotation, 0) * Math.PI / 180;
+        const dx = world.x - finiteNumber(pose.x);
+        const dy = world.y - finiteNumber(pose.y);
         const cos = Math.cos(-canvasAngle);
         const sin = Math.sin(-canvasAngle);
         const localX = cos * dx - sin * dy;
@@ -3469,7 +3479,8 @@ export default function RoomsTab({ active, flushRef }) {
     const objectName = instance.objectId?.name || "";
     const spriteName = objectItems.find((object) => object.name === objectName)?.spriteName || null;
     const spriteMeta = spriteName ? getSpriteMetadata(spriteName) : null;
-    const metrics = isSpatial(instance) ? footprint(instance,models3d) : getSpriteTransformMetrics(spriteMeta, 32, 32);
+    const metrics = isSpatial(instance) ? footprint(instance,models3d,plane) : getSpriteTransformMetrics(spriteMeta, 32, 32);
+    instance = planePose(instance,plane);
     const origin = { x: metrics.xorigin, y: metrics.yorigin };
     const width = metrics.width;
     const height = metrics.height;
@@ -4074,7 +4085,7 @@ export default function RoomsTab({ active, flushRef }) {
     }
     if (layer3d && placement3d && event.button === 0) {
       event.preventDefault();
-      placeSpatial(point,event.ctrlKey || event.altKey);
+      placeSpatial(plane==="XZ"?{x:point.x,z:-point.y}:point,event.ctrlKey || event.altKey,plane==="XZ");
       return;
     }
     const activeTileLayer = draft.layers.find((layer) => (
@@ -4355,6 +4366,7 @@ export default function RoomsTab({ active, flushRef }) {
         const startPositions = new Map();
         const startStates = new Map();
         union.records.forEach((instance) => {
+          instance=planePose(instance,plane);
           const x = finiteNumber(instance.x);
           const y = finiteNumber(instance.y);
           startPositions.set(instance.name, { x, y });
@@ -4502,7 +4514,7 @@ export default function RoomsTab({ active, flushRef }) {
               startWorld: point,
               baseWorld: geometry.baseWorld,
               initX: finiteNumber(selectedInstance.x),
-              initY: finiteNumber(selectedInstance.y),
+              initY: geometry.baseWorld.y,
               initScaleX: geometry.scaleX,
               initScaleY: geometry.scaleY,
               initRotation: geometry.rotation,
@@ -4558,7 +4570,7 @@ export default function RoomsTab({ active, flushRef }) {
               lastWorld: point,
               baseWorld: geometry.baseWorld,
               startX: finiteNumber(selectedInstance.x),
-              startY: finiteNumber(selectedInstance.y),
+              startY: geometry.baseWorld.y,
               startScaleX: geometry.scaleX,
               startScaleY: geometry.scaleY,
               startRotation: geometry.rotation,
@@ -4587,7 +4599,7 @@ export default function RoomsTab({ active, flushRef }) {
           if (hit.type === "move") {
             const startPositions = new Map([[selectedInstanceName, {
               x: finiteNumber(selectedInstance.x),
-              y: finiteNumber(selectedInstance.y)
+              y: geometry.baseWorld.y
             }]]);
             dragRef.current = {
               pointerId: event.pointerId,
@@ -4596,7 +4608,7 @@ export default function RoomsTab({ active, flushRef }) {
               startPositions,
               before: draftRef.current,
               offsetX: point.x - finiteNumber(selectedInstance.x),
-              offsetY: point.y - finiteNumber(selectedInstance.y)
+              offsetY: point.y - geometry.baseWorld.y
             };
             event.currentTarget.setPointerCapture?.(event.pointerId);
             return;
@@ -4723,7 +4735,7 @@ export default function RoomsTab({ active, flushRef }) {
         if (names.includes(instance.name)) {
           startPositions.set(instance.name, {
             x: finiteNumber(instance.x),
-            y: finiteNumber(instance.y)
+            y: planePose(instance,plane).y
           });
         }
       }));
@@ -4734,7 +4746,7 @@ export default function RoomsTab({ active, flushRef }) {
         startPositions,
         before: draftRef.current,
         offsetX: point.x - finiteNumber(hit.instance.x),
-        offsetY: point.y - finiteNumber(hit.instance.y)
+        offsetY: point.y - planePose(hit.instance,plane).y
       };
       event.currentTarget.setPointerCapture?.(event.pointerId);
     } else {
@@ -4984,13 +4996,12 @@ export default function RoomsTab({ active, flushRef }) {
                   if (!names.has(instance.name)) return instance;
                   const initial = gizmo.startStates?.get(instance.name);
                   if (!initial) return instance;
-                  return {
-                    ...instance,
+                  return patchPlane(instance,{
                     x: pivotWorldX + (finiteNumber(initial.x) - pivotWorldX) * factorX,
                     y: pivotWorldY + (finiteNumber(initial.y) - pivotWorldY) * factorY,
                     scaleX: finiteNumber(initial.scaleX, 1) * factorX,
                     scaleY: finiteNumber(initial.scaleY, 1) * factorY
-                  };
+                  },plane);
                 })
               : layer.instances
           }));
@@ -5045,12 +5056,11 @@ export default function RoomsTab({ active, flushRef }) {
                   if (!initial) return instance;
                   const dx = finiteNumber(initial.x) - centerWorldX;
                   const dy = finiteNumber(initial.y) - centerWorldY;
-                  return {
-                    ...instance,
+                  return patchPlane(instance,{
                     x: centerWorldX + dx * cos - dy * sin,
                     y: centerWorldY + dx * sin + dy * cos,
                     rotation: finiteNumber(initial.rotation, 0) - deltaDegrees
-                  };
+                  },plane);
                 })
               : layer.instances
           }));
@@ -5133,13 +5143,12 @@ export default function RoomsTab({ active, flushRef }) {
             ...layer,
             instances: Array.isArray(layer.instances)
               ? layer.instances.map((instance) => instance.name === gizmo.name
-                ? {
-                    ...instance,
+                ? patchPlane(instance,{
                     x: result.newX,
                     y: result.newY,
                     scaleX: result.nextScaleX,
                     scaleY: result.nextScaleY
-                  }
+                  },plane)
                 : instance)
               : layer.instances
           }));
@@ -5191,12 +5200,11 @@ export default function RoomsTab({ active, flushRef }) {
               ? layer.instances.map((instance) => instance.name === rotationName
                 ? (() => {
                     if (!centerHeld) {
-                      return {
-                        ...instance,
+                      return patchPlane(instance,{
                         x: finiteNumber(gizmo.startX),
                         y: finiteNumber(gizmo.startY),
                         rotation: nextRotation
-                      };
+                      },plane);
                     }
                     const rotationRad = -nextRotation * Math.PI / 180;
                     const cos = Math.cos(rotationRad);
@@ -5205,12 +5213,11 @@ export default function RoomsTab({ active, flushRef }) {
                     const scaledMidY = finiteNumber(gizmo.midY, 0) * finiteNumber(gizmo.startScaleY, 1);
                     const rotCenterX = cos * scaledMidX - sin * scaledMidY;
                     const rotCenterY = sin * scaledMidX + cos * scaledMidY;
-                    return {
-                      ...instance,
+                    return patchPlane(instance,{
                       x: finiteNumber(gizmo.centerWorldX, 0) - rotCenterX,
                       y: finiteNumber(gizmo.centerWorldY, 0) - rotCenterY,
                       rotation: nextRotation
-                    };
+                    },plane);
                   })()
                 : instance)
               : layer.instances
@@ -5271,7 +5278,7 @@ export default function RoomsTab({ active, flushRef }) {
               x: start.x + dx,
               y: start.y + dy
             }, event.ctrlKey).y;
-            return { ...instance, x, y };
+            return patchPlane(instance,{x,y},plane);
           })
           : layer.instances
       }));
@@ -6424,6 +6431,10 @@ export default function RoomsTab({ active, flushRef }) {
                 >
                   <Settings size={12} /> 그리드 설정
                 </button>
+                {!view3d && hasProps && ["XZ","XY"].map(axis=><button key={axis} type="button"
+                  className="secondary-button !h-8 !min-h-8 shrink-0 !px-2 aria-pressed:!border-[#36A364] aria-pressed:!text-[#75D69C]"
+                  aria-pressed={axis===plane} title={axis==="XZ"?"XZ 평면도":"XY 정면도"}
+                  onClick={()=>{if(axis!==plane) commitDraft({...draftRef.current,floorPlane:axis});}}>{axis}</button>)}
                 {!view3d && <><button type="button" onClick={fitRoom} className="secondary-button !h-8 !min-h-8 shrink-0 whitespace-nowrap !px-2"><Crosshair size={12} /> 맞추기</button>
                 <button type="button" onClick={() => {
                   const nextView = { ...viewRef.current, zoom: 1 };

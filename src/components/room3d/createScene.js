@@ -3,7 +3,7 @@ import { watchCanvasContext } from "../../utils/canvasContext";
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { TransformControls } from "three/addons/controls/TransformControls.js";
-import { isCamera, isSpatial, valuesOf } from "./instances";
+import { isCamera, isSpatial, valuesOf, visitBounds } from "./instances";
 import { colliderOverlays, frustum, makeFloor, roomGrid, sceneAssets } from "./sceneAssets";
 import { flipYZ, gmSpace } from "../models3d/gmSpace";
 import { bindViewportNavigation } from "../models3d/viewportNavigation";
@@ -112,17 +112,41 @@ export function createScene(host,props,setMode,report,hud,marker) {
     } else renderer.render(scene,camera);
   }
   function fit(target) {
-    const size=new THREE.Vector3(width,height,0);
-    const center=horizontal ? new THREE.Vector3(width/2,0,height/2) : new THREE.Vector3(width/2,-height/2,0);
+    const box=new THREE.Box3();
     if (target) {
-      const box=new THREE.Box3().setFromObject(target);
-      box.getCenter(center);box.getSize(size);
+      box.setFromObject(target);
+    } else {
+      // Include the floor and every visible placement, even while meshes are loading.
+      const p=props.current,point=new THREE.Vector3();
+      const add=(x,y,z)=>box.expandByPoint(point.set(x,-y,-z));
+      add(0,0,0);
+      add(width,horizontal?0:height,horizontal?-height:0);
+      for (const layer of p.draft.layers) {
+        if (layer.visible===false) continue;
+        for (const i of layer.instances??[]) {
+          if (isSpatial(i)) visitBounds(i,p.models,add);
+          else if (p.draft.layer3dNames.includes(layer.name)) add(i.x,i.y,0);
+        }
+      }
     }
-    const ratio=host.clientWidth/Math.max(host.clientHeight,1);
-    const distance=Math.max(20,size.length()*1.4/Math.min(1,Math.max(0.15,ratio)));
+    const center=box.getCenter(new THREE.Vector3()),size=box.getSize(new THREE.Vector3());
+    const ratio=Math.max(0.01,host.clientWidth/Math.max(host.clientHeight,1));
+    const alongZ=horizontal && size.z>size.x*1.25 && ratio>1;
+    const back=(alongZ?new THREE.Vector3(-1.4,1.25,-0.35):new THREE.Vector3(0.35,horizontal?1.25:0.4,1.4)).normalize();
+    const right=new THREE.Vector3().crossVectors(camera.up,back).normalize();
+    const up=new THREE.Vector3().crossVectors(back,right);
+    const tangent=Math.tan(rad(camera.fov/2));
+    const corner=new THREE.Vector3();
+    let distance=20;
+    for(let n=0;n<8;n++){
+      corner.set(n&1?size.x:-size.x,n&2?size.y:-size.y,n&4?size.z:-size.z).multiplyScalar(0.5);
+      const extent=Math.max(Math.abs(corner.dot(right))/ratio,Math.abs(corner.dot(up)));
+      distance=Math.max(distance,corner.dot(back)+Math.max(1,1.12*extent/tangent));
+    }
     orbit.target.copy(center);
-    camera.position.set(0.35,horizontal?1.25:0.4,1.4).normalize().multiplyScalar(distance).add(center);
+    camera.position.copy(back).multiplyScalar(distance).add(center);
     orbit.update();
+    request();
   }
   function removeEntry(entry) {
     if (entry===selected) transform.detach();
@@ -442,7 +466,7 @@ export function createScene(host,props,setMode,report,hud,marker) {
       transform.axis=null;
       snap.start(selected);
       syncControls();
-    } else if (key==="f") fit(selected?.visual);
+    } else if (key==="f") focus(event.shiftKey);
     else if (["g","r","s"].includes(key)) setMode({g:"translate",r:"rotate",s:"scale"}[key]);
     else return;
     event.preventDefault();
@@ -459,7 +483,7 @@ export function createScene(host,props,setMode,report,hud,marker) {
   }
   function lostCapture() {if (snap.dragging) stopInput();}
   function changed() {if (originSet) saveCamera(); request();}
-  function focus() {if (!preview) fit(selected?.visual);}
+  function focus(all=false) {if (!preview) fit(all?null:selected?.visual);}
   function wheel(event) {if (active) event.preventDefault();}
   transform.addEventListener("dragging-changed",beginDrag);
   transform.addEventListener("objectChange",objectChange);

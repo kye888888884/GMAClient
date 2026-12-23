@@ -56,47 +56,83 @@ export function patchSpatial(instance, patch, initialize = false) {
   return changed ? next : instance;
 }
 
-// Apply local Y then X. The shared 2D layer renderer applies scale XY and Z rotation.
-export function footprint(instance,models) {
-  const {model,z,rotX=0,rotY=0,scaleZ=1} = valuesOf(instance);
-  const box = models.get(model)?.bounds ?? [-12,-12,-12,12,12,12];
-  const ax = -rotX*Math.PI/180, ay = -rotY*Math.PI/180;
-  const sx = Math.sin(ax), cx = Math.cos(ax), sy = Math.sin(ay), cy = Math.cos(ay);
-  const kx = instance.scaleX || 1, ky = instance.scaleY || 1;
-  let left=Infinity, right=-Infinity, top=Infinity, bottom=-Infinity;
-  for (let i=0;i<8;i++) {
-    const x = box[i&1 ? 3 : 0]*kx, y = box[i&2 ? 4 : 1]*ky, h = box[i&4 ? 5 : 2]*scaleZ;
-    const px = (x*cy+h*sy)/kx, py = (y*cx-(h*cy-x*sy)*sx)/ky;
-    left=Math.min(left,px); right=Math.max(right,px);
-    top=Math.min(top,py); bottom=Math.max(bottom,py);
-  }
-  const width = Math.max(8/Math.abs(kx),right-left), height = Math.max(8/Math.abs(ky),bottom-top);
-  return {width,height,xorigin:(width-left-right)/2,yorigin:(height-top-bottom)/2,
-    label:isCamera(instance)?"Camera":model || "3D Prop",z};
+// Room canvas coordinates. The inspector and room file always retain GM coordinates.
+export function planePose(instance,plane) {
+  if (plane!=="XZ" || !isSpatial(instance)) return instance;
+  const p=valuesOf(instance);
+  return {...instance,y:-p.z,scaleY:p.scaleZ??1,rotation:p.rotY??p.yaw??0};
 }
 
-export function drawSpatial(ctx,instance,models,screen,zoom) {
-  const box = footprint(instance,models);
-  const camera = isCamera(instance);
+export function patchPlane(instance,patch,plane) {
+  if (plane!=="XZ" || !isSpatial(instance)) return {...instance,...patch};
+  const {y,scaleY,rotation,...fields}=patch;
+  if (y!=null) fields.z=-y;
+  if (scaleY!=null) fields.scaleZ=scaleY;
+  if (rotation!=null) fields[isCamera(instance)?"yaw":"rotY"]=rotation;
+  return patchSpatial(instance,fields);
+}
+
+// GM matrix_build: rotate Y, X, Z, then apply world-axis scale and translation.
+export function visitBounds(instance,models,visit) {
+  const {model,z,rotX=0,rotY=0,scaleZ=1}=valuesOf(instance);
+  const box=models.get(model)?.bounds??[-12,-12,-12,12,12,12];
+  const rad=-Math.PI/180;
+  const cx=Math.cos(rotX*rad),sx=Math.sin(rotX*rad),cy=Math.cos(rotY*rad),sy=Math.sin(rotY*rad);
+  const angle=(instance.rotation??0)*rad,cz=Math.cos(angle),sz=Math.sin(angle);
+  for(let i=0;i<8;i++){
+    const x=box[i&1?3:0],y=box[i&2?4:1],h=box[i&4?5:2];
+    const u=x*cy+h*sy,w=h*cy-x*sy,v=y*cx-w*sx;
+    visit(instance.x+(u*cz-v*sz)*(instance.scaleX??1),
+      instance.y+(u*sz+v*cz)*(instance.scaleY??1),z+(y*sx+w*cx)*scaleZ);
+  }
+}
+
+export function footprint(instance,models,plane="XY") {
+  const pose=planePose(instance,plane), angle=(pose.rotation??0)*Math.PI/180;
+  const c=Math.cos(angle),s=Math.sin(angle),kx=pose.scaleX||1,ky=pose.scaleY||1;
+  let left=Infinity,right=-Infinity,top=Infinity,bottom=-Infinity;
+  visitBounds(instance,models,(x,y,z)=>{
+    const dx=x-pose.x,dy=(plane==="XZ"?-z:y)-pose.y;
+    const u=(dx*c-dy*s)/kx,v=(dx*s+dy*c)/ky;
+    left=Math.min(left,u); right=Math.max(right,u);
+    top=Math.min(top,v); bottom=Math.max(bottom,v);
+  });
+  const width=Math.max(8/Math.abs(kx),right-left),height=Math.max(8/Math.abs(ky),bottom-top);
+  return {width,height,xorigin:(width-left-right)/2,yorigin:(height-top-bottom)/2};
+}
+
+export function drawSpatial(ctx,instance,models,screen,zoom,plane,rendered,label) {
+  const camera=isCamera(instance);
+  if (rendered && !label) return;
+  const pose=planePose(instance,plane);
   ctx.save();
   ctx.translate(screen.x,screen.y);
-  ctx.save();
-  ctx.rotate(-instance.rotation*Math.PI/180 || 0);
-  ctx.scale((instance.scaleX ?? 1)*zoom,(instance.scaleY ?? 1)*zoom);
-  ctx.beginPath();
-  ctx.rect(-box.xorigin,-box.yorigin,box.width,box.height);
-  ctx.restore();
-  ctx.fillStyle = camera ? "#ffbf5938" : "#38bfb947";
-  ctx.strokeStyle = camera ? "#ffc67b" : "#70e4dc";
-  ctx.lineWidth = 1.5;
-  ctx.fill(); ctx.stroke();
-  ctx.font = "bold 10px sans-serif";
-  const name = box.label, badge = "Z " + Number(box.z.toFixed(2));
-  const w = ctx.measureText(name).width+10, b = ctx.measureText(badge).width+8;
-  const x = -(w+b)/2;
-  ctx.fillStyle="#19252dea"; ctx.fillRect(x,-8,w,16);
-  ctx.fillStyle=camera?"#704221":"#175754"; ctx.fillRect(x+w,-8,b,16);
-  ctx.fillStyle="#ecffff"; ctx.textAlign="left"; ctx.textBaseline="middle";
-  ctx.fillText(name,x+5,0); ctx.fillText(badge,x+w+4,0);
+  if (!rendered) {
+    const box=footprint(instance,models,plane);
+    ctx.save();
+    ctx.rotate(-pose.rotation*Math.PI/180 || 0);
+    ctx.scale((pose.scaleX??1)*zoom,(pose.scaleY??1)*zoom);
+    ctx.beginPath();
+    ctx.rect(-box.xorigin,-box.yorigin,box.width,box.height);
+    ctx.restore();
+    ctx.fillStyle=camera?"#ffbf5938":"#38bfb947";
+    ctx.strokeStyle=camera?"#ffc67b":"#70e4dc";
+    ctx.lineWidth=1.5;
+    ctx.fill();ctx.stroke();
+    if (camera) {
+      ctx.rotate((pose.rotation||0)*-Math.PI/180);
+      ctx.fillStyle="#ffc67b";ctx.beginPath();ctx.moveTo(-6,-6);ctx.lineTo(6,-6);ctx.lineTo(0,8);ctx.fill();
+      ctx.rotate((pose.rotation||0)*Math.PI/180);
+    }
+  }
+  if (label) {
+    const values=valuesOf(instance);
+    const caption=(camera?"Camera":values.model||"3D Prop")+"  ·  "+(plane==="XZ"?"Y "+instance.y:"Z "+values.z);
+    ctx.font="bold 11px sans-serif";
+    const w=ctx.measureText(caption).width+12;
+    ctx.fillStyle="#19252deb";ctx.fillRect(-w/2,-31,w,18);
+    ctx.fillStyle="#ecffff";ctx.textAlign="center";ctx.textBaseline="middle";
+    ctx.fillText(caption,0,-22);
+  }
   ctx.restore();
 }

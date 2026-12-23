@@ -33,6 +33,7 @@ export default function RoomViewport3D(props) {
         <button type="button" className={button} key={id} title={title+" ("+key+")"} aria-pressed={activeMode===id}
           disabled={preview || (selectedCamera && id==="scale")} onClick={()=>setMode(id)}><Icon size={14}/>{key}</button>)}
       <button type="button" className={button} title="선택 항목 맞추기 (F)" disabled={preview} onClick={()=>scene.current?.focus()}><Focus size={13}/>F</button>
+      <button type="button" className={button} title="룸과 배치된 모델 전체 맞추기 (Shift+F)" disabled={preview} onClick={()=>scene.current?.focus(true)}>전체 맞춤</button>
       <div className="flex gap-0.5">
         <button type="button" className={button} aria-pressed={reference} onClick={()=>setReference(!reference)} title="배경과 타일 표시"><Layers size={13}/>2D Floor</button>
         {["XZ","XY"].map(id=><button type="button" key={id} className={button+" !px-1.5"}
