@@ -117,11 +117,11 @@ export default function AuthHeader() {
       <button
         type="button"
         ref={badge} popoverTarget={panelId} onClick={placePanel}
-        className="flex h-9 items-center gap-1.5 rounded-[3px] border border-[#424242] bg-[#2B2B2B] px-2.5 text-[10px] font-bold text-[#BFDAC8] hover:border-[#5A8A70]"
+        className="flex h-7 items-center gap-1 rounded-[3px] border border-[#424242] bg-[#2B2B2B] px-2 text-[10px] font-bold leading-none text-[#BFDAC8] hover:border-[#5A8A70]"
         aria-label="AI 크레딧 잔여 현황"
       >
         <span>AI</span>
-        <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true" className="shrink-0">
+        <svg width="14" height="14" viewBox="0 0 18 18" aria-hidden="true" className="shrink-0">
           <circle cx="9" cy="9" r="6.5" fill="none" stroke="#454545" strokeWidth="2.5" />
           <circle
             cx="9"
@@ -183,8 +183,8 @@ export default function AuthHeader() {
 
   if (loading) {
     return (
-      <div className="flex items-center gap-2">
-        <div className="h-9 rounded-[3px] border border-[#424242] bg-[#2B2B2B] px-3 py-2 text-xs text-[#aaa]">
+      <div className="flex items-center gap-1">
+        <div className="flex h-7 items-center rounded-[3px] border border-[#424242] bg-[#2B2B2B] px-2 text-[11px] leading-none text-[#aaa]">
           로그인 확인 중
         </div>
       </div>
@@ -193,13 +193,13 @@ export default function AuthHeader() {
 
   if (!authenticated) {
     return (
-      <div className="flex items-center gap-2">
-        {message && <span role="status" className="hidden max-w-36 truncate text-xs text-amber-300 xl:block" title={message}>{message}</span>}
+      <div className="flex items-center gap-1">
+        {message && <span role="status" className="hidden max-w-36 truncate text-[11px] text-amber-300 xl:block" title={message}>{message}</span>}
         <button
           type="button"
           onClick={login}
           title={message || "Google 로그인"}
-          className="h-9 rounded-[3px] border border-[#4A7D60] bg-[#2D6C4B] px-3 text-xs font-bold text-white hover:bg-[#348158]"
+          className="flex h-7 items-center rounded-[3px] border border-[#4A7D60] bg-[#2D6C4B] px-2 text-[11px] font-bold leading-none text-white hover:bg-[#348158]"
         >
           Google 로그인
         </button>
@@ -208,20 +208,20 @@ export default function AuthHeader() {
   }
 
   return (
-    <div className="flex items-center gap-2">
+    <div className="flex items-center gap-1">
       {creditBadge}
-      <div className="flex h-9 items-center gap-2 rounded-[3px] border border-[#424242] bg-[#2B2B2B] px-2">
+      <div className="flex h-7 items-center gap-1.5 rounded-[3px] border border-[#424242] bg-[#2B2B2B] px-1.5">
         <span className="hidden sm:block">
         {user?.picture && !imageFailed ? (
           <img
             src={user.picture}
             alt=""
-            className="h-6 w-6 rounded-full object-cover"
+            className="h-[18px] w-[18px] rounded-full object-cover"
             referrerPolicy="no-referrer"
             onError={() => setImageFailed(true)}
           />
         ) : (
-          <div className="grid h-6 w-6 place-items-center rounded-full bg-[#3C6F55] text-[10px] font-bold text-white">
+          <div className="grid h-[18px] w-[18px] place-items-center rounded-full bg-[#3C6F55] text-[9px] font-bold text-white">
             G
           </div>
         )}
@@ -229,7 +229,7 @@ export default function AuthHeader() {
         <button
           type="button"
           onClick={logout}
-          className="ml-1 h-7 rounded-[3px] border border-[#5A3B3B] px-2 text-[10px] text-[#D5A7A7] hover:bg-[#4A2929]"
+          className="flex h-5 items-center rounded-[2px] border border-[#5A3B3B] px-1.5 text-[10px] leading-none text-[#D5A7A7] hover:bg-[#4A2929]"
         >
           로그아웃
         </button>

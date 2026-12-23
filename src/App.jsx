@@ -481,34 +481,37 @@ function Editor({ workspace, switchProject }) {
         다른 창에서 프로젝트를 전환했거나 브리지가 다시 시작되어 저장을 중지했습니다. 초안을 복사한 뒤
         <button className="ml-2 underline" onClick={() => window.location.reload()}>현재 프로젝트 열기</button>
       </div>}
-      <header className="whitespace-nowrap min-h-[64px] lg:min-h-[72px] flex-wrap sm:flex-nowrap shrink-0 border-b border-[#141414] bg-[#222222] px-2 py-2 lg:px-4 flex items-center justify-between gap-2 lg:gap-4">
-        <div className="flex min-w-0 items-center gap-1 sm:gap-2 lg:gap-3 max-sm:w-full max-sm:justify-between max-lg:[&>button]:px-2">
-          <div className="flex shrink-0 items-center justify-center gap-2">
-            <div className="hidden md:flex h-9 w-9 shrink-0 items-center justify-center bg-transparent border border-transparent shadow-none">
+      <header className="whitespace-nowrap shrink-0 border-b border-[#141414] bg-[#222222] px-2 py-1 flex items-center justify-between gap-1.5">
+        <div className="flex min-w-0 items-center gap-1 max-sm:w-full max-sm:justify-between">
+          <div className="flex shrink-0 items-center gap-1">
+            <div className="hidden md:flex h-7 w-7 shrink-0 items-center justify-center">
               <img
                 src="/GMAssistant_icon.svg"
                 alt="GMAssistant"
-                className="h-8 w-8"
+                className="h-5 w-5"
               />
             </div>
-            <div className="grid gap-1">
-              <h1 className="max-w-[clamp(88px,13vw,240px)] truncate text-sm font-semibold leading-tight text-[#E6E6E6]"
-                title={workspace.activeProject.yypPath}>{workspace.activeProject.name}</h1>
-              <button type="button" disabled={stale} onClick={switchProject}
-                className="text-left text-xs text-[#5CD68D] hover:underline focus-visible:underline">프로젝트 전환</button>
-            </div>
+            <button
+              type="button"
+              disabled={stale}
+              onClick={switchProject}
+              title={`${workspace.activeProject.name} (클릭하여 프로젝트 전환)\n${workspace.activeProject.yypPath}`}
+              className="flex h-7 max-w-[clamp(96px,15vw,240px)] items-center rounded-[3px] px-1.5 text-[12px] font-semibold leading-none text-[#E6E6E6] hover:bg-[#333333] hover:text-[#5CD68D] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#5CD68D] disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <span className="truncate">{workspace.activeProject.name}</span>
+            </button>
           </div>
           {gameStatus.status === "building" || gameStatus.status === "cleaning" ? (
-            <button type="button" disabled aria-label={gameStatus.status === "cleaning" ? "정리 중" : "빌드 중"} className="flex h-9 items-center gap-2 rounded-[3px] border border-[#424242] bg-[#333333] px-3 text-xs text-[#9E9E9E]">
-              <Loader2 size={14} className="animate-spin" /><span className="hidden md:inline">{gameStatus.status === "cleaning" ? "정리 중..." : "빌드 중..."}</span>
+            <button type="button" disabled aria-label={gameStatus.status === "cleaning" ? "정리 중" : "빌드 중"} className="flex h-7 items-center gap-1 rounded-[3px] border border-[#424242] bg-[#333333] px-2 text-[11px] leading-none text-[#9E9E9E]">
+              <Loader2 size={12} className="animate-spin" /><span className="hidden md:inline">{gameStatus.status === "cleaning" ? "정리 중..." : "빌드 중..."}</span>
             </button>
           ) : gameStatus.status === "running" ? (
-            <button type="button" onClick={stopGame} aria-label="중지" title="중지" className="flex h-9 items-center gap-2 rounded-[3px] border border-[#763535] bg-[#A84343] px-3 text-xs font-bold text-white hover:bg-[#BE4141]">
-              <Square size={13} fill="currentColor" /><span className="hidden md:inline">중지</span>
+            <button type="button" onClick={stopGame} aria-label="중지" title="중지" className="flex h-7 items-center gap-1 rounded-[3px] border border-[#763535] bg-[#A84343] px-2 text-[11px] font-bold leading-none text-white hover:bg-[#BE4141]">
+              <Square size={11} fill="currentColor" /><span className="hidden md:inline">중지</span>
             </button>
           ) : (
-            <button type="button" onClick={(event) => runGame(event.shiftKey)} disabled={gmCliStatus?.available === false || gmCliStatus?.yypPath == null || cleaning || gameStatus.status === "cleaning" || gameStatus.status === "running" || gameStatus.status === "building"} aria-label="게임 실행" title="게임 실행 (Shift+클릭 시 Clean 후 실행)" className="flex h-9 items-center gap-2 rounded-[3px] border border-[#3CA86B] bg-[#2D8A56] px-3 text-xs font-bold text-white hover:bg-[#36A364] disabled:cursor-not-allowed disabled:opacity-50">
-              <Play size={14} fill="currentColor" /><span className="hidden md:inline">게임 실행</span>
+            <button type="button" onClick={(event) => runGame(event.shiftKey)} disabled={gmCliStatus?.available === false || gmCliStatus?.yypPath == null || cleaning || gameStatus.status === "cleaning" || gameStatus.status === "running" || gameStatus.status === "building"} aria-label="게임 실행" title="게임 실행 (Shift+클릭 시 Clean 후 실행)" className="flex h-7 items-center gap-1 rounded-[3px] border border-[#3CA86B] bg-[#2D8A56] px-2 text-[11px] font-bold leading-none text-white hover:bg-[#36A364] disabled:cursor-not-allowed disabled:opacity-50">
+              <Play size={12} fill="currentColor" /><span className="hidden md:inline">게임 실행</span>
             </button>
           )}
           <button
@@ -516,44 +519,36 @@ function Editor({ workspace, switchProject }) {
             aria-label="Clean" onClick={cleanBuildCache}
             disabled={cleaning || gameStatus.status === "running" || gameStatus.status === "building" || gameStatus.status === "cleaning"}
             title="빌드 및 런타임 캐시 전체 초기화 (다음 실행 시 런타임 재다운로드 필요)"
-            className="flex h-9 items-center gap-2 rounded-[3px] border border-[#424242] bg-[#333333] px-3 text-xs text-[#DCDCDC] hover:bg-[#3D3D3D] disabled:cursor-not-allowed disabled:opacity-50"
+            className="flex h-7 items-center gap-1 rounded-[3px] border border-[#424242] bg-[#333333] px-2 text-[11px] leading-none text-[#DCDCDC] hover:bg-[#3D3D3D] disabled:cursor-not-allowed disabled:opacity-50"
           >
             {cleaning || gameStatus.status === "cleaning" ? (
-              <><Loader2 size={14} className="animate-spin" /><span className="hidden lg:inline">정리 중...</span></>
+              <><Loader2 size={12} className="animate-spin" /><span className="hidden lg:inline">정리 중...</span></>
             ) : (
-              <><Eraser size={14} /><span className="hidden lg:inline">Clean</span></>
+              <><Eraser size={12} /><span className="hidden lg:inline">Clean</span></>
             )}
           </button>
-          <button type="button" aria-label="Output" title="Output" onClick={() => setOutputOpen((open) => !open)} className={`relative flex h-9 items-center gap-2 rounded-[3px] border px-3 text-xs ${outputOpen ? "border-[#36A364] bg-[#333333] text-[#DCDCDC]" : "border-[#424242] bg-[#333333] text-[#9E9E9E] hover:bg-[#3D3D3D] hover:text-[#DCDCDC]"}`}>
-            <Terminal size={14} /><span className="hidden lg:inline">Output</span>
+          <button type="button" aria-label="Output" title="Output" onClick={() => setOutputOpen((open) => !open)} className={`relative flex h-7 items-center gap-1 rounded-[3px] border px-2 text-[11px] leading-none ${outputOpen ? "border-[#36A364] bg-[#333333] text-[#DCDCDC]" : "border-[#424242] bg-[#333333] text-[#9E9E9E] hover:bg-[#3D3D3D] hover:text-[#DCDCDC]"}`}>
+            <Terminal size={12} /><span className="hidden lg:inline">Output</span>
             {gameStatus.status === "error" && <span className="h-1.5 w-1.5 rounded-full bg-[#BE4141]" />}
           </button>
-          <div className="hidden xl:block max-w-[9vw] 2xl:max-w-[20vw] truncate rounded-[2px] border border-[#424242] bg-[#2B2B2B] px-3 py-1.5 text-xs text-[#9E9E9E]">
-            <span className="mr-1.5 inline-block h-1.5 w-1.5 rounded-full bg-[#36A364]" />
-            {syncStatus}{recentFile ? ` · ${formatGmFileLabel(recentFile)}` : ""}
-          </div>
         </div>
         <div className="hidden min-w-0 flex-1 items-center justify-center lg:flex">
-          <div className="flex max-w-[420px] items-center gap-2 truncate rounded-[3px] border border-[#424242] bg-[#282828] px-3 py-2 text-xs">
+          <div className="flex h-7 max-w-[420px] items-center gap-1.5 truncate rounded-[3px] border border-[#424242] bg-[#282828] px-2 text-[11px] leading-none">
             <span className="hidden 2xl:inline font-bold text-[#5CD68D]">CREATORS</span>
             <span className="hidden 2xl:inline text-[#6E6E6E]">·</span>
             <span className="truncate text-[#DCDCDC]">{activeTabMeta.label}</span>
             <WorkspaceSaveStatus/>
           </div>
         </div>
-        <div className="flex shrink-0 items-center gap-2 max-sm:ml-auto">
+        <div className="flex shrink-0 items-center gap-1 max-sm:ml-auto">
           <AuthHeader />
-          <div className="hidden 2xl:block rounded-[2px] border border-[#424242] bg-[#2B2B2B] px-3 py-1.5 text-xs text-[#9E9E9E]">
-            <span className="mr-1.5 inline-block h-1.5 w-1.5 rounded-full bg-[#36A364]" />
-            gm-cli {gmCliStatus?.available ? `ready · ${gmCliStatus.version}` : "unavailable"}
-          </div>
           <button type="button" onClick={() => setRightOpen(open => !open)} aria-expanded={rightOpen}
             aria-label="기획" title={rightOpen ? "기획 패널 접기" : "기획 패널 펼치기"}
-            className="flex h-9 items-center gap-2 rounded-[3px] border border-[#424242] bg-[#333] px-3 text-xs hover:bg-[#3D3D3D] aria-expanded:border-[#407b56] aria-expanded:text-[#83dfa7]">
-            {rightOpen ? <PanelRightClose size={16} /> : <PanelRightOpen size={16} />}<span className="hidden md:inline">기획</span>
+            className="flex h-7 items-center gap-1 rounded-[3px] border border-[#424242] bg-[#333] px-2 text-[11px] leading-none hover:bg-[#3D3D3D] aria-expanded:border-[#407b56] aria-expanded:text-[#83dfa7]">
+            {rightOpen ? <PanelRightClose size={13} /> : <PanelRightOpen size={13} />}<span className="hidden md:inline">기획</span>
           </button>
-          <button onClick={() => setShowSettings(true)} className="grid h-9 w-9 place-items-center rounded-[3px] border border-[#424242] bg-[#333333] text-[#9E9E9E] hover:bg-[#3D3D3D] hover:text-[#DCDCDC]" title="Settings">
-            <Settings size={17} />
+          <button onClick={() => setShowSettings(true)} className="grid h-7 w-7 place-items-center rounded-[3px] border border-[#424242] bg-[#333333] text-[#9E9E9E] hover:bg-[#3D3D3D] hover:text-[#DCDCDC]" title="Settings">
+            <Settings size={14} />
           </button>
         </div>
       </header>

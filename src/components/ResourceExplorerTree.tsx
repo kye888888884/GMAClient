@@ -210,7 +210,7 @@ function getSavedExpansion(storageKey: string): Record<string, boolean> | null {
   }
 }
 
-const actionClass = "secondary-button !h-8 !min-h-8 shrink-0 !px-2 !py-1 disabled:opacity-50";
+const actionClass = "secondary-button inline-flex !h-8 !min-h-8 shrink-0 items-center gap-1 !px-2 !py-0 !text-[10px] !font-medium disabled:opacity-50";
 const controlClass = "h-8 shrink-0 rounded-[3px] border border-[#424242] bg-[#282828] px-2 text-[10px] text-[#9E9E9E] hover:bg-[#333333]";
 const dangerClass = "rounded-[3px] border border-[#9A4A4A] bg-[#A63E3E] font-bold text-white hover:bg-[#C14E4E] disabled:opacity-60";
 const menuClass = "flex h-8 w-full items-center gap-2 px-3 text-left text-[12px] text-[#DCDCDC] hover:bg-[#3A3A3A]";
@@ -1111,15 +1111,15 @@ export default function ResourceExplorerTree<T extends ResourceItem>({
   return (
     <div className="flex h-full w-full min-h-0 min-w-0 flex-col overflow-hidden">
       <div className="gm-resource-toolbar">
-        <input className="field h-8 min-w-[128px] max-w-[260px] flex-1" value={query} onChange={(event) => setQuery(event.target.value)} placeholder={resourceLabel + " 이름 또는 폴더 검색"} aria-label={resourceLabel + " 검색"} />
-        <button type="button" onClick={() => openCreate(focusedFolderPath || "")} className={actionClass} title={"+ " + createActionLabel}><Plus size={14} /> {createActionLabel}</button>
-        <button type="button" onClick={() => openFolderCreate(focusedFolderPath || "")} className={actionClass}><Plus size={14} /> 폴더</button>
-        <button type="button" disabled={!current || !onDuplicate} onClick={() => { if (current && onDuplicate) openDuplicate(current); }} className={actionClass}><Copy size={14} /> 복제</button>
-        <button type="button" disabled={!current && !focusedFolderPath} className="h-8 shrink-0 rounded-[3px] border border-[#7A3C3C] bg-[#4A2929] px-2 text-[11px] font-bold text-[#FF9C9C] hover:bg-[#603030] disabled:opacity-50"
+        <input className="field h-8 min-w-[128px] max-w-[260px] flex-1 !px-2 !py-0 !text-[10px]" value={query} onChange={(event) => setQuery(event.target.value)} placeholder={resourceLabel + " 이름 또는 폴더 검색"} aria-label={resourceLabel + " 검색"} />
+        <button type="button" onClick={() => openCreate(focusedFolderPath || "")} className={actionClass} title={"+ " + createActionLabel}><Plus size={12} /> {createActionLabel}</button>
+        <button type="button" onClick={() => openFolderCreate(focusedFolderPath || "")} className={actionClass}><Plus size={12} /> 폴더</button>
+        <button type="button" disabled={!current || !onDuplicate} onClick={() => { if (current && onDuplicate) openDuplicate(current); }} className={actionClass}><Copy size={12} /> 복제</button>
+        <button type="button" disabled={!current && !focusedFolderPath} className="inline-flex h-8 shrink-0 items-center gap-1 rounded-[3px] border border-[#7A3C3C] bg-[#4A2929] px-2 text-[10px] font-medium text-[#FF9C9C] hover:bg-[#603030] disabled:opacity-50"
           onClick={() => {
             if (current && (!focusedFolderPath || itemFolder(current) === focusedFolderPath)) setModal({ kind: "delete", item: current });
             else if (focusedFolderPath) openFolderDelete(focusedFolderPath);
-          }}><Trash2 size={14} className="mr-1 inline" /> 삭제</button>
+          }}><Trash2 size={12} /> 삭제</button>
         {!search && <button type="button" className={controlClass} onClick={() => setExpandedFolders({
           ...effectiveExpansion(), ...Object.fromEntries(paths.map((path) => [path, !anyExpanded]))
         })}>{anyExpanded ? "모두 접기" : "모두 펼치기"}</button>}

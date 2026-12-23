@@ -798,7 +798,6 @@ const GmSoundWaveformPlayer = forwardRef<GmSoundWaveformPlayerHandle, Props>(fun
 
       <div className="relative flex min-h-[74px] shrink-0 flex-wrap items-center gap-1 border-t border-[#141414] bg-[#222222] px-3 py-2">
         {busy && <span className="absolute right-3 top-2 text-[9px] text-[#A9DDBC]">처리 중...</span>}
-        {dirty && <span className="mr-1 rounded-[2px] border border-[#A56A28] bg-[#42351F] px-1.5 py-0.5 text-[9px] text-[#FFD18A]">dirty(*)</span>}
         <div className="flex items-center gap-1">
           <button type="button" disabled={!isAudioAvailable || busy} onClick={() => applySyncEdit((buffer) => autoTrimSilence(buffer), true)} className="edit-tool" title="앞뒤 무음을 제거합니다."><Eraser size={12} />Auto-Trim</button>
           <button type="button" disabled={!selection || busy} onClick={() => applySyncEdit((buffer) => trimBuffer(buffer, selection!.start, selection!.end), true)} className="edit-tool" title="선택 구간만 남깁니다."><Scissors size={12} />Trim</button>
@@ -857,7 +856,7 @@ const GmSoundWaveformPlayer = forwardRef<GmSoundWaveformPlayerHandle, Props>(fun
             if (effect === "bitcrusher") applySyncEdit((buffer) => applyBitcrusher(buffer, 6, 4));
             event.target.value = "";
           }}
-          className="h-8 rounded-[3px] border border-[#424242] bg-[#333333] px-2 text-[10px] disabled:opacity-50"
+          className="h-[28px] min-h-[28px] rounded-[3px] border border-[#424242] bg-[#333333] px-2 text-[10px] leading-none text-[#DCDCDC] disabled:opacity-50"
         >
           <option value="">이펙트...</option>
           <option value="lowpass">Low-Pass</option>
