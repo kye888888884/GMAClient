@@ -1,14 +1,15 @@
 import * as THREE from "three";
 
-// A half turn about X is its own inverse. Keep source buffers, normals and
-// transforms in GM coordinates and cross this boundary only for display.
-export function flipYZ(v) {
-  return v.set(v.x,-v.y,-v.z);
+// This conversion is its own inverse. GameMaker always keeps +Y down in XY.
+// The legacy convention additionally reverses Z for the Three.js viewport.
+export function displayPoint(v,zUp=false) {
+  return v.set(v.x,-v.y,zUp?v.z:-v.z);
 }
 
-export function gmSpace(scene) {
+export function gmSpace(scene,zUp=false) {
   const root=new THREE.Group();
-  root.quaternion.set(1,0,0,0);
+  if (zUp) root.scale.y=-1;
+  else root.quaternion.set(1,0,0,0);
   scene.add(root);
   root.updateMatrixWorld();
   return root;

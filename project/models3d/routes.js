@@ -1,7 +1,7 @@
 import { cacheRelative } from "../projectCache.js";
 import fs from "node:fs";
 import path from "node:path";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { commit } from "../backupManager.js";
 import { insertJsonArrayItem, removeJsonArrayObjects } from "../gmCliBridge.js";
 import express from "express";
@@ -9,11 +9,13 @@ import multer from "multer";
 import { convertBlend } from "./blend.js";
 import { compileModel, normalizeCollision, validateModel, modelName } from "./model.js";
 import { checkGmYyWrite, parseGmJson, serializeGmYy } from "../gmYySchema.js";
-import { templates, parent, version } from "./templates.js";
+import { templatesFor, parent, version } from "./templates.js";
+import { projectUpAxis, readUpAxisOverride } from "./axis.js";
 import { unitCube } from "./sample.js";
 
 const sources = cacheRelative("3d_models");
 const objectMappingsPath = cacheRelative("3d_models") + "/object_mappings.json";
+const settings3dPath = cacheRelative("3d_models") + "/settings.json";
 const output = "datafiles/gma_3d";
 const sample = "unit_cube";
 const read = file => fs.readFileSync(file, "utf8");
@@ -32,20 +34,26 @@ function append(text, key, entry) {
 // Keep unrelated events, properties, and opaque fields in existing resources.
 const cameraName = "obj_gma_3d_camera";
 const v1Defaults = {z:"128",yaw:"0",pitch:"-20"};
-// SHA-256 of the ordered [filename, normalized source] pairs shipped in v1-v3.
+// SHA-256 of the ordered [filename, normalized source] pairs shipped in v1-v4.
 // Never silently overwrite edits just because a version marker is still present.
 const legacySources = {
+  scr_gma_3d_collision: {
+    4:"ae66b9fb9f9bb0bb66c114650e2fa8e123ccd10071a54ce7d4ac9305f7f3e345"
+  },
   scr_gma_3d: {
+    4:"bd1f42314ac1139069c3fd04d950ff50f0d18f1b2a2c5ffe895dd351771e91ab",
     1:"0c01b1e89c5df78cdd7b1969591e3482ce44c1ccb42054b4965ce34cca3964c7",
     2:"e6cadb2257e914b4b90632e7c29f96ab1f7eb354b6b3c6226722766bcd714625",
     3:"5f99bfd9b5f461729005be1091a374a8afbbd216093aa23e7d4752eaeacd45ea"
   },
   obj_gma_3d_prop: {
+    4:"c100650a2a0491beb73de8fcdb9dd297fb30a1c05dc17965e4f0ae9bd6c8ba9c",
     1:"211420c7778844631e8e4807bd2b1f34b3813aa8f83ee5b83bdff6acfaeffcb2",
     2:"2161e742434b6e51020497be6732db13c4ffed99059c57b728b0e7c30226b935",
     3:"0a2193f6be9e360c9fecb72bd821dcb9ff52a3fcd69e7ed07e31dfb19a4da0df"
   },
   obj_gma_3d_camera: {
+    4:"ef075492e5cb46f1ae10c3e3875323f97d5f40383a065f36d0a3ba9852253855",
     1:"a42c75b69f3924b688fb7a5ce7458f199cafc58a768077f25d098f34b152cc79",
     2:"f0ddd4f6bbb768797e9be544bdda28abe3d8815d182750bda2dce058687cf775",
     3:"458801283f113bdeb9d0123382721d94842706a87a1c3dc45d18af315cffff42"
@@ -159,7 +167,8 @@ export function install(ctx, includeCamera, overwrite) {
   if (!order.FolderOrderSettings.some(f => lower(f.path) === lower(parent.path))) {
     orderText = append(orderText, "FolderOrderSettings", { name: parent.name, order: project.Folders.length, path: parent.path });
   }
-  for (const [index, template] of templates.entries()) {
+  const axis = ctx.upAxis ?? projectUpAxis(path.dirname(yyp));
+  for (const [index, template] of templatesFor(axis).entries()) {
     if (template.yy.name === cameraName && !includeCamera) continue;
     const item = inspect(template, file, project);
     if (!overwrite && item.status.overwriteRequired) conflict(item.ref.name + " 덮어쓰기 확인이 필요합니다.");
@@ -210,7 +219,7 @@ function listModels({ file, project }, bounds) {
     for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
       if (!entry.isFile() || !entry.name.toLowerCase().endsWith(ext)) continue;
       const name = entry.name.slice(0, -ext.length);
-      if (ext === ".json" && name === "object_mappings") continue;
+      if (ext === ".json" && (name === "object_mappings" || name === "settings")) continue;
       const model = models.get(name) ?? { name };
       const { size, mtimeMs } = fs.statSync(file(dir + "/" + entry.name));
       model[field] = { size, mtimeMs };
@@ -234,6 +243,18 @@ function listModels({ file, project }, bounds) {
         } finally { fs.closeSync(fd); }
       }
       models.set(name, model);
+    }
+  }
+  const sourceDir = file(sources);
+  for (const model of models.values()) {
+    const previewFile = path.join(sourceDir, model.name + ".preview.png");
+    if (fs.existsSync(previewFile)) {
+      try {
+        const st = fs.statSync(previewFile);
+        if (st.isFile()) model.preview = { size: st.size, mtimeMs: st.mtimeMs };
+      } catch {
+        // Skip unreadable preview file metadata.
+      }
     }
   }
   return [...models.values()].map(model => ({
@@ -262,20 +283,33 @@ export function registerModels3d(app, { projectRoot, requireProjectYyp, getProje
     }
   };
   const base = "/local/models3d";
-  app.get(base + "/runtime-status", route(({ file, project }) => ({
-    version,
-    resources: templates.map(template => {
+  app.get(base + "/runtime-status", route(({ file, project }) => {
+    const upAxis = projectUpAxis(projectRoot);
+    const resources = templatesFor(upAxis).map(template => {
       try { return inspect(template, file, project).status; }
       catch (error) {
         return { name: template.yy.name, installed: false, current: false, version: null, error: error.message };
       }
-    })
-  })));
+    });
+    return { version, upAxis, resources };
+  }));
   app.post(base + "/install-runtime", route((ctx, { includeCamera = false, overwrite = false }) => {
     if (typeof includeCamera !== "boolean" || typeof overwrite !== "boolean") {
       throw Object.assign(new Error("includeCamera와 overwrite는 boolean이어야 합니다."), { status: 400 });
     }
     return install({ ...ctx, orderFile: getProjectResourceOrderPath(ctx.yyp) }, includeCamera, overwrite);
+  }));
+  app.get(base + "/settings", route(() => {
+    const override = readUpAxisOverride(projectRoot);
+    return { upAxis: projectUpAxis(projectRoot), source: override ? "override" : "auto" };
+  }));
+  app.put(base + "/settings", route(({ file }, body) => {
+    const upAxis = body?.upAxis;
+    if (upAxis !== "+Z" && upAxis !== "-Y") {
+      throw Object.assign(new Error("upAxis는 +Z 또는 -Y여야 합니다."), { status: 400 });
+    }
+    const dest = file(settings3dPath);
+    return new Map([[dest, JSON.stringify({ upAxis }, null, 2) + "\n"]]);
   }));
   app.get(base + "/object-mappings", route(({ file }) => {
     const dest = file(objectMappingsPath);
@@ -321,7 +355,8 @@ export function registerModels3d(app, { projectRoot, requireProjectYyp, getProje
   const paths = (file, name) => ({
     metadata: file(sources + "/" + modelName(name) + ".json"),
     archive: file(sources + "/" + name + ".source"),
-    binary: file(output + "/" + name + ".gmvb")
+    binary: file(output + "/" + name + ".gmvb"),
+    preview: file(sources + "/" + name + ".preview.png")
   });
   function loadModel(file, name) {
     const { metadata, archive } = paths(file, name);
@@ -331,6 +366,41 @@ export function registerModels3d(app, { projectRoot, requireProjectYyp, getProje
     return validateModel(model, model.mode === "import" ? fs.statSync(archive).size : 0);
   }
   app.get(base + "/:name", route(({ file }, _, req) => loadModel(file, req.params.name)));
+  app.get(base + "/:name/preview", (req, res) => {
+    try {
+      const { preview } = paths(file, req.params.name);
+      if (!fs.existsSync(preview)) return res.status(404).json({ error: "미리보기 이미지가 없습니다." });
+      res.set("Cache-Control", "no-store").type("image/png").sendFile(preview, { dotfiles: "allow" });
+    } catch (error) {
+      res.status(error.status || 400).json({ error: error.message });
+    }
+  });
+  app.put(base + "/:name/preview", express.raw({ type: ["image/png", "application/octet-stream"], limit: "2mb" }), (req, res) => {
+    try {
+      const name = modelName(req.params.name);
+      const { preview, binary, metadata } = paths(file, name);
+      if (!fs.existsSync(binary) && !fs.existsSync(metadata)) {
+        return res.status(404).json({ error: "모델을 찾을 수 없습니다." });
+      }
+      const data = req.body;
+      const pngMagic = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+      if (!Buffer.isBuffer(data) || data.length < 8 || !data.subarray(0, 8).equals(pngMagic)) {
+        return res.status(400).json({ error: "올바른 PNG 이미지가 아닙니다." });
+      }
+      fs.mkdirSync(path.dirname(preview), { recursive: true });
+      const tmp = preview + "." + randomUUID() + ".tmp";
+      try {
+        fs.writeFileSync(tmp, data, { flag: "wx" });
+        fs.renameSync(tmp, preview);
+      } finally {
+        fs.rmSync(tmp, { force: true });
+      }
+      const st = fs.statSync(preview);
+      res.json({ ok: true, size: st.size, mtimeMs: st.mtimeMs });
+    } catch (error) {
+      res.status(error.status || 500).json({ error: error.message });
+    }
+  });
   app.get(base + "/:name/gmvb", (req,res) => {
     const { binary } = paths(file,req.params.name);
     if (!fs.existsSync(binary)) return res.status(404).json({error:"컴파일된 모델이 없습니다."});

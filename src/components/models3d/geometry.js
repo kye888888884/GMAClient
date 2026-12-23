@@ -1,10 +1,10 @@
 import * as THREE from "three";
 import { mergeGeometries, mergeVertices } from "three/addons/utils/BufferGeometryUtils.js";
 import { encodeGmvb, GMVB_STRIDE } from "../../shared/gmvbCodec.js";
-import { faceGroups } from "./editableMesh.js";
+import { faceGroups, uvChart, curvedChart } from "./editableMesh.js";
 
-export function newPart(type, index = 0) {
-  return { type, name: type + " " + (index + 1), visible: true, x: 0, y: 0, z: 0,
+export function newPart(type, index = 0, upAxis = "-Y") {
+  return { type, ...(upAxis==="+Z"?{upAxis}:{}), name: type + " " + (index + 1), visible: true, x: 0, y: 0, z: 0,
     width: 32, depth: 32, height: 32, rotX: 0, rotY: 0, rotZ: 0, segments: 16,
     texRepeat: false, texSize: 16, minT: 0.01, materialSlot: 0 };
 }
@@ -53,39 +53,52 @@ function ramp(w, d, h) {
   return geo;
 }
 
+function mapPrimitive(geo,part) {
+  const {width:w,depth:d,height:h,type}=part;
+  const {uv}=geo.attributes;
+  function apply({du,dv,u,v},start=0,count=uv.count) {
+    for (let i=start;i<start+count;i++) {
+      uv.setXY(i,du+uv.getX(i)*u,dv+(1-uv.getY(i))*v);
+    }
+  }
+  if (!part.texRepeat) return apply(uvChart(part,1,1));
+  if (type==="Sphere") return apply(curvedChart(part));
+  if (type==="Cylinder") {
+    // Three's wall, top and bottom groups. Cap U follows depth, V width.
+    const cap=uvChart(part,d,w);
+    for (const {start,count,materialIndex} of geo.groups)
+      apply(materialIndex===0 ? curvedChart(part) : cap,start,count);
+  } else if (type==="Ramp") {
+    // Same order as ramp(): base, back, slope and two triangular ends.
+    apply(uvChart(part,w,d),0,6);
+    apply(uvChart(part,w,h),6,6);
+    apply(uvChart(part,w,Math.hypot(d,h)),12,6);
+    apply(uvChart(part,d,h),18,3);
+    apply(uvChart(part,h,d),21,3);
+  } else if (type==="Plane") apply(uvChart(part,w,part.upAxis==="+Z"?d:h));
+  else {
+    // Opposite BoxGeometry faces share the same dimensions.
+    apply(uvChart(part,h,d),0,12);
+    apply(uvChart(part,w,h),12,12);
+    apply(uvChart(part,w,d),24,12);
+  }
+}
+
 function primitive(part) {
-  const { width:w, depth:d, height:h, texRepeat, texSize, minT, type } = part;
+  const { width:w, depth:d, height:h, type } = part;
   let geo;
+  const zUp=part.upAxis==="+Z";
   if (type === "Ramp") geo = ramp(w,d,h);
   else if (type === "Sphere") {
     geo = new THREE.SphereGeometry(0.5,part.segments,Math.ceil(part.segments/2)).scale(w,h,d);
   }
-  else if (type === "Plane") geo = new THREE.PlaneGeometry(w,h).scale(1,-1,-1);
+  else if (type === "Plane") geo = zUp ? new THREE.PlaneGeometry(w,d) : new THREE.PlaneGeometry(w,h).scale(1,-1,-1);
   else if (type === "Cylinder") {
     geo = new THREE.CylinderGeometry(0.5,0.5,h,part.segments).rotateX(Math.PI/2).scale(w,d,1);
   } else geo = new THREE.BoxGeometry(w,d,h);
-  if (type!=="Plane" && type!=="Sphere") geo.rotateX(Math.PI/2);
+  if (type!=="Plane" && (zUp ? type==="Sphere" : type!=="Sphere")) geo.rotateX(Math.PI/2);
   if (geo.index) geo = geo.toNonIndexed();
-  // Derive metres per UV unit from each triangle's tangent vectors, including slopes.
-  const { position, uv } = geo.attributes;
-  const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
-  for (let i = 0; i < uv.count; i += 3) {
-    let u = 1, v = 1;
-    if (texRepeat) {
-      a.fromBufferAttribute(position,i);
-      b.fromBufferAttribute(position,i+1).sub(a);
-      c.fromBufferAttribute(position,i+2).sub(a);
-      const s = uv.getX(i+1)-uv.getX(i), t = uv.getY(i+1)-uv.getY(i);
-      const p = uv.getX(i+2)-uv.getX(i), q = uv.getY(i+2)-uv.getY(i);
-      const det = Math.abs(s*q-p*t) * texSize;
-      if (det > 0) {
-        u = a.copy(b).multiplyScalar(q).addScaledVector(c,-t).length() / det;
-        v = a.copy(c).multiplyScalar(s).addScaledVector(b,-p).length() / det;
-      }
-    }
-    const du = Math.min(minT,u/2), dv = Math.min(minT,v/2);
-    for (let j = i; j < i+3; j++) uv.setXY(j, du + uv.getX(j)*(u-2*du), dv + (1-uv.getY(j))*(v-2*dv));
-  }
+  mapPrimitive(geo,part);
   const rad = THREE.MathUtils.degToRad;
   geo.applyMatrix4(new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(rad(part.rotX),rad(part.rotY),rad(part.rotZ))));
   return geo.translate(part.x, part.y, part.z);
@@ -93,7 +106,10 @@ function primitive(part) {
 
 function transformGeometry(source, options) {
   const geo = source.clone();
-  if (options.yUp) geo.scale(1,-1,-1);
+  if (options.yUp) {
+    if (options.upAxis==="+Z") geo.rotateX(Math.PI/2);
+    else geo.scale(1,-1,-1);
+  }
   const scale = options.scale ?? 1;
   geo.scale(scale,scale,scale);
   const { uv, position } = geo.attributes;

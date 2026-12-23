@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { flipYZ } from "./gmSpace.js";
+import { displayPoint } from "./gmSpace.js";
 import { meshEdges, partMatrix, toEditable, writeFaces } from "./editableMesh.js";
 import { movedVertices, vertexIds } from "./transform.js";
 
@@ -90,7 +90,7 @@ export function pick(camera,objects,cage,selection,mouse,rect) {
   if (!cage) return;
   const {points,edges}=cage;
   const screen=Array.from({length:points.count},(_,i)=>{
-    const v=flipYZ(new THREE.Vector3().fromBufferAttribute(points,i)).project(camera);
+    const v=displayPoint(new THREE.Vector3().fromBufferAttribute(points,i),camera.userData.zUp).project(camera);
     return v.set((v.x+1)*rect.width/2,(1-v.y)*rect.height/2,v.z);
   });
   // Reject candidates behind a nearer surface, including the back edges of a box.

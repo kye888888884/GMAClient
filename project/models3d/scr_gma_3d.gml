@@ -1,5 +1,6 @@
-/// @gma_runtime_version 4
-/// GMVB v1. +X right, -Y up, -Z front. Angles in degrees. Props borrow cache entries.
+/// @gma_runtime_version 5
+#macro GMA_Z_UP true
+/// GMVB v1. Z-up: XY floor, -Y front. Legacy: XZ floor, -Z front. Angles in degrees.
 function gma_3d_get_vertex_format() {
     if (!variable_global_exists("__gma_3d_vformat")) {
         vertex_format_begin();
@@ -246,9 +247,9 @@ function gma_3d_draw_pass() {
     return _pass;
 }
 
-// Yaw zero faces -Z. A placed camera starts at yaw 180 to look into the room.
+// Yaw zero faces forward. Positive pitch looks up.
 function GmaCamera3D() constructor {
-    x = 0; y = 0; z = -256;
+    x = 0; y = 0; z = GMA_Z_UP ? 256 : -256;
     yaw = 0; pitch = 0; roll = 0;
     fov = 60; aspect = 1; znear = 1; zfar = 16000;
     surface_open = false;
@@ -260,8 +261,9 @@ function GmaCamera3D() constructor {
     };
     static set_target = function(_x, _y, _z) {
         var _dx = _x - x, _dy = _y - y, _dz = _z - z;
-        var _dist = sqrt(_dx*_dx + _dz*_dz);
-        if (_dist > 0 || _dy != 0) set_angles(_dist > 0 ? darctan2(_dx, -_dz) : yaw, darctan2(-_dy, _dist), roll);
+        var _forward = GMA_Z_UP ? -_dy : -_dz, _up = GMA_Z_UP ? _dz : -_dy;
+        var _dist = sqrt(_dx*_dx + _forward*_forward);
+        if (_dist > 0 || _up != 0) set_angles(_dist > 0 ? darctan2(_dx, _forward) : yaw, darctan2(_up, _dist), roll);
     };
     static set_projection = function(_fov, _aspect, _znear, _zfar) {
         fov = clamp(_fov, 1, 179);
@@ -271,11 +273,11 @@ function GmaCamera3D() constructor {
     };
     static get_view_matrix = function() {
         var _sy = dsin(yaw), _cy = dcos(yaw), _sp = dsin(pitch), _cp = dcos(pitch);
-        var _tx = x + _sy*_cp, _ty = y - _sp, _tz = z - _cy*_cp;
-        if (roll == 0) return matrix_build_lookat(x, y, z, _tx, _ty, _tz, 0, -1, 0);
+        var _tx = x + _sy*_cp, _ty = y + (GMA_Z_UP ? -_cy*_cp : -_sp), _tz = z + (GMA_Z_UP ? _sp : -_cy*_cp);
         var _cr = dcos(roll), _sr = dsin(roll);
+        var _back = -_sy*_sr + _cy*_sp*_cr, _vertical = _cp*_cr;
         return matrix_build_lookat(x, y, z, _tx, _ty, _tz,
-            -_cy*_sr - _sy*_sp*_cr, -_cp*_cr, -_sy*_sr + _cy*_sp*_cr);
+            -_cy*_sr - _sy*_sp*_cr, GMA_Z_UP ? _back : -_vertical, GMA_Z_UP ? _vertical : _back);
     };
     static get_proj_matrix = function() {
         return matrix_build_projection_perspective_fov(fov, aspect, znear, zfar);

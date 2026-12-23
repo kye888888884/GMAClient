@@ -8,6 +8,7 @@ export default function RoomViewport3D(props) {
   const [reference,setReference]=useState(true);
   const [colliders,setColliders]=useState(false);
   const plane=props.draft.floorPlane;
+  const zUp=props.draft.upAxis==="+Z";
   const [showCamera,setShowCamera]=useState(false);
   const [error,setError]=useState("");
   const host=useRef(null), scene=useRef(null), current=useRef(null);
@@ -23,7 +24,7 @@ export default function RoomViewport3D(props) {
       scene.current=view;
       return ()=>{scene.current=null;view.dispose();};
     } catch (err) {setError("WebGL 2를 시작할 수 없습니다. "+err.message);}
-  },[]);
+  },[zUp]);
   useLayoutEffect(()=>{scene.current?.update(current.current);});
   useLayoutEffect(()=>{if (!available) setShowCamera(false);},[available]);
   const button="flex h-7 shrink-0 items-center gap-1 rounded border border-[#484e51] bg-[#303337] px-2 text-[10px] text-[#ddd] hover:bg-[#42464b] aria-pressed:border-[#479e71] aria-pressed:bg-[#254936] aria-pressed:text-[#9de6bb] disabled:opacity-40";
@@ -36,8 +37,8 @@ export default function RoomViewport3D(props) {
       <button type="button" className={button} title="룸과 배치된 모델 전체 맞추기 (Shift+F)" disabled={preview} onClick={()=>scene.current?.focus(true)}>전체 맞춤</button>
       <div className="flex gap-0.5">
         <button type="button" className={button} aria-pressed={reference} onClick={()=>setReference(!reference)} title="배경과 타일 표시"><Layers size={13}/>2D Floor</button>
-        {["XZ","XY"].map(id=><button type="button" key={id} className={button+" !px-1.5"}
-          title={id==="XZ"?"Floor (XZ) · 수평 바닥":"Backdrop (XY) · 수직 배경"}
+        {(zUp?["XY","XZ"]:["XZ","XY"]).map(id=><button type="button" key={id} className={button+" !px-1.5"}
+          title={id===(zUp?"XY":"XZ") ? "Floor ("+id+") · 수평 바닥" : "Backdrop ("+id+") · 수직 배경"}
           aria-pressed={plane===id} onClick={()=>{if (plane!==id) props.onPlane(id);}}>{id}</button>)}
       </div>
       <button type="button" className={button} aria-pressed={colliders} onClick={()=>setColliders(!colliders)}
@@ -53,11 +54,11 @@ export default function RoomViewport3D(props) {
       <div ref={marker} hidden className="pointer-events-none absolute left-0 top-0 size-3 rounded-sm border-2 border-white shadow-[0_0_0_2px_#15191d]"/>
     </div>
     {!preview && <div className="pointer-events-none absolute bottom-10 left-3 flex gap-2 font-mono text-[11px]">
-      <b className="text-[#ff7777]">+X</b><b className="text-[#6fdb95]">-Y Up</b><b className="text-[#76abff]">-Z Front</b>
+      <b className="text-[#ff7777]">+X</b><b className="text-[#6fdb95]">{zUp?"−Y Front":"−Y Up"}</b><b className="text-[#76abff]">{zUp?"+Z Up":"−Z Front"}</b>
     </div>}
     <div className="pointer-events-none absolute inset-x-2 bottom-2 flex justify-center text-[10px] text-[#c7d0d7]">
       <span className="rounded bg-[#15191dd9] px-2 py-1">{error || (preview?"Camera Preview":props.placement?
-        (props.placement.model || "3D Camera")+" · "+plane+" 클릭 배치 · Esc 해제":"V 홀드 정점 스냅 · 휠클릭 회전 · Shift+휠 / 우클릭 이동 · 휠 줌 · 우클릭 + WASD QE 비행")}</span>
+        (props.placement.model || props.placement.object || "3D Camera")+" · "+plane+" 클릭 배치 · Esc 해제":"V 홀드 정점 스냅 · 휠클릭 회전 · Shift+휠 / 우클릭 이동 · 휠 줌 · 우클릭 + WASD QE 비행")}</span>
     </div>
   </section>;
 }

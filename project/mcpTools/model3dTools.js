@@ -4,7 +4,8 @@ import { z } from "zod";
 import { Vector3 } from "three";
 import { modelName } from "../models3d/model.js";
 import { templates } from "../models3d/templates.js";
-import { buildMeshes, compileMeshes, editable, newPart } from "../../src/components/models3d/geometry.js";
+import { buildMeshes, compileMeshes, editable, mapping, newPart } from "../../src/components/models3d/geometry.js";
+import { curvedChart } from "../../src/components/models3d/editableMesh.js";
 import { decodeGmvb, encodeGmvb, GMVB_STRIDE } from "../../src/shared/gmvbCodec.js";
 import { identifier, tool } from "./registry.js";
 import { dataOf, num, optional, uint } from "./resources.js";
@@ -60,11 +61,50 @@ function blockOnly(model) {
   if (model.mode !== "block") throw new Error("블록 모델의 파츠만 직접 편집할 수 있습니다.");
 }
 
-function compileBlocks(model) {
+// Check the shared UV samples on each closed, tiled surface separately.
+// Poles have one U per wedge. Cap rims and hand-edited UV islands may
+// intentionally have different UVs at the same position.
+export function inspectTiledCurves(model,meshes) {
+  let surfaces=0,shared=0,discontinuous=0;
+  const warnings=new Set();
+  for (const mesh of meshes) {
+    const {position,uv}=mesh.geometry.attributes;
+    const material=mapping(model.materials,mesh);
+    if (mesh.repeat && !material.texRepeat) warnings.add(mesh.name+" · UV 타일링이 켜졌지만 재질 반복이 꺼져 있습니다.");
+    for (const {index,start,count} of mesh.ranges) {
+      const p=model.parts[index];
+      if (p.editableMesh || !p.texRepeat || !["Sphere","Cylinder"].includes(p.type)) continue;
+      surfaces++;
+      const samples=new Map();
+      const sphere=p.type==="Sphere", n=p.segments;
+      const period=curvedChart(p).u;
+      // sin(2π) is nonzero in the generated seam. Quantize well below
+      // the shortest ring edge before matching the two copies.
+      const scale=1e6/Math.min(p.width,p.depth,p.height);
+      const keyFor=i=>Math.round(position.getX(i)*scale)+","+Math.round(position.getY(i)*scale)+","+Math.round(position.getZ(i)*scale);
+      const end=sphere ? count : 6*n;
+      for (let j=0;j<end;j++) {
+        if (sphere && ((j<3*n && j%3===0) || (j>=end-3*n && j%3===2))) continue;
+        const i=start+j;
+        const key=keyFor(i);
+        const first=samples.get(key);
+        if (first===undefined) { samples.set(key,i);continue; }
+        shared++;
+        const delta=Math.abs(uv.getX(i)-uv.getX(first));
+        if (Math.min(delta,Math.abs(delta-period))>1e-4 || Math.abs(uv.getY(i)-uv.getY(first))>1e-4) discontinuous++;
+      }
+    }
+  }
+  if (discontinuous) warnings.add("반복 곡면의 공유 정점에서 UV 불일치 "+discontinuous+"건을 확인했습니다.");
+  return {surfaces,shared,discontinuous,warnings:[...warnings]};
+}
+
+function compileBlocks(model,report) {
   blockOnly(model);
   const meshes = buildMeshes(model);
   try {
     if (!meshes.length) throw new Error("컴파일할 파츠가 없습니다.");
+    if (report) report.tiledCurves=inspectTiledCurves(model,meshes);
     return compileMeshes(meshes,model.materials);
   } finally { for (const {geometry} of meshes) geometry.dispose(); }
 }
@@ -121,6 +161,7 @@ function existingBinary(ctx,name) {
 
 async function compile(ctx,model,limit) {
   const {name} = model;
+  const uv={};
   let buffer;
   if (model.mode === "import") {
     // Keep the editor-imported vertex bytes. Never regenerate them without the original loader.
@@ -132,22 +173,23 @@ async function compile(ctx,model,limit) {
       if (entry) Object.assign(sm,{spriteName:entry.spriteName??"",subimg:entry.subimg??0,texRepeat:!!entry.texRepeat});
     });
     buffer = encodeGmvb(decoded);
-  } else buffer = compileBlocks(model);
+  } else buffer = compileBlocks(model,uv);
   const report = inspect(buffer,limit);
   const warnings = textureWarnings(ctx,report.submeshes);
+  warnings.push(...(uv.tiledCurves?.warnings ?? []));
   if (!report.budget.withinBudget) warnings.push("삼각형 목표 수를 초과했습니다.");
   await save(ctx,model);
   await ctx.crud("POST /local/models3d/:name/compile",name,Buffer.from(buffer));
   const verified = inspect(existingBinary(ctx,name),limit);
   ctx.refresh([modelPath(name),binaryPath(name)]);
-  return {name,path:binaryPath(name),...verified,warnings};
+  return {name,path:binaryPath(name),...verified,...uv,warnings};
 }
 
 export const model3dTools = [
   tool("model3d_preview","컴파일한 GMVB의 정면·위·사선 형상과 윤곽(# 내부, + 경계, . 배경) 검사. 텍스처 제외.",{name},null,async (ctx,{name})=>{
     const row=(await list(ctx)).find(m=>m.name===name);
     if (row?.state!=="built") throw Error("최신 모델을 먼저 컴파일하세요.");
-    return renderModel(existingBinary(ctx,name));
+    return renderModel(existingBinary(ctx,name),(await runtime(ctx)).upAxis);
   }),
   tool("model3d_ensure_runtime","두 GMA 스크립트, 프롭과 카메라 확인 및 안전한 설치·갱신. 사용자 수정은 보호.",{},
     () => templates.map(t => t.dir),async ctx => {
@@ -160,8 +202,10 @@ export const model3dTools = [
     name,partName:partName.optional(),offset:uint.optional()
   },null,async (ctx,{name,partName,offset=0}) => {
     const model = await load(ctx,name);
-    const stats = model.mode === "block" ? inspect(compileBlocks(model)) :
+    const uv={};
+    const stats = model.mode === "block" ? inspect(compileBlocks(model,uv)) :
       fs.existsSync(projectFile(ctx,binaryPath(name))) ? inspect(existingBinary(ctx,name)) : {state:"uncompiled"};
+    Object.assign(stats,uv);
     if (partName) {
       const item = getPart(model,partName);
       return {name,partName,...describePart(item,offset,128,true),...stats};
@@ -169,15 +213,16 @@ export const model3dTools = [
     return {name,mode:model.mode,materials:model.materials,...stats,partCount:model.parts.length,
       parts:model.parts.slice(offset,offset+100).map(({editableMesh,...p})=>({...p,editable:!!editableMesh}))};
   }),
-  tool("model3d_create_block_model","GM 단위로 블록 파츠 생성. 공은 Sphere, 지름을 세 축에 동일하게 지정. Sphere segments는 4~64, 4의 배수 권장. 중심 좌표 +X 오른쪽, -Y 위, -Z 앞. width=X height=Y depth=Z, 회전은 도. 기존 모델에는 append=true로 추가.",{
+  tool("model3d_create_block_model","GM 단위로 블록 파츠 생성. 공은 Sphere, 지름을 세 축에 동일하게 지정. Sphere segments는 4~64, 4의 배수 권장. 프로젝트 높이 축 기준으로 width는 X, height는 높이, depth는 앞뒤, 회전은 도. 기존 모델에는 append=true로 추가.",{
     name,parts:z.array(part).min(1).max(500),append:z.boolean().optional()
   },writes,async (ctx,{name,parts,append}) => {
     const model = await load(ctx,name,true);
     blockOnly(model);
     if (model.parts.length && !append) throw new Error("기존 파츠가 있습니다. 추가하려면 append를 지정하세요.");
+    const {upAxis}=await runtime(ctx);
     for (const p of parts) {
       if (model.parts.some(v=>v.name===p.name)) throw new Error("중복된 파츠 이름입니다. " + p.name);
-      model.parts.push({...newPart(p.type,model.parts.length),...p});
+      model.parts.push({...newPart(p.type,model.parts.length,upAxis),...p});
     }
     const report = inspect(compileBlocks(model));
     await save(ctx,model);
@@ -195,13 +240,14 @@ export const model3dTools = [
       const values = vertices.map(v=>v[i]);
       return Math.max(...values) - Math.min(...values) || 1;
     });
-    const item = {...newPart("Box"),name:partName,width:size[0],height:size[1],depth:size[2],...settings,editableMesh:mesh};
+    const {upAxis}=await runtime(ctx);
+    const item = {...newPart("Box",0,upAxis),name:partName,width:size[0],height:size[upAxis==="+Z"?2:1],depth:size[upAxis==="+Z"?1:2],...settings,editableMesh:mesh};
     model.parts.push(item);
     inspect(compileBlocks(model));
     await save(ctx,model);
     return {name,partName,flipped,openShells,...describePart(item)};
   }),
-  tool("model3d_mesh_ops","순차 편집. 각 연산 결과의 면·모서리 인덱스로 다음 연산. ny < -0.7 윗면, nz < -0.7 앞면. 기본 돌출은 평균 법선, 이동·회전(도)·배율은 GM 축, 피벗은 선택 중심.",{
+  tool("model3d_mesh_ops","순차 편집. 각 연산 결과의 면·모서리 인덱스로 다음 연산. 프로젝트의 높이 축 방향이 윗면. 기본 돌출은 평균 법선, 이동·회전(도)·배율은 GM 축, 피벗은 선택 중심.",{
     name,partName,operations:z.array(operation).min(1).max(24)
   },writes,async (ctx,{name,partName,operations}) => {
     const model = await load(ctx,name);
@@ -237,7 +283,7 @@ export const model3dTools = [
     await save(ctx,model);
     return {name,materials:model.materials,warnings};
   }),
-  tool("model3d_compile_and_inspect","편집 원본 저장, GMVB 컴파일과 Included Files 등록 후 디코딩 검사. triangleBudget은 프로젝트 목표값이며 기본 5000.",{
+  tool("model3d_compile_and_inspect","편집 원본 저장, 반복 구체·원통 측면 UV 연속성 검사, GMVB 컴파일과 Included Files 등록 후 디코딩 검사. triangleBudget은 프로젝트 목표값이며 기본 5000.",{
     name,triangleBudget:uint.min(1).optional()
   },writes,async (ctx,{name,triangleBudget}) => compile(ctx,await load(ctx,name),triangleBudget))
 ];

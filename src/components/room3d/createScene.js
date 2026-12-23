@@ -5,7 +5,7 @@ import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { TransformControls } from "three/addons/controls/TransformControls.js";
 import { isCamera, isSpatial, valuesOf, visitBounds } from "./instances";
 import { colliderOverlays, frustum, makeFloor, roomGrid, sceneAssets } from "./sceneAssets";
-import { flipYZ, gmSpace } from "../models3d/gmSpace";
+import { displayPoint, gmSpace } from "../models3d/gmSpace";
 import { bindViewportNavigation } from "../models3d/viewportNavigation";
 import { createVertexSnap } from "./vertexSnap";
 
@@ -23,16 +23,18 @@ export function createScene(host,props,setMode,report,hud,marker) {
   canvas.style.cssText="display:block;width:100%;height:100%;touch-action:none";
   host.appendChild(canvas);
   const scene=new THREE.Scene();
-  const world=gmSpace(scene);
-  // Keep the canvas and grid in room pixels. Positive canvas Y points along GM -Z on the floor.
+  const zUp=props.current.draft.upAxis==="+Z";
+  const convert=v=>displayPoint(v,zUp);
+  const world=gmSpace(scene,zUp);
+  // Room pixels map to (x,y,0) on XY or (x,0,-y) on XZ.
   const surface=new THREE.Group();
   world.add(surface);
   const overlays=colliderOverlays(world);
   scene.background=new THREE.Color(0x191e23);
   const camera=new THREE.PerspectiveCamera(45,1,0.1,1e6);
   const game=new THREE.PerspectiveCamera();
-  camera.up.set(0,1,0);
-  game.up.set(0,1,0);
+  camera.up.set(0,zUp?0:1,zUp?1:0);
+  game.up.copy(camera.up);
   const transform=new TransformControls(camera,canvas);
   transform.setSize(0.78);
   const orbit=new OrbitControls(camera,canvas);
@@ -47,6 +49,7 @@ export function createScene(host,props,setMode,report,hud,marker) {
     new THREE.BoxGeometry(24,24,24),
     new THREE.MeshBasicMaterial({wireframe:true,color:0xffa86a,transparent:true,opacity:0.75})
   );
+  if (zUp) axes.scale.y=-1;
   scene.add(axes,light,new THREE.AmbientLight(0xffffff,1.4),transform.getHelper(),highlight);
   const entries=new Map(), fly=new Set(), ray=new THREE.Raycaster();
   const snap=createVertexSnap({canvas,camera,world,entries,hud,marker,updateVisual:overlays.transform,request});
@@ -71,7 +74,7 @@ export function createScene(host,props,setMode,report,hud,marker) {
   }
   function saveCamera() {
     if (active && !preview && !dead) props.current.onCamera({
-      pos:flipYZ(camera.position.clone()).toArray(),target:flipYZ(orbit.target.clone()).toArray(),basis:"gm"
+      pos:convert(camera.position.clone()).toArray(),target:convert(orbit.target.clone()).toArray(),basis:"gm"
     });
   }
   function draw(time) {
@@ -92,7 +95,7 @@ export function createScene(host,props,setMode,report,hud,marker) {
       side.crossVectors(direction,camera.up).normalize();
       step.copy(direction).multiplyScalar(Number(fly.has("w"))-Number(fly.has("s")));
       step.addScaledVector(side,Number(fly.has("d"))-Number(fly.has("a")));
-      step.y+=Number(fly.has("e"))-Number(fly.has("q"));
+      step.addScaledVector(camera.up,Number(fly.has("e"))-Number(fly.has("q")));
       step.normalize().multiplyScalar(dt*Math.max(40,orbit.getDistance()*0.85));
       camera.position.add(step); orbit.target.add(step);
       orbit.update(); request();
@@ -101,8 +104,8 @@ export function createScene(host,props,setMode,report,hud,marker) {
     if (highlight.visible && selected) highlight.setFromObject(selected.visual);
     if (preview && gameEntry) {
       const entry=gameEntry, values=entry.values;
-      flipYZ(game.position.copy(entry.root.position));
-      flipYZ(direction.set(0,0,-1).applyQuaternion(entry.root.quaternion));
+      convert(game.position.copy(entry.root.position));
+      convert(direction.set(0,zUp?-1:0,zUp?0:-1).applyQuaternion(entry.root.quaternion));
       game.lookAt(direction.add(game.position));
       game.fov=THREE.MathUtils.clamp(values.fov,1,179);
       game.aspect=aspect;
@@ -122,21 +125,27 @@ export function createScene(host,props,setMode,report,hud,marker) {
     } else {
       // Include the floor and every visible placement, even while meshes are loading.
       const p=props.current,point=new THREE.Vector3();
-      const add=(x,y,z)=>box.expandByPoint(point.set(x,-y,-z));
+      const add=(x,y,z)=>box.expandByPoint(convert(point.set(x,y,z)));
       add(0,0,0);
       add(width,horizontal?0:height,horizontal?-height:0);
       for (const layer of p.draft.layers) {
         if (layer.visible===false) continue;
         for (const i of layer.instances??[]) {
-          if (isSpatial(i)) visitBounds(i,p.models,add);
-          else if (p.draft.layer3dNames.includes(layer.name) || p.objectMappings?.[i.objectId?.name]?.model) add(i.x,i.y,0);
+          if (isSpatial(i)) visitBounds(i,p.models,add,zUp);
+          else if (p.draft.layer3dNames.includes(layer.name) || p.objectMappings?.[i.objectId?.name]?.model) {
+            const extra=p.draft.instanceTransforms?.[i.name];
+            add(i.x,i.y,Number.isFinite(Number(extra?.z))?Number(extra.z):0);
+          }
         }
       }
     }
     const center=box.getCenter(new THREE.Vector3()),size=box.getSize(new THREE.Vector3());
     const ratio=Math.max(0.01,host.clientWidth/Math.max(host.clientHeight,1));
-    const alongZ=horizontal && size.z>size.x*1.25 && ratio>1;
-    const back=(alongZ?new THREE.Vector3(-1.4,1.25,-0.35):new THREE.Vector3(0.35,horizontal?1.25:0.4,1.4)).normalize();
+    const alongFloor=ratio>1 && (zUp ? !horizontal && size.y>size.x*1.25 : horizontal && size.z>size.x*1.25);
+    const back=new THREE.Vector3();
+    if (zUp) back.set(...(alongFloor ? [-1.4,-0.35,1.25] : [0.35,-1.4,1.25]));
+    else back.set(...(alongFloor ? [-1.4,1.25,-0.35] : [0.35,horizontal?1.25:0.4,1.4]));
+    back.normalize();
     const right=new THREE.Vector3().crossVectors(camera.up,back).normalize();
     const up=new THREE.Vector3().crossVectors(back,right);
     const tangent=Math.tan(rad(camera.fov/2));
@@ -187,15 +196,25 @@ export function createScene(host,props,setMode,report,hud,marker) {
           }
           entry={root,visual,cam};
           entries.set(root.name,entry);
-          if (cam) root.add(assets.cameraBody.clone());
+          if (cam) {
+            const body=assets.cameraBody.clone();
+            if (zUp) body.rotation.x=-Math.PI/2;
+            root.add(body);
+          }
         }
         const {root}=entry;
-        const values=instance===entry.instance?entry.values:valuesOf(instance);
+        const extra=!cam && !isSpatial(instance) ? p.draft.instanceTransforms?.[instance.name] : null;
+        const baseValues=instance===entry.instance && entry.baseValues ? entry.baseValues : valuesOf(instance,zUp);
+        const values=extra ? {...baseValues,z:extra.z??0,rotX:extra.rotX??0,rotY:extra.rotY??0,scaleZ:extra.scaleZ??1} : baseValues;
         if (snap.source===entry && ((snap.dragging && entry.instance!==instance) || layer.hierarchyFrozen || instance.frozen)) snap.cancel();
-        entry.instance=instance;entry.layer=layer;entry.values=values;
+        entry.instance=instance;entry.layer=layer;entry.baseValues=baseValues;entry.values=values;
         if (drag?.entry!==entry && !(snap.dragging && snap.source===entry)) {
           root.position.set(instance.x,instance.y,values.z);
-          if (cam) root.rotation.set(-rad(THREE.MathUtils.clamp(values.pitch,-89.99,89.99)),-rad(values.yaw),0,"YXZ");
+          if (cam) {
+            const tilt=-rad(THREE.MathUtils.clamp(values.pitch,-89.99,89.99));
+            if (zUp) root.rotation.set(tilt,0,rad(values.yaw),"ZXY");
+            else root.rotation.set(tilt,-rad(values.yaw),0,"YXZ");
+          }
           else {
             // GML matrix_build applies local Y, X, Z in sequence.
             root.rotation.set(-rad(values.rotX),-rad(values.rotY),-rad(instance.rotation??0),"ZXY");
@@ -209,6 +228,7 @@ export function createScene(host,props,setMode,report,hud,marker) {
             release(entry.cone);
             entry.stamp=stamp;
             entry.cone=frustum(values,aspect);
+            if (zUp) entry.cone.rotation.x=-Math.PI/2;
             root.add(entry.cone);
           }
         } else {
@@ -268,9 +288,10 @@ export function createScene(host,props,setMode,report,hud,marker) {
       if (enabled) {
         transform.setMode(selected.cam && mode==="scale" ? "translate" : mode);
         const spatial=isSpatial(selected.instance);
-        transform.showX=spatial || mode!=="rotate";
-        transform.showY=transform.showX;
-        transform.showZ=(spatial || mode==="rotate") && !(selected.cam && mode==="rotate");
+        const can3d=spatial || p.draft.layer3dNames.includes(selected.layer?.name) || !!p.draft.instanceTransforms?.[selected.instance.name];
+        transform.showX=can3d || mode!=="rotate";
+        transform.showY=transform.showX && !(zUp && selected.cam && mode==="rotate");
+        transform.showZ=(can3d || mode==="rotate") && !(!zUp && selected.cam && mode==="rotate");
         transform.attach(selected.root);
       } else transform.detach();
     }
@@ -324,8 +345,8 @@ export function createScene(host,props,setMode,report,hud,marker) {
     if (!originSet) {
       if (p.initialCamera) {
         const {pos,target,basis}=p.initialCamera;
-        flipYZ(orbit.target.fromArray(target));
-        if (basis==="gm") flipYZ(camera.position.fromArray(pos));
+        convert(orbit.target.fromArray(target));
+        if (basis==="gm") convert(camera.position.fromArray(pos));
         else {
           // Maintain the relative viewing angle of a legacy Z-up editor camera.
           const [x,y,z]=pos.map((v,i)=>v-target[i]);
@@ -360,7 +381,8 @@ export function createScene(host,props,setMode,report,hud,marker) {
       } else if (mode==="scale") {
         for (const key of ["X","Y","Z"]) delta("scale"+key,scale[key.toLowerCase()],root.scale[key.toLowerCase()]);
       } else if (entry.cam) {
-        delta("yaw",-deg(rotation.y),-deg(root.rotation.y));
+        if (zUp) delta("yaw",deg(rotation.z),deg(root.rotation.z));
+        else delta("yaw",-deg(rotation.y),-deg(root.rotation.y));
         delta("pitch",-deg(rotation.x),-deg(root.rotation.x));
       } else {
         delta("rotX",-deg(rotation.x),-deg(root.rotation.x));
@@ -383,7 +405,7 @@ export function createScene(host,props,setMode,report,hud,marker) {
       }
     }
     if (drag.entry.cam && drag.mode==="rotate") {
-      root.rotation.z=0;
+      root.rotation[zUp?"y":"z"]=0;
       root.rotation.x=THREE.MathUtils.clamp(root.rotation.x,-rad(89.99),rad(89.99));
     }
     overlays.transform(drag.entry);
@@ -454,7 +476,7 @@ export function createScene(host,props,setMode,report,hud,marker) {
     const p=props.current;
     if (p.placement) {
       const hit=ray.ray.intersectPlane(ground,new THREE.Vector3());
-      if (hit) flipYZ(hit);
+      if (hit) convert(hit);
       if (hit) {
         const row=horizontal?-hit.z:hit.y;
         if (hit.x>=0 && hit.x<=width && row>=0 && row<=height) p.onPlace(hit,free,horizontal);

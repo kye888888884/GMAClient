@@ -95,13 +95,14 @@ async function place(ctx, {roomName:name,layerName,instanceName,objectName,...va
         throw new Error("먼저 모델을 컴파일하세요. " + values.model);
       }
     }
-    const settings = {...valuesOf(item),...values};
+    const zUp = (await meta(ctx,name)).upAxis==="+Z";
+    const settings = {...valuesOf(item,zUp),...values};
     if (objectName === CAMERA && settings.znear >= settings.zfar) throw new Error("znear는 zfar보다 작아야 합니다.");
     const defs = dataOf(ctx,"objects",objectName).properties;
     for (const field of Object.keys(valuesOf(item))) {
       if (!defs.some(p => p.name === field)) throw new Error("model3d_ensure_runtime으로 런타임 업데이트가 필요합니다.");
     }
-    item = patchSpatial(item,settings,!old);
+    item = patchSpatial(item,settings,!old,zUp);
   } else item = {...item,...values};
   if (old) layer.instances[layer.instances.indexOf(old)] = item;
   else layer.instances.push(item);
@@ -137,10 +138,10 @@ export const roomTools = [
   tool("room_place_instance","기존 인스턴스 레이어에 오브젝트 배치 또는 이동.",{
     ...instance,objectName:identifier
   },writes,(ctx,args)=>place(ctx,args,false)),
-  tool("room_place_3d_prop","컴파일한 모델 프롭 배치. GM +X 오른쪽, -Y 위, -Z 앞. rotation은 Z축.",{
+  tool("room_place_3d_prop","컴파일한 모델 프롭 배치. room_inspect의 meta3d.upAxis가 높이 축. rotation은 Z축.",{
     ...instance,model:z.string(),...optional("z rotX rotY scaleZ"),collider:z.enum(["none","aabb","mesh"]).optional()
   },writes,(ctx,args)=>place(ctx,{...args,objectName:PROP},true)),
-  tool("room_place_3d_camera","3D 카메라 배치. yaw 0은 -Z, 각도는 도 단위.",{
+  tool("room_place_3d_camera","3D 카메라 배치. yaw 0은 +Z 위일 때 -Y, -Y 위일 때 -Z, 각도는 도 단위.",{
     ...instance,...optional("z yaw pitch"),fov:num.positive().lt(180).optional(),...optional("znear zfar",num.positive()),
     ...optional("autoApply useSurface",z.boolean())
   },writes,(ctx,args)=>place(ctx,{...args,objectName:CAMERA},true))

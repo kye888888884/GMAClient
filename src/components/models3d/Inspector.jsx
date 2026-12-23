@@ -2,7 +2,7 @@ import { DeferredInput } from "../DeferredInput";
 import { Copy, Eye, EyeOff, Trash2, TriangleAlert } from "lucide-react";
 import { SequenceNumberInput as DeferredNumberInput } from "../SequencePropertyFields";
 import { newPart, mapping } from "./geometry";
-import { resizePart } from "./editableMesh";
+import { curvedChart, resizePart } from "./editableMesh";
 
 function Field({label,value,onCommit,min,max,integer}) {
   return <label className="m3-field">{label}
@@ -15,7 +15,7 @@ function Toggle({value,onChange,children}) {
   return <label className="m3-check"><input type="checkbox" checked={!!value} onChange={e=>onChange(e.target.checked)} />{children}</label>;
 }
 
-function Parts({model,change,index,select,selection,objectSelection}) {
+function Parts({upAxis,model,change,index,select,selection,objectSelection}) {
   const {parts} = model;
   const part = parts[index];
   const faceIds = selection.editing && selection.kind==="Face" ? selection.items : [];
@@ -49,7 +49,7 @@ function Parts({model,change,index,select,selection,objectSelection}) {
   return <>
     <h3>Block Builder <small>{parts.length}</small></h3>
     <div className="m3-line m3-add">
-      {["Box","Plane","Ramp","Cylinder","Sphere"].map(type=><button key={type} onClick={()=>add(newPart(type,parts.length))}>+ {type}</button>)}
+      {["Box","Plane","Ramp","Cylinder","Sphere"].map(type=><button key={type} onClick={()=>add(newPart(type,parts.length,upAxis))}>+ {type}</button>)}
     </div>
     <div className="m3-parts">{parts.map((item,i)=>
       <div key={i} className="m3-line" aria-current={selection.objects.includes(i)}>
@@ -69,11 +69,16 @@ function Parts({model,change,index,select,selection,objectSelection}) {
       </div>
       <div className="m3-fields">
         {["x","y","z","width","depth","height","rotX","rotY","rotZ"].map((key,i)=>
-          <Field key={key} label={key} value={part[key]} onCommit={n=>update({[key]:n})}
+          <Field key={key} label={part.upAxis==="+Z" ? ({width:"Width X",depth:"Depth Y",height:"Height Z"}[key]??key) : key} value={part[key]} onCommit={n=>update({[key]:n})}
             min={i>=3 && i<6 ? 0.01 : undefined}/>)}
         {["Cylinder","Sphere"].includes(part.type) && !part.editableMesh && <Field label="Segments" integer min={part.type==="Sphere"?4:3} max={part.type==="Sphere"?64:256} value={part.segments} onCommit={segments=>update({segments})}/>}
       </div>
       <Toggle value={part.texRepeat} onChange={texRepeat=>update({texRepeat})}>UV 타일링</Toggle>
+      {!part.editableMesh && ["Sphere","Cylinder"].includes(part.type) && <small className="m3-muted">
+        {part.type==="Sphere" ? "구면" : "원통 측면"} · {part.texRepeat
+          ? "둘레 "+curvedChart(part).u+"회 반복 (이음새 맞춤)"
+          : "한 바퀴에 텍스처 1장"}
+      </small>}
       <div className="m3-fields">
         <Field label="Tex size" min={0.01} value={part.texSize} onCommit={texSize=>update({texSize})}/>
         <Field label="Min T" min={0} max={0.49} value={part.minT} onCommit={minT=>update({minT})}/>
@@ -96,7 +101,7 @@ function Transform({model,change}) {
     <h3>Import Transform</h3>
     <small className="break-all">{model.files.map(f=>f.name).join(" · ")}</small>
     <Field label="Scale" value={options.scale ?? 1} min={0.000001} onCommit={scale=>update({scale})}/>
-    <Toggle value={options.yUp} onChange={yUp=>update({yUp})}>Y-up → GM (-Y Up, -Z Front)</Toggle>
+    <Toggle value={options.yUp} onChange={yUp=>update({yUp})}>Y-up → GM ({options.upAxis==="+Z"?"+Z Up, −Y Front":"−Y Up, −Z Front"})</Toggle>
     <Toggle value={options.flipV} onChange={flipV=>update({flipV})}>Flip V</Toggle>
     <small>노멀 재계산</small>
     <div className="m3-line">{["original","flat","smooth"].map((normals,i) =>
@@ -105,13 +110,13 @@ function Transform({model,change}) {
   </>;
 }
 
-export default function Inspector({ model, change, meshes, sprites, enable, index, select, selection, objectSelection }) {
+export default function Inspector({ upAxis, model, change, meshes, sprites, enable, index, select, selection, objectSelection }) {
   if (!model) return <div className="m3-section m3-muted">모델을 선택하면 속성을 편집할 수 있습니다.</div>;
   const collision = model.collision ?? { enabled: true, mode: "aabb" };
   const updateCollision = patch => change({ collision: { enabled: collision.enabled !== false, mode: collision.mode === "mesh" ? "mesh" : "aabb", ...patch } });
   return <>
     <section className="m3-section m3-stack">
-      {model.mode === "block" ? <Parts {...{model,change,index,select,selection,objectSelection}}/> : <Transform {...{model,change}}/>}
+      {model.mode === "block" ? <Parts {...{upAxis,model,change,index,select,selection,objectSelection}}/> : <Transform {...{model,change}}/>}
     </section>
     <section className="m3-section m3-stack">
       <h3>Collision</h3>
@@ -147,6 +152,9 @@ export default function Inspector({ model, change, meshes, sprites, enable, inde
             <Field label="Subimg" integer min={0} max={Math.max(0,(sprite?.frameCount??1)-1)} value={props.subimg} onCommit={subimg=>update({subimg})}/>
             <Toggle value={props.texRepeat} onChange={texRepeat=>update({texRepeat})}>Texture Repeat</Toggle>
           </div>
+          {mesh.repeat && !props.texRepeat && <div className="m3-warning">
+            <span><TriangleAlert/>파츠에 UV 타일링이 켜져 있습니다. 반복하려면 Texture Repeat도 켜세요.</span>
+          </div>}
           {sprite && !sprite.For3D && <div className="m3-warning">
             <span><TriangleAlert/>{props.texRepeat ? "반복 사용 시 텍스처가 섞일 수 있습니다." : "아틀라스 UV가 다를 수 있습니다."}</span>
             <button onClick={()=>enable(sprite.name)}>Separate Texture Page 활성화</button>

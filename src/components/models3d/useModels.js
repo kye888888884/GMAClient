@@ -6,6 +6,7 @@ import { buildMeshes, compileMeshes, editable, mapping, newPart } from "./geomet
 import { importMeshes, prepareFiles, readArchive } from "./importer";
 import { toEditable } from "./editableMesh.js";
 import { notifyModelBuilt } from "./buildEvents";
+import { regenerateModelPreview } from "./modelPreview";
 
 const objectSelection = objects => ({objects,editing:false,kind:"Vertex",items:[]});
 
@@ -66,6 +67,8 @@ export default function useModels(active,flushRef,resetRef) {
   const [busy,setBusy] = useState(false);
   const [message,setMessage] = useState("");
   const [error,setError] = useState("");
+  const runtimeRef = useRef(null);
+  runtimeRef.current = runtime;
   const doc = useRef({ current:null, saved:null, built:null, selection, timer:0, saving:null, locked:false, undo:[], redo:[] }).current;
   const geometryModel = useMemo(()=>model && {mode:model.mode,parts:model.parts,transform:model.transform},
     [model?.mode,model?.parts,model?.transform]);
@@ -113,6 +116,7 @@ export default function useModels(active,flushRef,resetRef) {
           const result=await request(path+"/compile","POST",bytes);
           doc.built=snapshot;
           notifyModelBuilt(snapshot.name);
+          regenerateModelPreview(snapshot.name, Date.now(), runtimeRef.current?.upAxis || "+Z");
           if (force && doc.current===snapshot) {
             setMessage(snapshot.name+".gmvb · "+result.vertexCount.toLocaleString()+" 정점 · "+result.size.toLocaleString()+" B");
           }
@@ -297,11 +301,11 @@ export default function useModels(active,flushRef,resetRef) {
       const ordered = await prepareFiles(files);
       geometry = await importMeshes(ordered);
       const input = {name,mode:"import",files:ordered.map(({name,size})=>({name,size})),
-        transform:{scale:1,yUp:!ordered[0].name.toLowerCase().endsWith(".smf"),flipV:false,normals:"original"}};
+        transform:{upAxis:runtime?.upAxis,scale:1,yUp:!ordered[0].name.toLowerCase().endsWith(".smf"),flipV:false,normals:"original"}};
       data = new FormData();
       data.append("model",JSON.stringify(input));
       data.append("source",new Blob(ordered),"model.source");
-    } else data = copyFrom ? {name,copyFrom} : {name,mode:"block",parts:[newPart("Box")]};
+    } else data = copyFrom ? {name,copyFrom} : {name,mode:"block",parts:[newPart("Box",0,runtime?.upAxis)]};
     let next;
     try { next = editable((await request(base,"POST",data)).model); }
     catch (err) { geometry?.forEach(m=>m.geometry.dispose()); throw err; }

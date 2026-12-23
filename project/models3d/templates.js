@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import { resolveObjectEventSpec } from "../gmCliBridge.js";
 
-export const version = 4;
+export const version = 5;
 export const parent = { name: "GMA_3D", path: "folders/GMA_3D.yy" };
 const resource = resourceType => ({ resourceType, resourceVersion: "2.0" });
 const marker = "/// @gma_runtime_version " + version;
@@ -49,9 +49,10 @@ function scriptTemplate(script) {
   };
 }
 
-export const templates = [
-  scriptTemplate("scr_gma_3d"),
-  object("obj_gma_3d_prop", [
+function runtimeTemplates(zUp) {
+  const main = scriptTemplate("scr_gma_3d");
+  if (!zUp) main.files["scr_gma_3d.gml"] = main.files["scr_gma_3d.gml"].replace("#macro GMA_Z_UP true", "#macro GMA_Z_UP false");
+  const prop = object("obj_gma_3d_prop", [
     property("model", "", 2), property("z", 0), property("rotX", 0), property("rotY", 0), property("scaleZ", 1),
     property("collider", "aabb", 2)
   ], {
@@ -64,9 +65,9 @@ gma_draw_model = function() {
 };`,
     Draw: `// The surface camera submits visible props itself.
 if (!gma_3d_draw_pass().onSurface) gma_draw_model();`
-  }),
-  object("obj_gma_3d_camera", [
-    property("z", -256), property("yaw", 180), property("pitch", 0), property("fov", 60),
+  });
+  const camera = object("obj_gma_3d_camera", [
+    property("z", zUp ? 256 : -256), property("yaw", zUp ? 0 : 180), property("pitch", zUp ? -45 : 0), property("fov", 60),
     property("znear", 1), property("zfar", 16000), property("autoApply", true, 3),
     property("useSurface", false, 3)
   ], {
@@ -141,6 +142,10 @@ if (gma_camera.begin_surface(gma_surface, gma_surface_camera)) {
     CleanUp: `gma_restore_camera();
 gma_free_surface();
 gma_camera = undefined;`
-  }),
-  scriptTemplate("scr_gma_3d_collision")
-];
+  });
+  return [main,prop,camera,scriptTemplate("scr_gma_3d_collision")];
+}
+
+export const templates = runtimeTemplates(true);
+const legacyTemplates = runtimeTemplates(false);
+export const templatesFor = axis => axis === "+Z" ? templates : legacyTemplates;

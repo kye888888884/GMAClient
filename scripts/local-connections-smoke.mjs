@@ -39,6 +39,39 @@ test("Helium fixes autocomplete at MINIMAL and preserves manual reasoning on bot
   }
 });
 
+test("3D height axis agrees across primitives, editing, import and compiled data", async () => {
+  const {buildMeshes,compileMeshes,newPart}=await import("../src/components/models3d/geometry.js");
+  const {toEditable,resizePart}=await import("../src/components/models3d/editableMesh.js");
+  const {decodeGmvb}=await import("../src/shared/gmvbCodec.js");
+  const {agentPrompt}=await import("../project/agentPrompt.js");
+  const {BoxGeometry}=await import("three");
+  function size(model, imported) {
+    const meshes=buildMeshes(model,imported);
+    try {
+      const {bounds}=decodeGmvb(compileMeshes(meshes,{}));
+      return ["X","Y","Z"].map(axis=>Math.round(bounds["max"+axis]-bounds["min"+axis]));
+    } finally {for (const mesh of meshes) mesh.geometry.dispose();}
+  }
+  for (const upAxis of ["+Z","-Y"]) {
+    const zUp=upAxis==="+Z";
+    const prompt=agentPrompt(new Set(["model"]),"gma",upAxis);
+    assert.ok(prompt.includes(zUp?"윗면 nz > 0.7":"윗면 ny < -0.7"));
+    for (const type of ["Box","Cylinder","Ramp","Sphere","Plane"]) {
+      const part={...newPart(type,0,upAxis),width:24,height:42,depth:76};
+      const expected=type==="Plane" ? [24,zUp?76:42,0] : zUp?[24,76,42]:[24,42,76];
+      assert.deepEqual(size({parts:[part]}),expected);
+      const edited={...part,editableMesh:toEditable(part)};
+      assert.deepEqual(size({parts:[edited]}),expected);
+      if (type!=="Plane") assert.deepEqual(size({parts:[resizePart(edited,{height:84})]}),zUp?[24,76,84]:[24,84,76]);
+    }
+    const geometry=new BoxGeometry(24,42,76).toNonIndexed();
+    const imported=[{geometry,name:"box"}];
+    assert.deepEqual(size({mode:"import",transform:{upAxis,yUp:true}},imported),zUp?[24,76,42]:[24,42,76]);
+    assert.deepEqual(size({mode:"import",transform:{upAxis,yUp:false}},imported),[24,42,76]);
+    geometry.dispose();
+  }
+});
+
 test("sphere preview and editable mesh have identical outward geometry", async () => {
   const {buildMeshes,compileMeshes,newPart}=await import("../src/components/models3d/geometry.js");
   const {toEditable}=await import("../src/components/models3d/editableMesh.js");

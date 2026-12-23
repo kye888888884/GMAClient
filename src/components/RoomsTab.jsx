@@ -13,8 +13,9 @@ import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "rea
 import { lazyPanel } from "./lazyPanel";
 import { ObjectModelMappingInspector, Palette3D, SpatialInspector } from "./room3d/Room3DFields";
 import { modelBuiltEvent, modelVersion } from "./models3d/buildEvents";
+import ModelPreviewThumb from "./models3d/ModelPreviewThumb";
 import { drawFloorLayer } from "./room3d/floor";
-import { PROP, CAMERA, drawSpatial, footprint, planePose, patchPlane, visitBounds, isSpatial, patchSpatial, valuesOf } from "./room3d/instances";
+import { PROP, CAMERA, drawSpatial, footprint, planePose, patchPlane, projectPoint, placementOnPlane, visitBounds, isSpatial, patchSpatial, valuesOf } from "./room3d/instances";
 import {
   ChevronLeft,
   ChevronRight,
@@ -279,7 +280,12 @@ const RoomViewport3D = lazyPanel(()=>import("./room3d/RoomViewport3D"), "룸 3D 
 const layerKey = Symbol("room layer");
 
 function metaSignature(draft,camera) {
-  return JSON.stringify({layer3dNames:draft.layer3dNames,floorPlane:draft.floorPlane,camera});
+  return JSON.stringify({
+    layer3dNames:draft.layer3dNames,
+    floorPlane:draft.floorPlane,
+    camera,
+    instanceTransforms:draft.instanceTransforms ?? {}
+  });
 }
 function clone(value) {
   const copy = structuredClone(value);
@@ -385,12 +391,17 @@ function collectVisiblePaletteFolderPaths(items, folders, search = "") {
 const renderItemIcon = () => <Grid3X3 size={14} className="shrink-0 text-[#9EC2A8]" />;
 
 export default function RoomsTab({ active, flushRef }) {
-  const [view3d,setView3d] = useState(false);
+  const [roomView,setRoomView] = useState("XY");
+  const view3d=roomView==="3D";
+  const plane=view3d ? "XY" : roomView;
+  const projection=plane!=="XY";
+  const planeViews=useRef(new Map());
   const [models3d,setModels3d] = useState(new Map());
   const [objectMappings3d,setObjectMappings3d] = useState({});
   const [runtime3d,setRuntime3d] = useState(null);
   const [buildRevision,setBuildRevision] = useState(0);
   const [placement3d,setPlacement3d] = useState(null);
+  const [palette3dTab,setPalette3dTab] = useState("models");
   const camera3d = useRef(null);
   const savedMeta = useRef("");
   const [items, setItems] = useState([]);
@@ -399,6 +410,7 @@ export default function RoomsTab({ active, flushRef }) {
   const [selectedName, setSelectedName] = useState("");
   const [detail, setDetail] = useState(null);
   const [draft, setDraft] = useState(null);
+  const zUp = draft?.upAxis === "+Z";
   const [loading, setLoading] = useState(true);
   const [detailLoading, setDetailLoading] = useState(false);
   const [loadError, setLoadError] = useState("");
@@ -414,7 +426,8 @@ export default function RoomsTab({ active, flushRef }) {
   const [selectedInstanceIds, setSelectedInstanceIds] = useState([]);
   const [selectedAssetName, setSelectedAssetName] = useState("");
   const [selectedAssetIds, setSelectedAssetIds] = useState([]);
-  const [placementObjectName, setPlacementObjectName] = useState("");
+  const [placementObject, setPlacementObjectName] = useState("");
+  const placementObjectName=projection ? "" : placementObject;
   const [objectItems, setObjectItems] = useState([]);
   const [paletteSearch, setPaletteSearch] = useState("");
   const [objectFolders, setObjectFolders] = useState([]);
@@ -435,7 +448,7 @@ export default function RoomsTab({ active, flushRef }) {
   const [sequenceItems, setSequenceItems] = useState([]);
   const [assetFilter, setAssetFilter] = useState("sprites");
   const [selectedPaletteAsset, setSelectedPaletteAsset] = useState(null);
-  const placementSpriteName = selectedPaletteAsset?.name || "";
+  const placementSpriteName = projection ? "" : selectedPaletteAsset?.name || "";
   const [resourcePaletteCollapsed, setResourcePaletteCollapsed] = useState(false);
   const [instanceOrderPanelOpen, setInstanceOrderPanelOpen] = useState(() => {
     try {
@@ -635,8 +648,9 @@ export default function RoomsTab({ active, flushRef }) {
     ?.flatMap((layer) => Array.isArray(layer.instances) ? layer.instances : [])
     ?.find((instance) => instance.name === selectedInstanceName) || null;
   const layer3d = selectedLayer?.resourceType === "GMRInstanceLayer" && draft.layer3dNames.includes(selectedLayer.name);
-  const needsModels = useMemo(() => view3d || !!draft?.layer3dNames.length ||
-    !!draft?.layers.some(layer => layer.instances?.some(isSpatial)), [view3d, draft?.layer3dNames, draft?.layers]);
+  const hasSpatialRoom = useMemo(() => !!draft?.layer3dNames.length ||
+    !!draft?.layers.some(layer => layer.instances?.some(isSpatial)), [draft?.layer3dNames, draft?.layers]);
+  const needsModels = view3d || hasSpatialRoom;
   useEffect(()=>{ setPlacement3d(null); },[selectedLayerUid,layer3d]);
   const selectedGraphics = useMemo(() => (draft?.layers ?? [])
     .filter(layer => layer.resourceType === "GMRAssetLayer" && layer.visible !== false)
@@ -644,7 +658,7 @@ export default function RoomsTab({ active, flushRef }) {
       .map(asset => ({ asset, locked: layer.hierarchyFrozen }))), [draft?.layers, selectedAssetSet]);
   const selectedAsset = selectedGraphics.find(({ asset }) => asset.name === selectedAssetName)?.asset;
   const assetLocked = selectedGraphics.some(item => item.locked);
-  const canTransformAssets = selectedGraphics.length > 0 && !assetLocked && !selectedGraphics.some(item => item.asset.frozen);
+  const canTransformAssets = !projection && selectedGraphics.length > 0 && !assetLocked && !selectedGraphics.some(item => item.asset.frozen);
   const inspectorVisible = selectedInstanceIds.length > 0
     || Boolean(selectedInstanceName)
     || selectedAssetIds.length > 0
@@ -677,6 +691,22 @@ export default function RoomsTab({ active, flushRef }) {
       if (version === listVersion.current) setLoading(false);
     }
   }, []);
+
+  useEffect(()=>{
+    const onAxisChanged = event => {
+      const upAxis = event?.detail?.upAxis;
+      if (upAxis !== "+Z" && upAxis !== "-Y") return;
+      setDraft(prev => {
+        if (!prev) return prev;
+        const next = { ...prev, upAxis, floorPlane: upAxis === "+Z" ? "XY" : "XZ" };
+        draftRef.current = next;
+        return next;
+      });
+      setBuildRevision(n => n + 1);
+    };
+    window.addEventListener("gma-up-axis-changed", onAxisChanged);
+    return () => window.removeEventListener("gma-up-axis-changed", onAxisChanged);
+  },[]);
 
   useEffect(()=>{
     if (!active || !needsModels) return;
@@ -890,7 +920,9 @@ export default function RoomsTab({ active, flushRef }) {
         if (request !== detailRequestRef.current) return;
         const nextDraft = {
           layer3dNames: meta.layer3dNames,
-          floorPlane: meta.floorPlane ?? "XZ",
+          upAxis: meta.upAxis,
+          floorPlane: meta.floorPlane ?? (meta.upAxis === "+Z" ? "XY" : "XZ"),
+          instanceTransforms: meta.instanceTransforms ?? {},
           roomSettings: {
             Width: Math.max(1, Number(data.roomSettings?.Width ?? 1366) || 1366),
             Height: Math.max(1, Number(data.roomSettings?.Height ?? 768) || 768),
@@ -1050,7 +1082,7 @@ export default function RoomsTab({ active, flushRef }) {
                   x: finiteNumber(gizmo.startX),
                   y: finiteNumber(gizmo.startY),
                   rotation: nextRotation
-                },plane);
+                },plane,zUp);
               }
               const rotationRad = -nextRotation * Math.PI / 180;
               const cos = Math.cos(rotationRad);
@@ -1063,7 +1095,7 @@ export default function RoomsTab({ active, flushRef }) {
                 x: finiteNumber(gizmo.centerWorldX) - rotCenterX,
                 y: finiteNumber(gizmo.centerWorldY) - rotCenterY,
                 rotation: nextRotation
-              },plane);
+              },plane,zUp);
             })()
           : instance)
         : layer.instances
@@ -1201,7 +1233,7 @@ export default function RoomsTab({ active, flushRef }) {
                 y: pivotY + (finiteNumber(initial.y) - pivotY) * factorY,
                 scaleX: finiteNumber(initial.scaleX, 1) * factorX,
                 scaleY: finiteNumber(initial.scaleY, 1) * factorY
-              },plane);
+              },plane,zUp);
             })
           : layer.instances
       }));
@@ -1228,7 +1260,7 @@ export default function RoomsTab({ active, flushRef }) {
               y: result.newY,
               scaleX: result.nextScaleX,
               scaleY: result.nextScaleY
-            },plane)
+            },plane,zUp)
           : instance)
         : layer.instances
     }));
@@ -1324,7 +1356,7 @@ export default function RoomsTab({ active, flushRef }) {
         const activeTileLayer = draftRef.current?.layers?.find((layer) => (
           selectedLayerUid ? layer[layerKey] === selectedLayerUid : layer.name === selectedLayerName
         )) || draftRef.current?.layers?.find((layer) => layer.name === selectedLayerName);
-        if (!view3d && !event.ctrlKey && !event.metaKey && activeTileLayer?.resourceType === "GMRTileLayer") {
+        if (roomView==="XY" && !event.ctrlKey && !event.metaKey && activeTileLayer?.resourceType === "GMRTileLayer") {
           if (key === "b") {
             event.preventDefault();
             setTileTool("brush");
@@ -1362,6 +1394,12 @@ export default function RoomsTab({ active, flushRef }) {
         if ((event.ctrlKey || event.metaKey) && key === "y") {
           event.preventDefault();
           redoRoom();
+          return;
+        }
+        if (projection && (selectedAssetName || selectedAssetIds.length || activeTileLayer?.resourceType === "GMRAssetLayer")
+            && (event.ctrlKey || event.metaKey) && ["c","v","d","arrowup","arrowdown"].includes(key)) {
+          event.preventDefault();
+          showNotice("2D 에셋은 2D XY 보기에서 편집하세요.");
           return;
         }
         if ((event.ctrlKey || event.metaKey) && key === "c") {
@@ -1430,7 +1468,8 @@ export default function RoomsTab({ active, flushRef }) {
         if (isEditableTarget) return;
         if (selectedAssetIds.length || selectedAssetName) {
           event.preventDefault();
-          deleteSelectedAssets();
+          if (projection) showNotice("2D 에셋은 2D XY 보기에서 편집하세요.");
+          else deleteSelectedAssets();
           return;
         }
         if (!selectedInstanceIds.length && !selectedInstanceName) return;
@@ -1492,7 +1531,7 @@ export default function RoomsTab({ active, flushRef }) {
       setHoverScreen(null);
       setPlacementTransformHover(false);
     };
-  }, [active, view3d, undoStack, redoStack, assetLocked, snapEnabled, saveRoomNow, selectedInstanceName, selectedInstanceIds, selectedAssetName, selectedAssetIds, creationCodeModal, gridSettings.gridX, gridSettings.gridY, selectedLayerName, selectedLayerUid, roomSettingsOpen, gridSettingsOpen, layerMenuOpen, placementObjectName, placementSpriteName]);
+  }, [active, roomView, undoStack, redoStack, assetLocked, snapEnabled, saveRoomNow, selectedInstanceName, selectedInstanceIds, selectedAssetName, selectedAssetIds, creationCodeModal, gridSettings.gridX, gridSettings.gridY, selectedLayerName, selectedLayerUid, roomSettingsOpen, gridSettingsOpen, layerMenuOpen, placementObjectName, placementSpriteName]);
 
   useTabEffect(() => {
     const stopCanvasInteractions = (event) => {
@@ -1855,12 +1894,24 @@ export default function RoomsTab({ active, flushRef }) {
     });
   };
 
-  const getSelectedInstanceRecords = () => {
-    const current = draftRef.current;
-    if (!current) return [];
+  const editableInstanceNames = () => {
     const names = selectedInstanceIds.length
       ? new Set(selectedInstanceIds)
       : (selectedInstanceName ? new Set([selectedInstanceName]) : new Set());
+    if (projection) {
+      for (const layer of draftRef.current?.layers ?? []) {
+        for (const instance of layer.instances ?? []) {
+          if (!isSpatial(instance)) names.delete(instance.name);
+        }
+      }
+    }
+    return names;
+  };
+
+  const getSelectedInstanceRecords = () => {
+    const current = draftRef.current;
+    if (!current) return [];
+    const names = editableInstanceNames();
     return current.layers
       .flatMap((layer) => Array.isArray(layer.instances) ? layer.instances : [])
       .filter((instance) => names.has(instance.name))
@@ -1877,6 +1928,7 @@ export default function RoomsTab({ active, flushRef }) {
   const duplicateOrPasteInstances = (paste = false) => {
     const source = paste ? instanceClipboardRef.current : getSelectedInstanceRecords();
     if (!source.length) return;
+    if (projection && !source.every(isSpatial)) return showNotice("2D 인스턴스는 2D XY 보기에서 붙여넣으세요.");
     const current = draftRef.current;
     const activeLayer = current?.layers?.find((layer) => layer.name === selectedLayerName);
     if (!activeLayer || activeLayer.hierarchyFrozen || activeLayer.resourceType !== "GMRInstanceLayer") {
@@ -1889,17 +1941,17 @@ export default function RoomsTab({ active, flushRef }) {
       const layer = next.layers.find((entry) => entry.name === selectedLayerName);
       if (!layer || layer.resourceType !== "GMRInstanceLayer") return;
       layer.instances = Array.isArray(layer.instances) ? layer.instances : [];
-      const offsetX = paste ? gridSettings.gridX : gridSettings.gridX;
-      const offsetY = paste ? gridSettings.gridY : gridSettings.gridY;
       const createdNames = [];
       source.forEach((record) => {
         const name = uniqueInstanceName(names);
         names.add(name);
-        const copy = clone(record);
+        const pose = planePose(record,plane,zUp);
+        const copy = patchPlane(clone(record),{
+          x: finiteNumber(pose.x) + gridSettings.gridX,
+          y: finiteNumber(pose.y) + gridSettings.gridY
+        },plane,zUp);
         copy.name = name;
         copy["%Name"] = name;
-        copy.x = finiteNumber(copy.x) + offsetX;
-        copy.y = finiteNumber(copy.y) + offsetY;
         delete copy.creationCode;
         copy.hasCreationCode = false;
         layer.instances.push(copy);
@@ -1911,9 +1963,7 @@ export default function RoomsTab({ active, flushRef }) {
   };
 
   const deleteSelectedInstances = () => {
-    const names = selectedInstanceIds.length
-      ? new Set(selectedInstanceIds)
-      : (selectedInstanceName ? new Set([selectedInstanceName]) : new Set());
+    const names = editableInstanceNames();
     if (!names.size) return;
     commitDraftMutation((next) => {
       next.layers = next.layers.map((layer) => layer.resourceType !== "GMRInstanceLayer" ? layer : ({
@@ -2261,9 +2311,7 @@ export default function RoomsTab({ active, flushRef }) {
   };
 
   const reorderSelectedInstances = (direction) => {
-    const names = selectedInstanceIds.length
-      ? new Set(selectedInstanceIds)
-      : (selectedInstanceName ? new Set([selectedInstanceName]) : new Set());
+    const names = editableInstanceNames();
     if (!names.size) return;
     commitDraftMutation((next) => {
       next.layers = next.layers.map((layer) => {
@@ -2474,7 +2522,18 @@ export default function RoomsTab({ active, flushRef }) {
     canvasSizeRef.current = canvasSize;
   }, [canvasSize]);
 
-  const plane=draft?.floorPlane==="XZ"?"XZ":"XY";
+  useEffect(()=>{
+    planeViews.current.clear();
+    setRoomView("XY");
+  },[selectedName]);
+  const switchRoomView=next=>{
+    if (roomView===next || gizmoRef.current || dragRef.current || paintRef.current || marqueeRef.current || panRef.current) return;
+    if (!view3d) planeViews.current.set(plane,{...canvasSize,view:viewRef.current});
+    setRoomView(next);
+    setHoverScreen(null);
+    setGridSettingsOpen(false);
+    setCanvasHoverCursor("default");
+  };
   const planRenderer=useRef(null);
   const hasProps=renderLayers.some(l=>l.instances?.some(i=>isSpatial(i) && i.objectId?.name!==CAMERA));
   useEffect(()=>{
@@ -2482,26 +2541,27 @@ export default function RoomsTab({ active, flushRef }) {
     let disposed=false;
     import("./room3d/planRenderer").then(({createPlanRenderer})=>{
       if (disposed) return;
-      planRenderer.current=createPlanRenderer(requestPreview,showNotice);
+      planRenderer.current=createPlanRenderer(requestPreview,showNotice,zUp);
       requestPreview();
     }).catch(()=>{if (!disposed) showNotice("3D 미리보기 로드 실패 · 경계로 표시합니다.");});
     return ()=>{disposed=true;planRenderer.current?.dispose();planRenderer.current=null;};
-  },[active,view3d,hasProps,selectedName,showNotice]);
+  },[active,view3d,hasProps,zUp,selectedName,showNotice]);
 
   const fitRoom = useCallback(() => {
     if (!draft) return;
     const width = Number(draft.roomSettings?.Width) || 1366;
     const height = Number(draft.roomSettings?.Height) || 768;
-    let minX=0,minY=0,maxX=width,maxY=height;
+    let minX=0,minY=0,maxX=projection?0:width,maxY=projection?0:height;
     for(const layer of renderLayers) for(const instance of layer.instances??[]) {
       if (!isSpatial(instance)) continue;
       visitBounds(instance,models3d,(x,y,z)=>{
-        const v=plane==="XZ"?-z:y;
-        minX=Math.min(minX,x); minY=Math.min(minY,v);
-        maxX=Math.max(maxX,x); maxY=Math.max(maxY,v);
-      });
+        const point=projectPoint(x,y,z,plane,zUp);
+        minX=Math.min(minX,point.x); minY=Math.min(minY,point.y);
+        maxX=Math.max(maxX,point.x); maxY=Math.max(maxY,point.y);
+      },zUp);
     }
-    const zoom = Math.max(0.001,Math.min((canvasSize.width-40)/(maxX-minX),(canvasSize.height-40)/(maxY-minY)));
+    if (maxX===minX && maxY===minY) {maxX=width;maxY=height;}
+    const zoom = Math.max(0.001,Math.min(8,(canvasSize.width-40)/Math.max(1,maxX-minX),(canvasSize.height-40)/Math.max(1,maxY-minY)));
     const nextView = { x:(minX+maxX)/2,y:(minY+maxY)/2,zoom };
     viewRef.current = nextView;
     setView(nextView);
@@ -2607,12 +2667,13 @@ export default function RoomsTab({ active, flushRef }) {
     const roomWidth = width * view.zoom;
     const roomHeight = height * view.zoom;
     ctx.fillStyle = "#252525";
-    ctx.fillRect(topLeft.x, topLeft.y, roomWidth, roomHeight);
+    if (!projection) ctx.fillRect(topLeft.x, topLeft.y, roomWidth, roomHeight);
 
     const objectByName = new Map(objectItems.map((object) => [object.name, object]));
     planRenderer.current?.retain(currentLayers);
     const hovered=hasProps && hoverScreen ? findInstanceAtWorld(screenToWorld(hoverScreen.x,hoverScreen.y))?.instance : null;
     for (const source of renderLayers) {
+      if (projection && source.resourceType!=="GMRInstanceLayer") continue;
       const layer = preview?.draft ? currentLayers.find(item => item[layerKey] === source[layerKey]) ?? source : source;
       if (layer.resourceType === "GMREffectLayer" && previewFx) {
         drawRoomEffect(ctx, layer, fxScratch, topLeft, roomWidth, roomHeight, view.zoom);
@@ -2628,11 +2689,12 @@ export default function RoomsTab({ active, flushRef }) {
         const loaded=planRenderer.current?.draw(ctx,layer,models3d,spriteItems,plane,view,cssWidth,cssHeight,dpr);
         for (const instance of layer.instances) {
           if (isSpatial(instance)) {
-            const pose=planePose(instance,plane);
+            const pose=planePose(instance,plane,zUp);
             drawSpatial(ctx,instance,models3d,worldToScreen(pose.x,pose.y),view.zoom,plane,loaded?.has(instance.name),
-              hovered?.name===instance.name || selectedInstanceName===instance.name);
+              hovered?.name===instance.name || selectedInstanceName===instance.name,zUp);
             continue;
           }
+          if (projection) continue;
           const objectName = instance.objectId?.name || "";
           const objectItem = objectByName.get(objectName);
           const spriteName = objectItem?.spriteName || null;
@@ -2691,36 +2753,38 @@ export default function RoomsTab({ active, flushRef }) {
     if (gridSettings.visible) {
       ctx.save();
       ctx.beginPath();
-      ctx.rect(topLeft.x, topLeft.y, roomWidth, roomHeight);
+      if (projection) ctx.rect(0,0,cssWidth,cssHeight);
+      else ctx.rect(topLeft.x, topLeft.y, roomWidth, roomHeight);
       ctx.clip();
       ctx.strokeStyle = gridSettings.gridColor;
-      ctx.globalAlpha = gridSettings.gridOpacity;
+      ctx.globalAlpha = gridSettings.gridOpacity * (projection ? 0.4 : 1);
       ctx.lineWidth = 1;
 
       let effectiveGridX = Math.max(1, gridSettings.gridX);
       let effectiveGridY = Math.max(1, gridSettings.gridY);
-      while (effectiveGridX * view.zoom < 4) effectiveGridX *= 2;
-      while (effectiveGridY * view.zoom < 4) effectiveGridY *= 2;
+      const minSpacing = projection ? 16 : 4;
+      while (effectiveGridX * view.zoom < minSpacing) effectiveGridX *= 2;
+      while (effectiveGridY * view.zoom < minSpacing) effectiveGridY *= 2;
 
       const visibleMin = screenToWorld(0, 0);
       const visibleMax = screenToWorld(cssWidth, cssHeight);
-      const minWorldX = Math.max(0, visibleMin.x);
-      const maxWorldX = Math.min(width, visibleMax.x);
-      const minWorldY = Math.max(0, visibleMin.y);
-      const maxWorldY = Math.min(height, visibleMax.y);
+      const minWorldX = projection ? visibleMin.x : Math.max(0, visibleMin.x);
+      const maxWorldX = projection ? visibleMax.x : Math.min(width, visibleMax.x);
+      const minWorldY = projection ? visibleMin.y : Math.max(0, visibleMin.y);
+      const maxWorldY = projection ? visibleMax.y : Math.min(height, visibleMax.y);
 
       for (let x = Math.ceil(minWorldX / effectiveGridX) * effectiveGridX; x <= maxWorldX; x += effectiveGridX) {
         const screenX = Math.floor(worldToScreen(x, 0).x) + 0.5;
         ctx.beginPath();
-        ctx.moveTo(screenX, topLeft.y);
-        ctx.lineTo(screenX, topLeft.y + roomHeight);
+        ctx.moveTo(screenX, 0);
+        ctx.lineTo(screenX, cssHeight);
         ctx.stroke();
       }
       for (let y = Math.ceil(minWorldY / effectiveGridY) * effectiveGridY; y <= maxWorldY; y += effectiveGridY) {
         const screenY = Math.floor(worldToScreen(0, y).y) + 0.5;
         ctx.beginPath();
-        ctx.moveTo(topLeft.x, screenY);
-        ctx.lineTo(topLeft.x + roomWidth, screenY);
+        ctx.moveTo(0, screenY);
+        ctx.lineTo(cssWidth, screenY);
         ctx.stroke();
       }
       ctx.restore();
@@ -2746,7 +2810,7 @@ export default function RoomsTab({ active, flushRef }) {
       ctx.restore();
     }
 
-    for (const { asset } of selectedGraphics) {
+    for (const { asset } of projection ? [] : selectedGraphics) {
       const geometry = getSelectedAssetGeometry(displayAsset(asset));
       if (!geometry) continue;
       ctx.save();
@@ -3089,7 +3153,7 @@ export default function RoomsTab({ active, flushRef }) {
       }
     }
 
-    const activeTilePreviewLayer = selectedLayer?.resourceType === "GMRTileLayer"
+    const activeTilePreviewLayer = !projection && selectedLayer?.resourceType === "GMRTileLayer"
       && selectedLayer.visible !== false
       && selectedLayer.hierarchyFrozen !== true
       ? selectedLayer
@@ -3317,7 +3381,7 @@ export default function RoomsTab({ active, flushRef }) {
     ctx.save();
     ctx.strokeStyle = "#EFEFEF";
     ctx.lineWidth = 2;
-    ctx.strokeRect(topLeft.x, topLeft.y, roomWidth, roomHeight);
+    if (!projection) ctx.strokeRect(topLeft.x, topLeft.y, roomWidth, roomHeight);
     ctx.restore();
   }, [
     active, view3d, models3d, spriteItems, plane, renderLayers, resources.revision, selectedPaletteAsset, previewFx, previewRevision,
@@ -3328,9 +3392,13 @@ export default function RoomsTab({ active, flushRef }) {
   ]);
 
   useTabEffect(() => {
-    if (!draft || canvasSize.width <= 1 || canvasSize.height <= 1) return;
-    fitRoom();
-  }, [active,selectedName,Boolean(draft),canvasSize.width,canvasSize.height,plane,hasProps,models3d.size>0]);
+    if (view3d || !draft || canvasSize.width <= 1 || canvasSize.height <= 1) return;
+    const saved=planeViews.current.get(plane);
+    if (saved && saved.width===canvasSize.width && saved.height===canvasSize.height) {
+      viewRef.current=saved.view;
+      setView(saved.view);
+    } else fitRoom();
+  }, [active,selectedName,Boolean(draft),canvasSize.width,canvasSize.height,roomView,hasProps,models3d.size>0]);
 
   const getCanvasWorld = (event) => {
     const rect = canvasRef.current?.getBoundingClientRect();
@@ -3378,7 +3446,7 @@ export default function RoomsTab({ active, flushRef }) {
       instance.objectId?.name === objectName
       && finiteNumber(instance.x) === x
       && finiteNumber(instance.y) === y
-      && (z === undefined || valuesOf(instance).z === z)
+      && (z === undefined || (isSpatial(instance) ? valuesOf(instance,zUp).z : (nextDraft.instanceTransforms?.[instance.name]?.z ?? 0)) === z)
     );
     if (existing) return false;
     const names = new Set();
@@ -3448,11 +3516,12 @@ export default function RoomsTab({ active, flushRef }) {
     for (const layer of [...selectableLayers].reverse()) {
       if (!Array.isArray(layer.instances)) continue;
       for (const instance of [...layer.instances].reverse()) {
+        if (projection && !isSpatial(instance)) continue;
         const objectName = instance.objectId?.name || "";
         const spriteName = objectByName.get(objectName)?.spriteName;
         const spriteMeta = spriteName ? getSpriteMetadata(spriteName) : null;
-        const metrics = isSpatial(instance) ? footprint(instance,models3d,plane) : getSpriteTransformMetrics(spriteMeta, 32, 32);
-        const pose = planePose(instance,plane);
+        const metrics = isSpatial(instance) ? footprint(instance,models3d,plane,zUp) : getSpriteTransformMetrics(spriteMeta, 32, 32);
+        const pose = planePose(instance,plane,zUp);
         const origin = { x: metrics.xorigin, y: metrics.yorigin };
         const width = metrics.width;
         const height = metrics.height;
@@ -3481,12 +3550,12 @@ export default function RoomsTab({ active, flushRef }) {
   };
 
   const getSelectedInstanceGeometry = (instance) => {
-    if (!instance) return null;
+    if (!instance || (projection && !isSpatial(instance))) return null;
     const objectName = instance.objectId?.name || "";
     const spriteName = objectItems.find((object) => object.name === objectName)?.spriteName || null;
     const spriteMeta = spriteName ? getSpriteMetadata(spriteName) : null;
-    const metrics = isSpatial(instance) ? footprint(instance,models3d,plane) : getSpriteTransformMetrics(spriteMeta, 32, 32);
-    instance = planePose(instance,plane);
+    const metrics = isSpatial(instance) ? footprint(instance,models3d,plane,zUp) : getSpriteTransformMetrics(spriteMeta, 32, 32);
+    instance = planePose(instance,plane,zUp);
     const origin = { x: metrics.xorigin, y: metrics.yorigin };
     const width = metrics.width;
     const height = metrics.height;
@@ -3638,7 +3707,7 @@ export default function RoomsTab({ active, flushRef }) {
   };
 
   const findAssetAtWorld = (world) => {
-    if (!draft) return null;
+    if (!draft || projection) return null;
     const selectableLayers = autoSelectInstances
       ? renderLayers.filter((layer) =>
           layer.resourceType === "GMRAssetLayer"
@@ -3674,7 +3743,7 @@ export default function RoomsTab({ active, flushRef }) {
     if (!current || selectedInstanceSet.size < 2) return null;
     const records = current.layers
       .flatMap((layer) => Array.isArray(layer.instances) ? layer.instances : [])
-      .filter((instance) => selectedInstanceSet.has(instance.name));
+      .filter((instance) => selectedInstanceSet.has(instance.name) && (!projection || isSpatial(instance)));
     if (records.length < 2) return null;
     let minWorldX = Infinity;
     let minWorldY = Infinity;
@@ -4041,21 +4110,30 @@ export default function RoomsTab({ active, flushRef }) {
     if (!layer3d || !placement3d) return;
     if (selectedLayer.hierarchyFrozen || selectedLayer.visible === false) return showNotice("표시된 잠금 해제 레이어를 선택하세요.");
     const snapped = snapWorld(onFloor ? {x:point.x,y:-point.z} : point,free);
-    const x = snapped.x, y = onFloor ? 0 : snapped.y;
-    const z = onFloor ? -snapped.y : placement3d.camera ? -256 : 0;
+    const {x,y,z}=placementOnPlane(snapped,onFloor?"XZ":plane,placement3d.camera,zUp);
     const next = placementDraft(selectedLayerName);
-    const object = placement3d.camera ? CAMERA : PROP;
+    const object = placement3d.object || (placement3d.camera ? CAMERA : PROP);
     if (!addPlacementInstance(next,x,y,object,selectedLayerName,z)) return showNotice("이 위치에 이미 배치되어 있습니다.");
     const layer = next.layers.find(l=>l.name===selectedLayerName);
     const instance = layer.instances.pop();
-    const values = valuesOf(instance);
-    values.z=z;
-    if (object===PROP) {
-      values.model=placement3d.model;
-      const col=models3d.get(placement3d.model)?.collision;
-      if (col) values.collider=col.enabled===false?"none":(col.mode==="mesh"?"mesh":"aabb");
+    let placed = instance;
+    if (placement3d.object) {
+      if (z !== 0) {
+        next.instanceTransforms = {
+          ...(next.instanceTransforms ?? {}),
+          [placed.name]: { z, rotX: 0, rotY: 0, scaleZ: 1 }
+        };
+      }
+    } else {
+      const values = valuesOf(instance,zUp);
+      values.z=z;
+      if (object===PROP) {
+        values.model=placement3d.model;
+        const col=models3d.get(placement3d.model)?.collision;
+        if (col) values.collider=col.enabled===false?"none":(col.mode==="mesh"?"mesh":"aabb");
+      }
+      placed = patchSpatial(instance,values,true,zUp);
     }
-    const placed = patchSpatial(instance,values,true);
     layer.instances.push(placed);
     commitDraft(next);
     setPlacement3d(null);
@@ -4086,7 +4164,47 @@ export default function RoomsTab({ active, flushRef }) {
     const layer = before.layers.find(l=>l.instances?.some(i=>i.name===name));
     const instance = layer?.instances.find(i=>i.name===name);
     if (!instance || instance.frozen || layer.hierarchyFrozen) return;
-    const changed = patchSpatial(instance,patch);
+    if (!isSpatial(instance)) {
+      const directKeys = new Set(["x","y","scaleX","scaleY","rotation"]);
+      const extraKeys = new Set(["z","rotX","rotY","scaleZ"]);
+      const nextInstance = { ...instance };
+      let instanceChanged = false;
+      const prevTransforms = before.instanceTransforms ?? {};
+      const prevExtra = prevTransforms[name] ?? { z: 0, rotX: 0, rotY: 0, scaleZ: 1 };
+      const nextExtra = {
+        z: Number.isFinite(Number(prevExtra.z)) ? Number(prevExtra.z) : 0,
+        rotX: Number.isFinite(Number(prevExtra.rotX)) ? Number(prevExtra.rotX) : 0,
+        rotY: Number.isFinite(Number(prevExtra.rotY)) ? Number(prevExtra.rotY) : 0,
+        scaleZ: Number.isFinite(Number(prevExtra.scaleZ)) ? Number(prevExtra.scaleZ) : 1
+      };
+      let extraChanged = false;
+      for (const [key, value] of Object.entries(patch)) {
+        if (typeof value === "number" && !Number.isFinite(value)) continue;
+        if (directKeys.has(key) && nextInstance[key] !== value) {
+          nextInstance[key] = value;
+          instanceChanged = true;
+        } else if (extraKeys.has(key) && nextExtra[key] !== value) {
+          nextExtra[key] = value;
+          extraChanged = true;
+        }
+      }
+      if (!instanceChanged && !extraChanged) return;
+      let nextTransforms = prevTransforms;
+      if (extraChanged) {
+        nextTransforms = { ...prevTransforms };
+        if (nextExtra.z === 0 && nextExtra.rotX === 0 && nextExtra.rotY === 0 && nextExtra.scaleZ === 1) {
+          delete nextTransforms[name];
+        } else {
+          nextTransforms[name] = nextExtra;
+        }
+      }
+      const nextLayers = instanceChanged
+        ? before.layers.map(l => l === layer ? { ...layer, instances: layer.instances.map(i => i === instance ? nextInstance : i) } : l)
+        : before.layers;
+      commitDraft({ ...before, layers: nextLayers, instanceTransforms: nextTransforms });
+      return;
+    }
+    const changed = patchSpatial(instance,patch,false,zUp);
     if (changed === instance) return;
     const updated = {...layer,instances:layer.instances.map(i=>i===instance ? changed : i)};
     commitDraft({...before,layers:before.layers.map(l=>l===layer ? updated : l)});
@@ -4114,13 +4232,13 @@ export default function RoomsTab({ active, flushRef }) {
     }
     if (layer3d && placement3d && event.button === 0) {
       event.preventDefault();
-      placeSpatial(plane==="XZ"?{x:point.x,z:-point.y}:point,event.ctrlKey || event.altKey,plane==="XZ");
+      placeSpatial(point,event.ctrlKey || event.altKey);
       return;
     }
     const activeTileLayer = draft.layers.find((layer) => (
       selectedLayerUid ? layer[layerKey] === selectedLayerUid : layer.name === selectedLayerName
     )) || draft.layers.find((layer) => layer.name === selectedLayerName);
-    if (activeTileLayer?.resourceType === "GMRTileLayer"
+    if (!projection && activeTileLayer?.resourceType === "GMRTileLayer"
       && activeTileLayer.visible !== false
       && activeTileLayer.hierarchyFrozen !== true
       && !placementObjectName) {
@@ -4197,7 +4315,7 @@ export default function RoomsTab({ active, flushRef }) {
       placeAsset(point, event);
       return;
     }
-    if (selectedAssetSet.size >= 1) {
+    if (!projection && selectedAssetSet.size >= 1) {
       const rect = event.currentTarget.getBoundingClientRect();
       const screen = { x: event.clientX - rect.left, y: event.clientY - rect.top };
       const hit = findAssetTransformHit(screen, point);
@@ -4395,7 +4513,7 @@ export default function RoomsTab({ active, flushRef }) {
         const startPositions = new Map();
         const startStates = new Map();
         union.records.forEach((instance) => {
-          instance=planePose(instance,plane);
+          instance=planePose(instance,plane,zUp);
           const x = finiteNumber(instance.x);
           const y = finiteNumber(instance.y);
           startPositions.set(instance.name, { x, y });
@@ -4542,7 +4660,7 @@ export default function RoomsTab({ active, flushRef }) {
               before: draftRef.current,
               startWorld: point,
               baseWorld: geometry.baseWorld,
-              initX: finiteNumber(selectedInstance.x),
+              initX: geometry.baseWorld.x,
               initY: geometry.baseWorld.y,
               initScaleX: geometry.scaleX,
               initScaleY: geometry.scaleY,
@@ -4598,7 +4716,7 @@ export default function RoomsTab({ active, flushRef }) {
               startWorld: point,
               lastWorld: point,
               baseWorld: geometry.baseWorld,
-              startX: finiteNumber(selectedInstance.x),
+              startX: geometry.baseWorld.x,
               startY: geometry.baseWorld.y,
               startScaleX: geometry.scaleX,
               startScaleY: geometry.scaleY,
@@ -4627,7 +4745,7 @@ export default function RoomsTab({ active, flushRef }) {
           }
           if (hit.type === "move") {
             const startPositions = new Map([[selectedInstanceName, {
-              x: finiteNumber(selectedInstance.x),
+              x: geometry.baseWorld.x,
               y: geometry.baseWorld.y
             }]]);
             dragRef.current = {
@@ -4636,7 +4754,7 @@ export default function RoomsTab({ active, flushRef }) {
               names: [selectedInstanceName],
               startPositions,
               before: draftRef.current,
-              offsetX: point.x - finiteNumber(selectedInstance.x),
+              offsetX: point.x - geometry.baseWorld.x,
               offsetY: point.y - geometry.baseWorld.y
             };
             event.currentTarget.setPointerCapture?.(event.pointerId);
@@ -4761,11 +4879,9 @@ export default function RoomsTab({ active, flushRef }) {
         : [hit.instance.name];
       const startPositions = new Map();
       draft.layers.forEach((layer) => (layer.instances || []).forEach((instance) => {
-        if (names.includes(instance.name)) {
-          startPositions.set(instance.name, {
-            x: finiteNumber(instance.x),
-            y: planePose(instance,plane).y
-          });
+        if (names.includes(instance.name) && (!projection || isSpatial(instance))) {
+          const pose=planePose(instance,plane,zUp);
+          startPositions.set(instance.name, {x:finiteNumber(pose.x),y:finiteNumber(pose.y)});
         }
       }));
       dragRef.current = {
@@ -4774,8 +4890,8 @@ export default function RoomsTab({ active, flushRef }) {
         names,
         startPositions,
         before: draftRef.current,
-        offsetX: point.x - finiteNumber(hit.instance.x),
-        offsetY: point.y - planePose(hit.instance,plane).y
+        offsetX: point.x - finiteNumber(planePose(hit.instance,plane,zUp).x),
+        offsetY: point.y - planePose(hit.instance,plane,zUp).y
       };
       event.currentTarget.setPointerCapture?.(event.pointerId);
     } else {
@@ -5030,7 +5146,7 @@ export default function RoomsTab({ active, flushRef }) {
                     y: pivotWorldY + (finiteNumber(initial.y) - pivotWorldY) * factorY,
                     scaleX: finiteNumber(initial.scaleX, 1) * factorX,
                     scaleY: finiteNumber(initial.scaleY, 1) * factorY
-                  },plane);
+                  },plane,zUp);
                 })
               : layer.instances
           }));
@@ -5089,7 +5205,7 @@ export default function RoomsTab({ active, flushRef }) {
                     x: centerWorldX + dx * cos - dy * sin,
                     y: centerWorldY + dx * sin + dy * cos,
                     rotation: finiteNumber(initial.rotation, 0) - deltaDegrees
-                  },plane);
+                  },plane,zUp);
                 })
               : layer.instances
           }));
@@ -5177,7 +5293,7 @@ export default function RoomsTab({ active, flushRef }) {
                     y: result.newY,
                     scaleX: result.nextScaleX,
                     scaleY: result.nextScaleY
-                  },plane)
+                  },plane,zUp)
                 : instance)
               : layer.instances
           }));
@@ -5233,7 +5349,7 @@ export default function RoomsTab({ active, flushRef }) {
                         x: finiteNumber(gizmo.startX),
                         y: finiteNumber(gizmo.startY),
                         rotation: nextRotation
-                      },plane);
+                      },plane,zUp);
                     }
                     const rotationRad = -nextRotation * Math.PI / 180;
                     const cos = Math.cos(rotationRad);
@@ -5246,7 +5362,7 @@ export default function RoomsTab({ active, flushRef }) {
                       x: finiteNumber(gizmo.centerWorldX, 0) - rotCenterX,
                       y: finiteNumber(gizmo.centerWorldY, 0) - rotCenterY,
                       rotation: nextRotation
-                    },plane);
+                    },plane,zUp);
                   })()
                 : instance)
               : layer.instances
@@ -5307,7 +5423,7 @@ export default function RoomsTab({ active, flushRef }) {
               x: start.x + dx,
               y: start.y + dy
             }, event.ctrlKey).y;
-            return patchPlane(instance,{x,y},plane);
+            return patchPlane(instance,{x,y},plane,zUp);
           })
           : layer.instances
       }));
@@ -5401,7 +5517,7 @@ export default function RoomsTab({ active, flushRef }) {
             if (matches) names.push(instance.name);
           }
         }
-        const assetCandidateLayers = autoSelectInstances
+        const assetCandidateLayers = projection ? [] : autoSelectInstances
           ? (current?.layers || []).filter((layer) =>
               layer.resourceType === "GMRAssetLayer"
               && layer.visible !== false
@@ -6384,10 +6500,14 @@ export default function RoomsTab({ active, flushRef }) {
           {selectedName && draft ? (
             <>
               <header className="flex h-[46px] shrink-0 items-center gap-1 overflow-x-auto border-b border-[#141414] bg-[#292929] px-2">
-                <div className="flex shrink-0 rounded border border-[#494949] bg-[#202020] p-0.5">
-                  {["2D","3D View"].map((text,i)=><button type="button" key={text} aria-pressed={view3d===!!i}
+                <div role="group" aria-label="룸 보기" className="flex shrink-0 rounded border border-[#494949] bg-[#202020] p-0.5">
+                  {[
+                    ["XY","2D",zUp?"GameMaker 룸 · XY 평면도 · 오른쪽 +X, 아래 +Y":"GameMaker 룸 · XY 정면도 · 오른쪽 +X, 아래 +Y"],
+                    ...(hasSpatialRoom || projection ? zUp ? [["XZ","XZ 정면","오른쪽 +X, 아래 −Z"],["YZ","YZ 측면","오른쪽 +Y, 아래 −Z"]] : [["XZ","XZ 평면","위에서 보기 · 오른쪽 +X, 아래 −Z"],["YZ","YZ 측면","옆에서 보기 · 오른쪽 −Z, 아래 +Y"]] : []),
+                    ["3D","3D View","3D 원근 보기"]
+                  ].map(([id,text,title])=><button type="button" key={id} aria-pressed={roomView===id} title={title}
                     className="whitespace-nowrap rounded px-2 py-1.5 text-[11px] text-[#bbb] aria-pressed:bg-[#2b5943] aria-pressed:text-[#bef5d3]"
-                    onClick={()=>{ setView3d(!!i);setHoverScreen(null);setGridSettingsOpen(false); }}>{text}</button>)}
+                    onClick={()=>switchRoomView(id)}>{text}{id==="XY" && <span className="ml-1">XY</span>}</button>)}
                 </div>
                 <div className="mr-2 min-w-[120px] shrink-0">
                   <div className="truncate text-[12px] font-bold text-[#EFEFEF]">{selectedName}</div>
@@ -6460,10 +6580,6 @@ export default function RoomsTab({ active, flushRef }) {
                 >
                   <Settings size={12} /> 그리드 설정
                 </button>
-                {!view3d && hasProps && ["XZ","XY"].map(axis=><button key={axis} type="button"
-                  className="secondary-button !h-8 !min-h-8 shrink-0 !px-2 aria-pressed:!border-[#36A364] aria-pressed:!text-[#75D69C]"
-                  aria-pressed={axis===plane} title={axis==="XZ"?"XZ 평면도":"XY 정면도"}
-                  onClick={()=>{if(axis!==plane) commitDraft({...draftRef.current,floorPlane:axis});}}>{axis}</button>)}
                 {!view3d && <><button type="button" onClick={fitRoom} className="secondary-button !h-8 !min-h-8 shrink-0 whitespace-nowrap !px-2"><Crosshair size={12} /> 맞추기</button>
                 <button type="button" onClick={() => {
                   const nextView = { ...viewRef.current, zoom: 1 };
@@ -6489,7 +6605,7 @@ export default function RoomsTab({ active, flushRef }) {
                       blocked={!!creationCodeModal || createOpen} floorLayers={renderLayers} tilesets={tileSetItems}
                       image={getSpriteImage} revision={imageRevision} abgrToCss={abgrToCss}/>
                   </Suspense>}
-                  {!view3d && effects.length > 0 && (
+                  {roomView==="XY" && effects.length > 0 && (
                     <div className="absolute right-2 top-2 z-10 flex max-h-[25%] max-w-[65%] flex-wrap justify-end gap-1 overflow-y-auto text-[10px] text-[#cce9d4]">
                       <label className="flex items-center gap-1 rounded border border-[#4b715b] bg-[#24362df5] px-2 py-1">
                         <input type="checkbox" checked={previewFx} onChange={event => setPreviewFx(event.target.checked)}/>
@@ -6591,6 +6707,9 @@ export default function RoomsTab({ active, flushRef }) {
                       </label>
                     </div>
                   )}
+                  {!view3d && needsModels && <div className="pointer-events-none absolute bottom-2 left-2 rounded bg-[#191919]/90 px-2 py-1 font-mono text-[11px] text-[#b8c8cd]">
+                    {plane==="YZ"?(zUp?"→ +Y":"→ −Z"):"→ +X"}　{plane==="XZ" || (zUp && plane==="YZ")?"↓ −Z":"↓ +Y"}
+                  </div>}
                   {!view3d && selectedLayer?.resourceType === "GMRInstanceLayer" && <div
                     className="absolute left-[10px] top-[10px] z-[20]"
                     onPointerDown={(event) => event.stopPropagation()}
@@ -7026,14 +7145,56 @@ export default function RoomsTab({ active, flushRef }) {
                     </div>
 
                     <div className="min-h-0 flex-1 overflow-y-auto p-2">
-                      {layer3d ? <Palette3D models={models3d} runtime={runtime3d} placement={placement3d}
-                        choose={value=>{setPlacement3d(value);setPlacementObjectName("");}} search={paletteSearch}/> :
+                      {layer3d ? (
+                        <div className="flex flex-col gap-2">
+                          <div className="grid grid-cols-2 gap-1 rounded border border-[#171717] bg-[#1e1e1e] p-0.5">
+                            {[
+                              ["models", "모델"],
+                              ["objects", "오브젝트"]
+                            ].map(([tabId, label]) => (
+                              <button
+                                key={tabId}
+                                type="button"
+                                aria-pressed={palette3dTab === tabId}
+                                onClick={() => setPalette3dTab(tabId)}
+                                className={`h-7 rounded-[2px] text-[10px] font-semibold transition-colors ${palette3dTab === tabId ? "bg-[#30493b] text-[#b6f5ca]" : "text-[#a8a8a8] hover:bg-[#2d2d2d] hover:text-[#e5e5e5]"}`}
+                              >
+                                {label}
+                              </button>
+                            ))}
+                          </div>
+                          {palette3dTab === "models" ? (
+                            <Palette3D models={models3d} runtime={runtime3d} placement={placement3d} upAxis={draft?.upAxis}
+                              choose={value=>{setPlacement3d(value);setPlacementObjectName("");}} search={paletteSearch}/>
+                          ) : (
+                            renderPaletteResourceTree(
+                              objectItems,
+                              objectFolders,
+                              (object) => {
+                                const mappedName = view3d ? objectMappings3d[object.name]?.model : "";
+                                const mappedModel = mappedName ? models3d.get(mappedName) : null;
+                                if (mappedModel?.build) {
+                                  return <ModelPreviewThumb name={mappedName} model={mappedModel} upAxis={draft?.upAxis} size={24} />;
+                                }
+                                return <ObjectThumbnail spriteName={object.spriteName} />;
+                              },
+                              (object) => {
+                                setSelectedPaletteAsset(null);
+                                setPlacementObjectName("");
+                                setPlacement3d((current) => current?.object === object.name ? null : { object: object.name });
+                              },
+                              (object) => placement3d?.object === object.name
+                            )
+                          )}
+                        </div>
+                      ) :
                         selectedLayer?.resourceType === "GMRInstanceLayer" && (
                         renderPaletteResourceTree(
                           objectItems,
                           objectFolders,
                           (object) => <ObjectThumbnail spriteName={object.spriteName} />,
                           (object) => {
+                            if (projection) switchRoomView("XY");
                             setSelectedPaletteAsset(null);
                             setPlacementObjectName((current) => current === object.name ? "" : object.name);
                           },
@@ -7093,6 +7254,7 @@ export default function RoomsTab({ active, flushRef }) {
                             ),
                             (item) => {
                               if (selectedLayer.hierarchyFrozen || !selectedLayer.visible) return showNotice("레이어의 표시와 잠금을 확인하세요.");
+                              if (projection) switchRoomView("XY");
                               setSelectedPaletteAsset({ type: assetFilter, name: item.name });
                               setPlacementObjectName("");
                               setSelectedInstanceIds([]);
@@ -7200,7 +7362,7 @@ export default function RoomsTab({ active, flushRef }) {
                                   {selectedInstance.objectId?.name || selectedInstance.name} · {selectedInstance.name}
                                 </span>
                               </header>
-                              {isSpatial(selectedInstance) ? <SpatialInspector key={selectedInstance.name} instance={selectedInstance}
+                              {isSpatial(selectedInstance) ? <SpatialInspector zUp={zUp} key={selectedInstance.name} instance={selectedInstance}
                                 surfaceReady={runtime3d?.resources.some(r=>r.name===CAMERA && r.installed && r.version>=3)}
                                 colliderReady={runtime3d?.resources.some(r=>r.name===PROP && r.installed && r.version>=4)}
                                 room={draft.roomSettings} view={detail?.viewSettings?.enableViews ? detail.views?.[0] : null}
@@ -7245,6 +7407,53 @@ export default function RoomsTab({ active, flushRef }) {
                                   />
                                 </label>
                               </div>}
+                              {!isSpatial(selectedInstance) && (layer3d || draft?.instanceTransforms?.[selectedInstance.name]) && (() => {
+                                const t = draft?.instanceTransforms?.[selectedInstance.name] ?? { z: 0, rotX: 0, rotY: 0, scaleZ: 1 };
+                                const locked3d = selectedInstance.frozen || selectedLayer?.hierarchyFrozen;
+                                return (
+                                  <div className="mt-2 space-y-1.5 rounded border border-[#3e4f47] bg-[#232b27] p-2">
+                                    <div className="flex items-center justify-between gap-2">
+                                      <span className="text-[10px] font-bold text-[#a5dfcd]">3D 변환 (Z · 회전 · 깊이)</span>
+                                      <button
+                                        type="button"
+                                        className="rounded border border-[#4f645a] bg-[#2c3832] px-1.5 py-0.5 text-[9px] text-[#cce9d4] hover:bg-[#384a41]"
+                                        title="Creation Code에 붙여넣을 z 변수 초기화 코드를 복사합니다"
+                                        onClick={() => {
+                                          const zVal = finiteNumber(t.z, 0);
+                                          void navigator.clipboard?.writeText(`z = ${zVal};`);
+                                          showNotice(`클립보드에 복사됨: z = ${zVal};`);
+                                        }}
+                                      >
+                                        z 코드 복사
+                                      </button>
+                                    </div>
+                                    <div className="grid grid-cols-2 gap-[6px]">
+                                      {[
+                                        ["z", "Z (높이)", 0],
+                                        ["scaleZ", "Scale Z", 1],
+                                        ["rotX", "Rot X", 0],
+                                        ["rotY", "Rot Y", 0]
+                                      ].map(([key, label, fallback]) => (
+                                        <label key={key} className="field-label !text-[9px]">{label}
+                                          <DeferredNumberInput
+                                            className="field !mt-0.5 h-7 !px-1.5"
+                                            disabled={locked3d}
+                                            value={finiteNumber(t[key], fallback)}
+                                            onCommit={nextValue => {
+                                              if (Number.isFinite(nextValue)) {
+                                                editSpatial(selectedInstance.name, { [key]: nextValue });
+                                              }
+                                            }}
+                                          />
+                                        </label>
+                                      ))}
+                                    </div>
+                                    <p className="text-[9px] text-[#9bb3a7]">
+                                      .gm_cache/room_3d에 저장되어 .yy 원본을 보존합니다. 런타임에서 z 변수를 쓰려면 Creation Code에 z 값을 반영하세요.
+                                    </p>
+                                  </div>
+                                );
+                              })()}
                               {!isSpatial(selectedInstance) && selectedInstance.objectId?.name && (
                                 <ObjectModelMappingInspector
                                   objectName={selectedInstance.objectId.name}

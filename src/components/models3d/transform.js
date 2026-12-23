@@ -1,6 +1,6 @@
 import * as THREE from "three";
-import { flipYZ } from "./gmSpace.js";
-import { meshEdges, partMatrix, toEditable } from "./editableMesh.js";
+import { displayPoint } from "./gmSpace.js";
+import { dimensionKeys, meshEdges, partMatrix, toEditable } from "./editableMesh.js";
 
 const vec = () => new THREE.Vector3();
 export const axes = {x:vec().setX(1),y:vec().setY(1),z:vec().setZ(1)};
@@ -50,7 +50,7 @@ function scalePart(part,scale) {
   const next={...part};
   const diagonal=[1,2,4,6,8,9].every(i=>Math.abs(e[i])<1e-10);
   const lengths=[0,1,2].map(i=>vec().setFromMatrixColumn(local,i).length());
-  ["width","height","depth"].forEach((key,i)=>{
+  dimensionKeys(part).forEach((key,i)=>{
     // A collapsed dimension needs a nonzero reference size for subsequent numeric resizing.
     if (lengths[i]>1e-10) next[key]=part[key]*lengths[i];
   });
@@ -96,14 +96,15 @@ const fmt=n=>Number(n.toFixed(4)).toString();
 export function createTransform(target,mode,camera,rect,start,normalAxis=null) {
   const {pivot}=target;
   camera.updateMatrixWorld();
-  const view=flipYZ(camera.getWorldDirection(vec())).negate();
-  const center=flipYZ(pivot.clone()).project(camera);
+  const convert=v=>displayPoint(v,camera.userData.zUp);
+  const view=convert(camera.getWorldDirection(vec())).negate();
+  const center=convert(pivot.clone()).project(camera);
   const px=(center.x+1)*rect.width/2, py=(1-center.y)*rect.height/2;
   const initial=new THREE.Vector2(start.x-px,py-start.y);
-  const right=flipYZ(vec().setFromMatrixColumn(camera.matrixWorld,0));
-  const up=flipYZ(vec().setFromMatrixColumn(camera.matrixWorld,1));
+  const right=convert(vec().setFromMatrixColumn(camera.matrixWorld,0));
+  const up=convert(vec().setFromMatrixColumn(camera.matrixWorld,1));
   const unit=2*Math.tan(THREE.MathUtils.degToRad(camera.fov/2))*
-    Math.abs(flipYZ(camera.position.clone()).sub(pivot).dot(view))/rect.height;
+    Math.abs(convert(camera.position.clone()).sub(pivot).dot(view))/rect.height;
   let axis="",plane=false,input="",alongNormal=!!normalAxis,segments=1;
   function scroll(step) { segments=THREE.MathUtils.clamp(segments+step,1,8); }
   function key(k,shift) {
@@ -163,6 +164,8 @@ export function createTransform(target,mode,camera,rect,start,normalAxis=null) {
         const normal=locked || view;
         amount=initial.length()>4 ? THREE.MathUtils.radToDeg(Math.atan2(initial.cross(current),initial.dot(current))) : dx;
         if (normal.dot(view)<0) amount=-amount;
+        // The Z-up display reverses one axis, so screen rotation reverses too.
+        if (camera.userData.zUp) amount=-amount;
         if (numeric) amount=Number.isFinite(value)?value:0;
         rotation=new THREE.Matrix4().makeRotationAxis(normal,THREE.MathUtils.degToRad(amount));
         matrix.copy(rotation);

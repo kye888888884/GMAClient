@@ -1,7 +1,7 @@
-/// @gma_runtime_version 4
+/// @gma_runtime_version 5
 /// Static GM-space collision. Build once in Room Start, after prop Create events.
 /// world3d = new GmaCollisionWorld(); world3d.register_room_props();
-/// +X right, -Y up, -Z front. Ray distances are world units, including for non-unit directions.
+/// GMA_Z_UP selects +Z or legacy -Y. Ray distances are world units, including for non-unit directions.
 
 function __gma_ray_result(_ox,_oy,_oz,_limit) {
     return {hit:false,dist:_limit,x:_ox,y:_oy,z:_oz,nx:0,ny:0,nz:0,owner:noone};
@@ -122,8 +122,8 @@ function __gma_tri_delta(_tri,_x,_y,_z) {
     return [_x-_s*_u[0]-_t*_v[0],_y-_s*_u[1]-_t*_v[1],_z-_s*_u[2]-_t*_v[2]];
 }
 
-function __gma_contact(_item,_state,_y,_r,_best) {
-    var _b = _item.box, _tri = _item.tri, _x = _state.x, _z = _state.z;
+function __gma_contact(_item,_state,_y,_z,_r,_best) {
+    var _b = _item.box, _tri = _item.tri, _x = _state.x;
     if (!_b.intersects_sphere(_x,_y,_z,_r)) return;
     var _nx, _ny, _nz;
     if (is_struct(_tri)) {
@@ -154,7 +154,7 @@ function __gma_contact(_item,_state,_y,_r,_best) {
         else if (_gap == _z-_b.minZ) _nz = -1;
         else _nz = 1;
     }
-    if (_ny < -0.5) _state.on_ground = true;
+    if (GMA_Z_UP ? _nz > 0.5 : _ny < -0.5) _state.on_ground = true;
     if (_push <= _best.push) return;
     _best.push = _push; _best.nx = _nx; _best.ny = _ny; _best.nz = _nz;
 }
@@ -267,19 +267,19 @@ function GmaCollisionWorld(_cellSize=128) constructor {
         return _hit;
     };
 
-    static _sphere_contacts = function(_state,_cy,_r,_best) {
+    static _sphere_contacts = function(_state,_cy,_cz,_r,_best) {
         ++queryId;
-        var _x1 = floor((_state.x+_r)/cellSize), _y1 = floor((_cy+_r)/cellSize), _z1 = floor((_state.z+_r)/cellSize);
+        var _x1 = floor((_state.x+_r)/cellSize), _y1 = floor((_cy+_r)/cellSize), _z1 = floor((_cz+_r)/cellSize);
         for (var _i=floor((_state.x-_r)/cellSize); _i<=_x1; ++_i)
         for (var _j=floor((_cy-_r)/cellSize); _j<=_y1; ++_j)
-        for (var _k=floor((_state.z-_r)/cellSize); _k<=_z1; ++_k) {
+        for (var _k=floor((_cz-_r)/cellSize); _k<=_z1; ++_k) {
             var _bucket = cells[$ __gma_cell(_i,_j,_k)];
             if (is_undefined(_bucket)) continue;
             for (var _n=0; _n<array_length(_bucket.items); ++_n) {
                 var _item = _bucket.items[_n];
                 if (_item.seen == queryId) continue;
                 _item.seen = queryId;
-                __gma_contact(_item,_state,_cy,_r,_best);
+                __gma_contact(_item,_state,_cy,_cz,_r,_best);
             }
         }
     };
@@ -301,8 +301,8 @@ function GmaCollisionWorld(_cellSize=128) constructor {
             _s.on_ground = false;
             repeat (_maxSlides) {
                 _best.push = -1;
-                _sphere_contacts(_s,_s.y,_radius,_best);
-                if (_span > 0) _sphere_contacts(_s,_s.y-_span,_radius,_best);
+                _sphere_contacts(_s,_s.y,_s.z,_radius,_best);
+                if (_span > 0) _sphere_contacts(_s,_s.y-(GMA_Z_UP ? 0 : _span),_s.z+(GMA_Z_UP ? _span : 0),_radius,_best);
                 if (_best.push < 0) break;
                 var _nx = _best.nx, _ny = _best.ny, _nz = _best.nz;
                 _s.hit = true;

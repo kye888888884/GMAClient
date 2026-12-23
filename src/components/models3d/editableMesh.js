@@ -5,12 +5,13 @@ export { meshEdges } from "./meshOps.ts";
  * @typedef {{vertices: [number,number,number][], faces: {indices:number[],materialSlot:number}[]}} EditableMeshData
  */
 export function toEditable(part) {
+  const zUp=part.upAxis==="+Z";
   if (part.editableMesh) return part.editableMesh;
   const x=part.width/2, y=part.depth/2, z=part.height/2;
   const ring=h=>[[-x,-y,h],[x,-y,h],[x,y,h],[-x,y,h]];
   let vertices, polygons;
   if (part.type==="Plane") {
-    vertices=[[-x,z,0],[x,z,0],[x,-z,0],[-x,-z,0]];
+    vertices=zUp ? ring(0) : [[-x,z,0],[x,z,0],[x,-z,0],[-x,-z,0]];
     polygons=[[0,1,2,3]];
   } else if (part.type==="Ramp") {
     vertices=[...ring(-z),[x,y,z],[-x,y,z]];
@@ -50,7 +51,7 @@ export function toEditable(part) {
     vertices=[...ring(-z),...ring(z)];
     polygons=[[3,2,1,0],[4,5,6,7],[0,1,5,4],[1,2,6,5],[2,3,7,6],[3,0,4,7]];
   }
-  if (part.type!=="Plane" && part.type!=="Sphere") vertices=vertices.map(([a,b,c])=>[a,-c,b]);
+  if (part.type!=="Plane" && (zUp ? part.type==="Sphere" : part.type!=="Sphere")) vertices=vertices.map(([a,b,c])=>[a,-c,b]);
   return {vertices,faces:polygons.map(indices=>({indices,materialSlot:part.materialSlot}))};
 }
 
@@ -60,10 +61,12 @@ export function partMatrix(part) {
     rad(part.rotX),rad(part.rotY),rad(part.rotZ))).setPosition(part.x,part.y,part.z);
 }
 
+export const dimensionKeys=part=>part.upAxis==="+Z" ? ["width","depth","height"] : ["width","height","depth"];
+
 export function resizePart(part, patch) {
   const mesh=patch.editableMesh ?? part.editableMesh;
   if (!mesh) return {...part,...patch};
-  const ratios=["width","height","depth"].map(key=>(patch[key]??part[key])/part[key]);
+  const ratios=dimensionKeys(part).map(key=>(patch[key]??part[key])/part[key]);
   let {vertices,faces}=mesh;
   if (ratios.some(n=>n!==1)) vertices=vertices.map(v=>v.map((n,k)=>n*ratios[k]));
   if (patch.materialSlot!=null) faces=faces.map(face=>({...face,materialSlot:patch.materialSlot}));
@@ -71,6 +74,63 @@ export function resizePart(part, patch) {
 }
 
 const triangles=[0,1,2,0,2,3];
+
+// One transform per UV island. Insetting a closed edge would change its
+// period, so use an integral U span with no inset around the circumference.
+export function uvChart(part,width,height,closed=false) {
+  const w=part.texRepeat ? width/part.texSize : 1;
+  const h=part.texRepeat ? height/part.texSize : 1;
+  const wrap=closed && part.texRepeat;
+  const du=wrap ? 0 : Math.min(part.minT,w/2);
+  const dv=Math.min(part.minT,h/2);
+  return {du,dv,u:wrap ? Math.max(1,Math.round(w)) : w-2*du,v:h-2*dv};
+}
+
+// Ramanujan's ellipse perimeter approximation, using diameters.
+function perimeter(a,b) {
+  const k=((a-b)/(a+b))**2;
+  return Math.PI*(a+b)/2*(1+3*k/(10+Math.sqrt(4-3*k)));
+}
+
+export function curvedChart(part) {
+  const {width:w,height:h,depth:d}=part;
+  const length=part.type==="Sphere" ? perimeter((w+d)/2,h)/2 : h;
+  return uvChart(part,perimeter(w,d),length,true);
+}
+
+// Keep the parametric chart when converting a curved primitive to Edit
+// mode. Ring indices stay stable across vertex moves and slot changes.
+// Once topology changes the generic face projector takes over.
+function ringProjector(part,uv) {
+  const {type,segments:n,editableMesh:{vertices,faces}}=part;
+  if (type==="Sphere") {
+    const rows=Math.ceil(n/2);
+    if (vertices.length!==2+(rows-1)*n || faces.length!==n*rows) return;
+    const {du,dv,u,v}=curvedChart(part);
+    return (out,id,index)=>{
+      const pole=index===0 || index===vertices.length-1;
+      const row=index===0 ? 0 : index===vertices.length-1 ? rows : 1+Math.floor((index-1)/n);
+      let col=pole ? id%n+0.5 : (index-1)%n;
+      if (col===0 && id%n===n-1) col=n;
+      uv.setXY(out,du+u*col/n,dv+v*row/rows);
+    };
+  }
+  if (type==="Cylinder" && vertices.length===2*n+2 && faces.length===3*n) {
+    const wall=curvedChart(part),cap=uvChart(part,part.depth,part.width);
+    return (out,id,index)=>{
+      const col=index%n;
+      if (id%3===0) {
+        const edge=col===0 && id===3*(n-1) ? n : col;
+        uv.setXY(out,wall.du+wall.u*edge/n,wall.dv+(index<n ? wall.v : 0));
+      } else {
+        const theta=2*Math.PI*col/n, radius=index>=2*n ? 0 : 0.5;
+        uv.setXY(out,cap.du+cap.u*(0.5+radius*Math.cos(theta)),
+          cap.dv+cap.v*(0.5+(index<n ? 1 : -1)*radius*Math.sin(theta)));
+      }
+    };
+  }
+}
+
 function project(n,lo,hi,part) {
   const extent=hi-lo;
   if (extent<1e-12) return 0;
@@ -83,6 +143,7 @@ function project(n,lo,hi,part) {
 export function writeFaces(part, faceIds, attributes, start=0) {
   const {vertices,faces}=part.editableMesh;
   const {position,normal,uv}=attributes;
+  const ring=ringProjector(part,uv);
   const matrix=partMatrix(part);
   const points=Array.from({length:4},()=>new THREE.Vector3());
   const u=new THREE.Vector3(), v=new THREE.Vector3(), n=new THREE.Vector3(), p=new THREE.Vector3();
@@ -115,7 +176,8 @@ export function writeFaces(part, faceIds, attributes, start=0) {
       p.copy(points[j]).applyMatrix4(matrix);
       position.setXYZ(start,p.x,p.y,p.z);
       normal.setXYZ(start,n.x,n.y,n.z);
-      uv.setXY(start,project(us[j],left,right,part),project(-vs[j],-high,-low,part));
+      if (ring) ring(start,id,indices[j]);
+      else uv.setXY(start,project(us[j],left,right,part),project(-vs[j],-high,-low,part));
       start++;
     }
   }

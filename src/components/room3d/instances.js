@@ -5,9 +5,9 @@ export const isProp = instance => instance?.objectId?.name === PROP ||
   instance?.properties?.some(p=>p.propertyId?.name === "model");
 export const isSpatial = instance => isCamera(instance) || isProp(instance);
 
-export function valuesOf(instance) {
+export function valuesOf(instance,zUp=false) {
   const result = isCamera(instance)
-    ? {z:-256,yaw:180,pitch:0,fov:60,znear:1,zfar:16000,autoApply:true,useSurface:false}
+    ? {z:zUp?256:-256,yaw:zUp?0:180,pitch:zUp?-45:0,fov:60,znear:1,zfar:16000,autoApply:true,useSurface:false}
     : {model:"",z:0,rotX:0,rotY:0,scaleZ:1,collider:instance.objectId?.name===PROP?"aabb":"none"};
   for (const prop of instance.properties ?? []) {
     const key = prop.propertyId?.name;
@@ -20,10 +20,10 @@ export function valuesOf(instance) {
 }
 
 const direct = new Set(["x","y","scaleX","scaleY","rotation"]);
-export function patchSpatial(instance, patch, initialize = false) {
+export function patchSpatial(instance, patch, initialize = false, zUp = false) {
   const next = {...instance};
   const props = [...(instance.properties ?? [])];
-  const current = valuesOf(instance);
+  const current = valuesOf(instance,zUp);
   let changed = false;
   for (const [key,value] of Object.entries(patch)) {
     if (typeof value === "number" && !Number.isFinite(value)) continue;
@@ -56,25 +56,53 @@ export function patchSpatial(instance, patch, initialize = false) {
   return changed ? next : instance;
 }
 
-// Room canvas coordinates. The inspector and room file always retain GM coordinates.
-export function planePose(instance,plane) {
-  if (plane!=="XZ" || !isSpatial(instance)) return instance;
-  const p=valuesOf(instance);
-  return {...instance,y:-p.z,scaleY:p.scaleZ??1,rotation:p.rotY??p.yaw??0};
+// Coordinates in the orthographic editor, increasing right and down.
+// XY is always the native GameMaker room, independent of the 3D floor.
+export function projectPoint(x,y,z,plane,zUp=false) {
+  if (plane==="XZ") return {x,y:-z};
+  if (plane==="YZ") return zUp ? {x:y,y:-z} : {x:-z,y};
+  return {x,y};
 }
 
-export function patchPlane(instance,patch,plane) {
-  if (plane!=="XZ" || !isSpatial(instance)) return {...instance,...patch};
-  const {y,scaleY,rotation,...fields}=patch;
-  if (y!=null) fields.z=-y;
-  if (scaleY!=null) fields.scaleZ=scaleY;
-  if (rotation!=null) fields[isCamera(instance)?"yaw":"rotY"]=rotation;
-  return patchSpatial(instance,fields);
+export function placementOnPlane({x,y},plane,camera=false,zUp=false) {
+  if (plane==="XZ") return {x,y:0,z:-y};
+  if (plane==="YZ") return zUp ? {x:0,y:x,z:-y} : {x:0,y,z:-x};
+  return {x,y,z:camera ? (zUp?256:-256) : 0};
+}
+
+// Screen axes, scale and signed rotation. The same mapping drives inverse edits.
+function mapping(plane,zUp,camera) {
+  if (plane==="XZ") return ["x","z","scaleX","scaleZ",camera?(zUp?"pitch":"yaw"):"rotY",1,-1,1];
+  if (plane==="YZ") return zUp
+    ? ["y","z","scaleY","scaleZ",camera?"pitch":"rotX",1,-1,-1]
+    : ["z","y","scaleZ","scaleY",camera?"pitch":"rotX",-1,1,1];
+  if (zUp && camera) return ["x","y","scaleX","scaleY","yaw",1,1,-1];
+}
+
+export function planePose(instance,plane,zUp=false) {
+  const map=mapping(plane,zUp,isCamera(instance));
+  if (!map || !isSpatial(instance)) return instance;
+  const [u,v,su,sv,r,a,b,c]=map;
+  const p={...instance,...valuesOf(instance,zUp)};
+  return {...instance,x:a*p[u],y:b*p[v],scaleX:p[su]??1,scaleY:p[sv]??1,rotation:c*(p[r]??0)};
+}
+
+export function patchPlane(instance,patch,plane,zUp=false) {
+  const map=mapping(plane,zUp,isCamera(instance));
+  if (!map || !isSpatial(instance)) return {...instance,...patch};
+  const [u,v,su,sv,r,a,b,c]=map;
+  const {x,y,scaleX,scaleY,rotation,...fields}=patch;
+  if (x!=null) fields[u]=a*x;
+  if (y!=null) fields[v]=b*y;
+  if (scaleX!=null) fields[su]=scaleX;
+  if (scaleY!=null) fields[sv]=scaleY;
+  if (rotation!=null) fields[r]=isCamera(instance) && r==="pitch" ? Math.max(-89.99,Math.min(89.99,c*rotation)) : c*rotation;
+  return patchSpatial(instance,fields,false,zUp);
 }
 
 // GM matrix_build: rotate Y, X, Z, then apply world-axis scale and translation.
-export function visitBounds(instance,models,visit) {
-  const {model,z,rotX=0,rotY=0,scaleZ=1}=valuesOf(instance);
+export function visitBounds(instance,models,visit,zUp=false) {
+  const {model,z,rotX=0,rotY=0,scaleZ=1}=valuesOf(instance,zUp);
   const box=models.get(model)?.bounds??[-12,-12,-12,12,12,12];
   const rad=-Math.PI/180;
   const cx=Math.cos(rotX*rad),sx=Math.sin(rotX*rad),cy=Math.cos(rotY*rad),sy=Math.sin(rotY*rad);
@@ -87,28 +115,29 @@ export function visitBounds(instance,models,visit) {
   }
 }
 
-export function footprint(instance,models,plane="XY") {
-  const pose=planePose(instance,plane), angle=(pose.rotation??0)*Math.PI/180;
+export function footprint(instance,models,plane="XY",zUp=false) {
+  const pose=planePose(instance,plane,zUp), angle=(pose.rotation??0)*Math.PI/180;
   const c=Math.cos(angle),s=Math.sin(angle),kx=pose.scaleX||1,ky=pose.scaleY||1;
   let left=Infinity,right=-Infinity,top=Infinity,bottom=-Infinity;
   visitBounds(instance,models,(x,y,z)=>{
-    const dx=x-pose.x,dy=(plane==="XZ"?-z:y)-pose.y;
+    const point=projectPoint(x,y,z,plane,zUp);
+    const dx=point.x-pose.x,dy=point.y-pose.y;
     const u=(dx*c-dy*s)/kx,v=(dx*s+dy*c)/ky;
     left=Math.min(left,u); right=Math.max(right,u);
     top=Math.min(top,v); bottom=Math.max(bottom,v);
-  });
+  },zUp);
   const width=Math.max(8/Math.abs(kx),right-left),height=Math.max(8/Math.abs(ky),bottom-top);
   return {width,height,xorigin:(width-left-right)/2,yorigin:(height-top-bottom)/2};
 }
 
-export function drawSpatial(ctx,instance,models,screen,zoom,plane,rendered,label) {
+export function drawSpatial(ctx,instance,models,screen,zoom,plane,rendered,label,zUp=false) {
   const camera=isCamera(instance);
   if (rendered && !label) return;
-  const pose=planePose(instance,plane);
+  const pose=planePose(instance,plane,zUp);
   ctx.save();
   ctx.translate(screen.x,screen.y);
   if (!rendered) {
-    const box=footprint(instance,models,plane);
+    const box=footprint(instance,models,plane,zUp);
     ctx.save();
     ctx.rotate(-pose.rotation*Math.PI/180 || 0);
     ctx.scale((pose.scaleX??1)*zoom,(pose.scaleY??1)*zoom);
@@ -120,14 +149,24 @@ export function drawSpatial(ctx,instance,models,screen,zoom,plane,rendered,label
     ctx.lineWidth=1.5;
     ctx.fill();ctx.stroke();
     if (camera) {
-      ctx.rotate((pose.rotation||0)*-Math.PI/180);
-      ctx.fillStyle="#ffc67b";ctx.beginPath();ctx.moveTo(-6,-6);ctx.lineTo(6,-6);ctx.lineTo(0,8);ctx.fill();
-      ctx.rotate((pose.rotation||0)*Math.PI/180);
+      const {yaw,pitch}=valuesOf(instance,zUp);
+      const a=yaw*Math.PI/180,b=pitch*Math.PI/180;
+      const forward=Math.cos(a)*Math.cos(b),rise=Math.sin(b);
+      const f=projectPoint(Math.sin(a)*Math.cos(b),zUp?-forward:-rise,zUp?rise:-forward,plane,zUp);
+      ctx.save();
+      ctx.fillStyle="#ffc67b";ctx.beginPath();
+      if (Math.hypot(f.x,f.y)<0.001) ctx.arc(0,0,4,0,Math.PI*2);
+      else {
+        ctx.rotate(Math.atan2(f.y,f.x));
+        ctx.moveTo(-6,-6);ctx.lineTo(-6,6);ctx.lineTo(8,0);
+      }
+      ctx.fill();ctx.restore();
     }
   }
   if (label) {
-    const values=valuesOf(instance);
-    const caption=(camera?"Camera":values.model||"3D Prop")+"  ·  "+(plane==="XZ"?"Y "+instance.y:"Z "+values.z);
+    const values=valuesOf(instance,zUp);
+    const hidden=plane==="XZ"?"Y "+instance.y:plane==="YZ"?"X "+instance.x:"Z "+values.z;
+    const caption=(camera?"Camera":values.model||"3D Prop")+"  ·  "+hidden;
     ctx.font="bold 11px sans-serif";
     const w=ctx.measureText(caption).width+12;
     ctx.fillStyle="#19252deb";ctx.fillRect(-w/2,-31,w,18);

@@ -42,6 +42,7 @@ import {
 } from "lucide-react";
 import GamePlanPanel from "./components/GamePlanPanel";
 import CodeEditorSettingsPanel from "./components/CodeEditorSettingsPanel";
+import Axis3DSettings from "./components/Axis3DSettings";
 import GeminiSettings from "./components/GeminiSettings";
 import { saveGeminiSettings } from "./auth/gemini";
 import { useAuth } from "./auth/AuthContext";
@@ -233,16 +234,31 @@ function Editor({ workspace, switchProject }) {
   useEffect(() => localStorage.setItem("gm_studio_outputOpen", String(outputOpen)), [outputOpen]);
   useEffect(() => localStorage.setItem("gm_studio_activeTab", activeTab), [activeTab]);
 
-  function saveSettings(event) {
+  async function saveSettings(event) {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
     if (!checkingLogin) saveGeminiSettings(form, authenticated);
     const url = String(form.get("serverUrl")).trim().replace(/\/+$/, "");
     const key = String(form.get("apiKey")).trim();
+    const upAxis = form.get("upAxis3d");
     setServerUrl(url);
     setApiKey(key);
     localStorage.setItem("gm_asset_serverUrl", url);
     localStorage.setItem("gm_asset_apiKey", key);
+    if (upAxis === "+Z" || upAxis === "-Y") {
+      try {
+        const res = await fetch("/local/models3d/settings", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ upAxis })
+        });
+        if (res.ok) {
+          window.dispatchEvent(new CustomEvent("gma-up-axis-changed", { detail: { upAxis } }));
+        }
+      } catch {
+        // Ignore if project settings endpoint is unavailable.
+      }
+    }
     setShowSettings(false);
   }
 
@@ -750,6 +766,7 @@ function Editor({ workspace, switchProject }) {
               <input className="field mt-2" name="apiKey" type="password" defaultValue={apiKey} />
             </label>
             <GeminiSettings authenticated={authenticated} loading={checkingLogin} />
+            <Axis3DSettings />
             <CodeEditorSettingsPanel />
             <div className="sticky -bottom-5 z-10 -mx-5 -mb-5 mt-4 flex justify-end gap-2 border-t border-[#424242] bg-[#282828] px-5 py-3">
               <button type="button" onClick={() => setShowSettings(false)} className="secondary-button">Cancel</button>

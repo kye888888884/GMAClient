@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { Box, Check, ChevronLeft, ChevronRight, Copy, FileUp, Focus, Hammer, Plus, Redo2, RefreshCw, Save, Trash2, Undo2 } from "lucide-react";
 import PanelResizeHandle from "./PanelResizeHandle";
 import Inspector from "./models3d/Inspector";
+import ModelPreviewThumb from "./models3d/ModelPreviewThumb";
 import Viewport from "./models3d/Viewport";
 import useModels from "./models3d/useModels";
 import "./models3d/studio.css";
@@ -16,10 +17,10 @@ function Runtime({runtime,install}) {
   const hasCamera = runtime?.resources.find(r=>r.name==="obj_gma_3d_camera")?.installed;
   const includeCamera = !!hasCamera || camera;
   const ready = runtime?.resources.every(r=>r.current || (!includeCamera && r.name==="obj_gma_3d_camera"));
-  const target = runtime?.version ?? 4;
+  const target = runtime?.version ?? 5;
   const previous = runtime?.resources.find(r=>r.installed && r.version && r.version<target)?.version;
   return <details className="m3-section" open={!ready}>
-    <summary>GMA 3D Runtime <small>{ready ? "설치됨 " : ""}v{target}</small></summary>
+    <summary>GMA 3D Runtime <small>{ready ? "설치됨 " : ""}v{target} {runtime?.upAxis} Up</small></summary>
     <div className="m3-stack">
       {previous && <strong className="m3-warning">업데이트 필요 (v{previous} → v{target})</strong>}
       {runtime?.resources.map(item=><div className="m3-line" key={item.name} title={item.error || item.name}>
@@ -113,12 +114,15 @@ export default function Models3DTab({active,flushRef}) {
               <div className="m3-list">
                 {models.filter(m=>m.name.toLowerCase().includes(filter.toLowerCase())).map(row=>
                   <div className="m3-line" key={row.name} aria-current={row.name===model?.name}>
-                    <button className="m3-grow" title={row.name} disabled={!row.source}
+                    <button className="m3-grow !flex !items-center !justify-start !gap-2" title={row.name} disabled={!row.source}
                       onClick={()=>editor.open(row.name)}>
-                      <span>{row.name}</span>
-                      <small className={row.state==="built" && row.registered ? "m3-green" : ""}>
-                        {!row.source ? "바이너리만 있음" : row.state==="built" && !row.registered ? "미등록" : labels[row.state]}
-                      </small>
+                      <ModelPreviewThumb name={row.name} model={row} upAxis={editor.runtime?.upAxis || "+Z"} size={28} />
+                      <div className="min-w-0 flex-1 text-left">
+                        <span>{row.name}</span>
+                        <small className={row.state==="built" && row.registered ? "m3-green" : ""}>
+                          {!row.source ? "바이너리만 있음" : row.state==="built" && !row.registered ? "미등록" : labels[row.state]}
+                        </small>
+                      </div>
                     </button>
                     <button title="모델 복제" disabled={!row.source} onClick={()=>begin(null,row.name)}><Copy/></button>
                     <button title="모델 삭제" onClick={()=>editor.remove(row.name)}><Trash2/></button>
@@ -173,7 +177,7 @@ export default function Models3DTab({active,flushRef}) {
         {inspector && <>
           <Resize side="right" width={right} change={setRight}/>
           <fieldset className="m3-side" style={{width:right}} disabled={busy}>
-            <Inspector key={model?.name} {...{model,meshes,sprites}} index={editor.part} select={editor.setPart}
+            <Inspector upAxis={editor.runtime?.upAxis} key={model?.name} {...{model,meshes,sprites}} index={editor.part} select={editor.setPart}
               selection={selection} objectSelection={editor.objectSelection}
               enable={editor.enable} change={editor.change}/>
           </fieldset>

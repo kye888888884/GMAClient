@@ -5,9 +5,9 @@ import { sceneAssets } from "./sceneAssets";
 
 // Orthographic pass composited at the owning room layer's depth.
 // Keep model assets across pan/zoom and reuse the previous pass on pointer hover.
-export function createPlanRenderer(refresh,report) {
+export function createPlanRenderer(refresh,report,zUp=false) {
   const renderer=new THREE.WebGLRenderer({alpha:true,antialias:true,preserveDrawingBuffer:true});
-  const scene=new THREE.Scene(),world=gmSpace(scene),camera=new THREE.OrthographicCamera();
+  const scene=new THREE.Scene(),world=gmSpace(scene,zUp),camera=new THREE.OrthographicCamera();
   const light=new THREE.DirectionalLight(0xfff6e8,2);
   light.position.set(3,4,6);
   scene.add(light,new THREE.AmbientLight(0xffffff,1.4));
@@ -61,14 +61,22 @@ export function createPlanRenderer(refresh,report) {
         root.matrixWorldNeedsUpdate=true;
         if (root.userData.loaded) loaded.add(instance.name);
         const extent=Math.max(1,...(model.bounds??[]).map(Math.abs))*3;
-        depth=Math.max(depth,Math.abs(instance.y)+Math.abs(values.z)+extent*Math.max(1,Math.abs(instance.scaleY??1),Math.abs(values.scaleZ)));
+        const distance=plane==="YZ"?instance.x:plane==="XZ"?instance.y:values.z;
+        depth=Math.max(depth,Math.abs(distance)+extent*Math.max(1,Math.abs(instance.scaleX??1),Math.abs(instance.scaleY??1),Math.abs(values.scaleZ)));
       }
       const horizontal=plane==="XZ";
       camera.left=-width/(2*view.zoom);camera.right=-camera.left;
       camera.top=height/(2*view.zoom);camera.bottom=-camera.top;
       camera.near=0.1;camera.far=depth*2+2;
-      if (horizontal) {
+      if (zUp && horizontal) {
+        camera.position.set(view.x,-depth-1,-view.y);camera.up.set(0,0,1);camera.lookAt(view.x,0,-view.y);
+      } else if (zUp && plane==="YZ") {
+        camera.position.set(-depth-1,-view.x,-view.y);camera.up.set(0,0,1);camera.lookAt(0,-view.x,-view.y);
+      } else if (horizontal) {
         camera.position.set(view.x,depth+1,view.y); camera.up.set(0,0,-1);camera.lookAt(view.x,0,view.y);
+      } else if (plane==="YZ") {
+        // From -X, screen right is world +Z (GameMaker -Z).
+        camera.position.set(-depth-1,-view.y,view.x);camera.up.set(0,1,0);camera.lookAt(0,-view.y,view.x);
       } else {
         camera.position.set(view.x,-view.y,depth+1);camera.up.set(0,1,0);camera.lookAt(view.x,-view.y,0);
       }

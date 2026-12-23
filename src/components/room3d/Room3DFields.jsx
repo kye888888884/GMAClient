@@ -1,13 +1,14 @@
 import { useState } from "react";
 import { Box, Camera, Check, Copy, Trash2 } from "lucide-react";
 import { SequenceNumberInput as DeferredNumberInput } from "../SequencePropertyFields";
+import ModelPreviewThumb from "../models3d/ModelPreviewThumb";
 import { PROP, CAMERA, valuesOf, isCamera } from "./instances";
 
-export function Palette3D({models, runtime, placement, choose, search}) {
+export function Palette3D({models, runtime, placement, choose, search, upAxis}) {
   const installed = name => runtime?.resources.find(r=>r.name===name)?.installed;
   const ready = installed("scr_gma_3d") && installed(PROP);
   const cameraReady = installed("scr_gma_3d") && installed(CAMERA);
-  const row = "flex w-full items-center gap-2 rounded border px-2 py-2 text-left text-[11px] disabled:opacity-45 hover:bg-[#38443e] ";
+  const row = "flex w-full items-center gap-2 rounded border px-2 py-1.5 text-left text-[11px] disabled:opacity-45 hover:bg-[#38443e] ";
   const style = selected => row+(selected?"border-[#53ad81] bg-[#284638] text-[#b6f5ca]":"border-[#454545] bg-[#333] text-[#ddd]");
   return <div className="space-y-1">
     {runtime && (!ready || !cameraReady) && <p className="rounded bg-[#483821] p-2 text-[10px] text-[#ffd499]">
@@ -20,15 +21,16 @@ export function Palette3D({models, runtime, placement, choose, search}) {
     {[...models.values()].filter(m=>m.name.toLowerCase().includes(search.trim().toLowerCase())).map(m=>
       <button key={m.name} className={style(placement?.model===m.name)} disabled={!ready}
         onClick={()=>choose(placement?.model===m.name ? null : {model:m.name})}>
-        <Box size={14}/><span className="min-w-0 flex-1 truncate">{m.name}</span>
+        <ModelPreviewThumb name={m.name} model={m} upAxis={upAxis || runtime?.upAxis || "+Z"} size={28} />
+        <span className="min-w-0 flex-1 truncate">{m.name}</span>
         {(!m.registered || m.state==="stale") && <small className="text-amber-300">{!m.registered?"미등록":"변경됨"}</small>}
       </button>)}
   </div>;
 }
 
-export function SpatialInspector({instance,models,update,disabled,room,view,surfaceReady,colliderReady}) {
+export function SpatialInspector({zUp,instance,models,update,disabled,room,view,surfaceReady,colliderReady}) {
   const camera = isCamera(instance);
-  const values = {...instance,...valuesOf(instance)};
+  const values = {...instance,...valuesOf(instance,zUp)};
   const fields = camera ? ["x","y","z","yaw","pitch","fov","znear","zfar"] :
     ["x","y","z","rotX","rotY","rotation","scaleX","scaleY","scaleZ"];
   const names = {x:"X",y:"Y",z:"Z",rotX:"Rot X",rotY:"Rot Y",rotation:"Rot Z",scaleX:"Scale X",scaleY:"Scale Y",scaleZ:"Scale Z"};
@@ -38,12 +40,12 @@ export function SpatialInspector({instance,models,update,disabled,room,view,surf
     const aspect=view?.visible && view.wview>0 && view.hview>0 ? view.wview/view.hview : w/h;
     const halfFov=Math.max(1,Math.min(179,values.fov))*Math.PI/360;
     const distance=Math.ceil(Math.max(values.znear+1,Math.max(h,w/aspect)*0.525/Math.tan(halfFov)));
-    update({x:w/2,y:h/2,z:-distance,yaw:180,pitch:0,zfar:Math.max(values.zfar,distance+1)});
+    update({x:w/2,y:h/2,z:zUp?distance:-distance,yaw:zUp?0:180,pitch:zUp?-89.99:0,zfar:Math.max(values.zfar,distance+1)});
   }
   return <fieldset className="space-y-1.5" disabled={disabled}>
     <legend className="text-[11px] font-bold text-[#a5dfcd]">{camera?"3D Camera":"3D Transform & Model"}</legend>
     {camera && <button type="button" className="secondary-button w-full !text-[11px]"
-      title="카메라를 룸 중앙 앞쪽(-Z)으로 이동해 전체 룸을 봅니다" onClick={frameRoom}>룸 정면 맞춤</button>}
+      title={zUp?"카메라를 룸 중앙 위쪽(+Z)으로 이동해 전체 룸을 봅니다":"카메라를 룸 중앙 앞쪽(-Z)으로 이동해 전체 룸을 봅니다"} onClick={frameRoom}>{zUp?"룸 위에서 맞춤":"룸 정면 맞춤"}</button>}
     {!camera && <label className="flex items-center gap-2">Model
       <select className="field !h-7 min-w-0 flex-1" value={values.model} onChange={e=>update({model:e.target.value})}>
         <option value="">없음</option>
@@ -66,7 +68,7 @@ export function SpatialInspector({instance,models,update,disabled,room,view,surf
         </select></label>
     </div>}
     {instance.objectId?.name===PROP && !colliderReady &&
-      <p className="text-[10px] text-amber-300">3D Models에서 런타임을 v4로 업데이트하세요.</p>}
+      <p className="text-[10px] text-amber-300">3D Models에서 런타임을 최신 버전으로 업데이트하세요.</p>}
     <div className="grid grid-cols-3 gap-1.5">
       {fields.map(key=><label key={key} className="min-w-0 text-[10px] text-[#bbb]">{names[key]??key}
         <DeferredNumberInput className="field mt-0.5 !h-7 !w-full !px-1" aria-label={names[key]??key}
