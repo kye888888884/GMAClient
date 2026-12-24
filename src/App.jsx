@@ -52,6 +52,7 @@ import { useAuth } from "./auth/AuthContext";
 import { centralUrl } from "./auth/remote";
 import AuthHeader from "./components/AuthHeader";
 import TextureGroupsModal from "./components/TextureGroupsModal";
+import FloatingCodeHost from "./components/floatingCode/FloatingCodeHost";
 import { formatGmFileLabel } from "./utils/gmFileLabel";
 
 const PixelArtTab = lazyPanel(() => import("./components/PixelArtTab"), "픽셀 아트");
@@ -843,6 +844,8 @@ function Editor({ workspace, switchProject }) {
         open={showTextureGroups}
         onClose={() => setShowTextureGroups(false)}
       />
+
+      <FloatingCodeHost />
 
       {showSettings && (
         <div className="fixed inset-0 z-50 grid place-items-center bg-[#141414]/80 p-4">

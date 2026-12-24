@@ -1,12 +1,18 @@
 import { useAgentResource } from "../utils/agentChanges";
 import { resourceItems } from "../utils/resourceItems";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { FileCode2, RefreshCw, Save, Settings, WandSparkles, X } from "lucide-react";
+import { FileCode2, PictureInPicture2, RefreshCw, Save, Settings, WandSparkles, X } from "lucide-react";
 import ResourceExplorerTree, { ResourceExplorerDialog, resourceNameError } from "./ResourceExplorerTree";
 import { GmGmlEditor } from "./GmGmlEditor";
 import GmGmlAiPanel from "./GmGmlAiPanel";
 import CodeEditorSettingsPanel from "./CodeEditorSettingsPanel";
 import PanelResizeHandle from "./PanelResizeHandle";
+import {
+  openFloatingCodeWindow,
+  publishFloatingCodeSaved,
+  setFloatingCodeDrag,
+  subscribeFloatingCodeSaved
+} from "./floatingCode/floatingCodeStore";
 import { createExplorerFolder, deleteExplorerFolder, explorerRequest, moveExplorerResource, readFolderContents } from "./resourceExplorerApi";
 import { useCodeEditorSettings } from "../utils/codeEditorSettings";
 import { useAutoSaveResource } from "../utils/useAutoSaveResource";
@@ -221,6 +227,26 @@ export default function ScriptsTab({ active }) {
     return result;
   };
 
+  const floatCurrentScript = async () => {
+    if (!selectedName) return;
+    if (!await flushCode()) return;
+    openFloatingCodeWindow({ kind: "script", scriptName: selectedName });
+  };
+
+  useEffect(() => subscribeFloatingCodeSaved(({ target, source }) => {
+    if (source !== "floating" || target.kind !== "script" || target.scriptName !== selectedName) return;
+    if (dirty) return;
+    fetch(`/local/scripts/detail?name=${encodeURIComponent(selectedName)}`, { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data && data.name === selectedName) {
+          setCode(data.code || "");
+          setOriginalCode(data.code || "");
+        }
+      })
+      .catch(() => {});
+  }), [selectedName, dirty]);
+
   const changeExplorerWidth = (width) => {
     setExplorerWidth(width);
     try { localStorage.setItem("gm_script_explorer_width", String(width)); } catch {}
@@ -238,6 +264,7 @@ export default function ScriptsTab({ active }) {
       const data = await explorerRequest("/local/scripts/save", { name: selectedName, code });
       setOriginalCode(code);
       void loadProjectSymbols("updated");
+      publishFloatingCodeSaved({ kind: "script", scriptName: selectedName }, "docked");
       if (!silent) showNotice(`"${data.name}" 스크립트를 저장했습니다.`);
     } catch (error) {
       if (!silent) showNotice(error.message);
@@ -319,18 +346,42 @@ export default function ScriptsTab({ active }) {
           {selected ? (
             <>
               <header className="flex h-12 shrink-0 items-center gap-2 border-b border-[#141414] px-3">
-                <FileCode2 size={17} className="shrink-0 text-[#BFC6DF]" />
-                <div className="min-w-0">
-                  <div className="flex items-center gap-1">
-                    <h2 className="truncate text-[13px] font-bold text-[#EFEFEF]">{selected.name}</h2>
-                    {dirty && <span className="text-[13px] text-[#E7C36A]" title="저장되지 않은 변경사항">*</span>}
+                <div
+                  draggable
+                  onDragStart={(dragEvent) => {
+                    dragEvent.dataTransfer.setData("text/plain", selected.name);
+                    setFloatingCodeDrag({
+                      target: { kind: "script", scriptName: selected.name },
+                      source: "header",
+                      title: selected.name,
+                      subtitle: `${selected.name}.gml`
+                    });
+                  }}
+                  onDragEnd={() => setFloatingCodeDrag(null)}
+                  className="flex min-w-0 cursor-grab items-center gap-2 rounded-[3px] px-1 py-0.5 hover:bg-[#2C2C2C] active:cursor-grabbing"
+                  title="드래그하여 플로팅 창으로 띄우기"
+                >
+                  <FileCode2 size={17} className="shrink-0 text-[#BFC6DF]" />
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1">
+                      <h2 className="truncate text-[13px] font-bold text-[#EFEFEF]">{selected.name}</h2>
+                      {dirty && <span className="text-[13px] text-[#E7C36A]" title="저장되지 않은 변경사항">*</span>}
+                    </div>
+                    <p className="truncate text-[10px] text-[#9E9E9E]">
+                      {selected.folderPath ? selected.folderPath : "(루트)"} / {selected.name}.gml
+                    </p>
                   </div>
-                  <p className="truncate text-[10px] text-[#9E9E9E]">
-                    {selected.folderPath ? selected.folderPath : "(루트)"} / {selected.name}.gml
-                  </p>
                 </div>
                 <GmlBadge />
-                <button type="button" onClick={() => setSettingsOpen(true)} className="secondary-button ml-auto !h-8 !min-h-8 !px-2 text-[10px]" title="코드 에디터 설정">
+                <button
+                  type="button"
+                  onClick={() => { void floatCurrentScript(); }}
+                  className="secondary-button ml-auto !h-8 !min-h-8 !px-2 text-[10px]"
+                  title="스크립트를 플로팅 창으로 띄우기"
+                >
+                  <PictureInPicture2 size={13} /> 플로팅
+                </button>
+                <button type="button" onClick={() => setSettingsOpen(true)} className="secondary-button !h-8 !min-h-8 !px-2 text-[10px]" title="코드 에디터 설정">
                   <Settings size={13} /> 에디터 설정
                 </button>
                 <button type="button" onClick={flushCode} disabled={saving || !dirty} className="primary-button !h-8 !min-h-8 !px-3 text-[10px]" title="Ctrl+S">

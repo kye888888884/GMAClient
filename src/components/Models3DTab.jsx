@@ -1,10 +1,11 @@
 import { useWorkspaceSave } from "../utils/useAutoSaveResource";
 import { useEffect, useRef, useState } from "react";
-import { Box, Check, ChevronLeft, ChevronRight, Copy, FileUp, Focus, Hammer, Plus, Redo2, RefreshCw, Save, Trash2, Undo2 } from "lucide-react";
+import { Box, Check, ChevronLeft, ChevronRight, Copy, FileUp, Focus, Hammer, LayoutGrid, Plus, Redo2, RefreshCw, Save, Trash2, Undo2 } from "lucide-react";
 import { DeferredInput } from "./DeferredInput";
 import PanelResizeHandle from "./PanelResizeHandle";
 import Inspector from "./models3d/Inspector";
 import ModelPreviewThumb from "./models3d/ModelPreviewThumb";
+import UvEditorModal from "./models3d/UvEditorModal";
 import Viewport from "./models3d/Viewport";
 import useModels from "./models3d/useModels";
 import "./models3d/studio.css";
@@ -55,6 +56,7 @@ export default function Models3DTab({active,flushRef,openRequest}) {
   const [right,setRight] = useState(()=>Math.min(520,Math.max(245,Number(localStorage.getItem("gm3d.right")) || 286)));
   const [library,showLibrary] = useState(true), [inspector,showInspector] = useState(true);
   const [options,setOptions] = useState({wireframe:false,normals:false,bounds:false,grid:true,lit:true});
+  const [uvOpen,setUvOpen] = useState(false);
   const [draft,setDraft] = useState({});
   const [filter,setFilter] = useState("");
   const [dragging,setDragging] = useState(false);
@@ -93,6 +95,7 @@ export default function Models3DTab({active,flushRef,openRequest}) {
   }
 
   return <div className="m3" onDragOver={event=>{
+    if (event.target.closest?.(".m3-texbox,.m3-slot")) {setDragging(false);return;}
     if (event.dataTransfer.types.includes("Files")) {event.preventDefault();setDragging(true);}
   }} onDragLeave={event=>{if(!event.currentTarget.contains(event.relatedTarget))setDragging(false);}}
     onDrop={event=>{event.preventDefault();setDragging(false);begin(event.dataTransfer.files);}}>
@@ -179,6 +182,7 @@ export default function Models3DTab({active,flushRef,openRequest}) {
                 </button>)}
             </div>}
             <button title="카메라 리셋 (F)" onClick={()=>resetRef.current?.()}><Focus/> F</button>
+            <button title="UV Map 에디터 열기" aria-pressed={uvOpen} disabled={!model} onClick={()=>setUvOpen(true)}><LayoutGrid/> UV Map</button>
             {Object.entries(switches).map(([key,label])=><button key={key} aria-pressed={options[key]}
               onClick={()=>setOptions({...options,[key]:!options[key]})}>{key==="lit" && !options.lit?"Unlit":label}</button>)}
           </div>
@@ -204,12 +208,24 @@ export default function Models3DTab({active,flushRef,openRequest}) {
             <Inspector upAxis={editor.runtime?.upAxis} key={model?.name} {...{model,meshes,sprites}} spriteFolders={editor.spriteFolders} index={editor.part} select={editor.setPart}
               selection={selection} objectSelection={editor.objectSelection}
               canApplySmfTextures={editor.canApplySmfTextures} applySmfTextures={editor.applySmfTextures}
-              enable={editor.enable} change={editor.change}/>
+              enable={editor.enable} change={editor.change} uploadTexture={editor.uploadTexture} convertToBlock={editor.convertToBlock}/>
           </fieldset>
         </>}
       </div>
     </div>
     {dragging && <div className="m3-drop">놓아서 3D 파일 가져오기</div>}
+    <UvEditorModal
+      open={uvOpen && !!model}
+      onClose={()=>setUvOpen(false)}
+      model={model}
+      meshes={meshes}
+      sprites={sprites}
+      spriteFolders={editor.spriteFolders}
+      partIndex={editor.part}
+      onSelectPart={editor.setPart}
+      onChange={editor.change}
+      uploadTexture={editor.uploadTexture}
+    />
     <dialog ref={dialog} onClose={()=>setDraft({})} onCancel={e=>{if(busy)e.preventDefault();}}>
       <form onSubmit={create} className="m3-stack">
         <h3>{draft.files?"Import 3D File":draft.copyFrom?"모델 복제":"New Block Model"}</h3>

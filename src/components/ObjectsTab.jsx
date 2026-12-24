@@ -3,7 +3,7 @@ import { resourceItems } from "../utils/resourceItems";
 import { useTabEffect } from "../utils/tabActivity";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Box, RefreshCw, Save, Settings, SlidersHorizontal, WandSparkles, X } from "lucide-react";
+import { Box, GripVertical, PictureInPicture2, RefreshCw, Save, Settings, SlidersHorizontal, WandSparkles, X } from "lucide-react";
 import ResourceExplorerTree, { ResourceExplorerDialog, resourceNameError } from "./ResourceExplorerTree";
 import ResourceTreePicker from "./ResourceTreePicker";
 import GmObjectEventIcon from "./GmObjectEventIcon";
@@ -11,8 +11,25 @@ import AddObjectEventModal from "./AddObjectEventModal";
 import GmObjectAiPanel from "./GmObjectAiPanel";
 import ObjectVariablesPanel from "./ObjectVariablesPanel";
 import PanelResizeHandle from "./PanelResizeHandle";
-import { GmGmlEditor } from "./GmGmlEditor";
 import CodeEditorSettingsPanel from "./CodeEditorSettingsPanel";
+import ObjectEventSplitWorkspace from "./objects/ObjectEventSplitWorkspace";
+import {
+  openFloatingCodeWindow,
+  publishFloatingCodeSaved,
+  setFloatingCodeDrag,
+  subscribeFloatingCodeSaved
+} from "./floatingCode/floatingCodeStore";
+import {
+  createEmptyLayout,
+  createSinglePaneLayout,
+  findPanePosition,
+  flattenLayout,
+  MAX_EVENT_PANES,
+  pickDefaultObjectEvent,
+  pruneLayoutToEvents,
+  removePane,
+  replacePane
+} from "./objects/eventSplitLayout";
 import { createExplorerFolder, deleteExplorerFolder, explorerRequest, moveExplorerResource, readFolderContents } from "./resourceExplorerApi";
 import { useCodeEditorSettings } from "../utils/codeEditorSettings";
 import { useAutoSaveResource } from "../utils/useAutoSaveResource";
@@ -53,14 +70,13 @@ export default function ObjectsTab({ active, openRequest }) {
   const [loadError, setLoadError] = useState("");
   const [detail, setDetail] = useState(null);
   const [detailLoading, setDetailLoading] = useState(false);
-  const [eventLoading, setEventLoading] = useState(false);
-  const [selectedEvent, setSelectedEvent] = useState(null);
+  const [splitLayout, setSplitLayout] = useState(() => createEmptyLayout());
+  const [activeEventFileName, setActiveEventFileName] = useState(null);
+  const [eventBuffers, setEventBuffers] = useState({});
+  const [draggingEvent, setDraggingEvent] = useState(null);
   const [showVariables, setShowVariables] = useState(false);
   const [variableCount, setVariableCount] = useState(null);
   const variablesFlushRef = useRef(null);
-  const [code, setCode] = useState("");
-  const [originalCode, setOriginalCode] = useState("");
-  const [saving, setSaving] = useState(false);
   const [sprites, setSprites] = useState([]);
   const [spriteFolders, setSpriteFolders] = useState([]);
   const [scripts, setScripts] = useState([]);
@@ -78,10 +94,21 @@ export default function ObjectsTab({ active, openRequest }) {
   const noticeTimer = useRef(null);
   const requestRef = useRef(null);
   const selectedNameRef = useRef("");
-  const selectedEventRef = useRef(null);
-  const codeRef = useRef("");
+  const splitLayoutRef = useRef(splitLayout);
+  const activeEventFileNameRef = useRef(null);
+  const eventBuffersRef = useRef(eventBuffers);
+  const showVariablesRef = useRef(showVariables);
+  const initializedObjectRef = useRef("");
+  const eventFetchControllersRef = useRef(new Map());
   const eventCodeOverrideRef = useRef(null);
+  const paneFlushRefs = useRef(new Map());
+  const lastSelectedNameRef = useRef("");
+  const lastFetchedAgentRevisionRef = useRef(0);
   selectedNameRef.current = selectedName;
+  splitLayoutRef.current = splitLayout;
+  activeEventFileNameRef.current = activeEventFileName;
+  eventBuffersRef.current = eventBuffers;
+  showVariablesRef.current = showVariables;
   const [explorerWidth, setExplorerWidth] = useState(() => {
     try {
       const saved = Number(localStorage.getItem("gm_object_explorer_width"));
@@ -108,21 +135,63 @@ export default function ObjectsTab({ active, openRequest }) {
   });
   const codeEditorSettings = useCodeEditorSettings();
   const selected = items.find((item) => item.name === selectedName);
-  const dirty = Boolean(selectedEvent) && code !== originalCode;
+  const sortedEventList = useMemo(() => sortObjectEvents(detail?.eventList || []), [detail?.eventList]);
+  const eventsByFileName = useMemo(() => {
+    const map = new Map();
+    for (const event of sortedEventList) map.set(event.fileName, event);
+    return map;
+  }, [sortedEventList]);
+  const openFileNames = useMemo(() => flattenLayout(splitLayout), [splitLayout]);
+  const openFileNameSet = useMemo(() => new Set(openFileNames), [openFileNames]);
+  const openFileNamesKey = openFileNames.join("\0");
+  const activeEvent = activeEventFileName ? eventsByFileName.get(activeEventFileName) || null : null;
+  const activeBuffer = activeEventFileName ? eventBuffers[activeEventFileName] || null : null;
+  const dirtyFileNames = useMemo(
+    () => openFileNames.filter((fileName) => {
+      const buffer = eventBuffers[fileName];
+      return Boolean(buffer?.loaded && buffer.code !== buffer.originalCode);
+    }),
+    [openFileNames, eventBuffers]
+  );
+  const dirty = dirtyFileNames.length > 0;
+  const activeDirty = Boolean(activeBuffer?.loaded && activeBuffer.code !== activeBuffer.originalCode);
+  const saving = useMemo(
+    () => openFileNames.some((fileName) => Boolean(eventBuffers[fileName]?.saving)),
+    [openFileNames, eventBuffers]
+  );
 
-  useEffect(() => {
-    selectedEventRef.current = selectedEvent;
-  }, [selectedEvent]);
+  const registerFlush = useCallback((fileName, flush) => {
+    if (flush) paneFlushRefs.current.set(fileName, flush);
+    else paneFlushRefs.current.delete(fileName);
+  }, []);
 
-  useEffect(() => {
-    codeRef.current = code;
-  }, [code]);
+  const flushEvent = useCallback(async (fileName) => {
+    if (!fileName) return true;
+    const flush = paneFlushRefs.current.get(fileName);
+    if (!flush) return true;
+    return await flush();
+  }, []);
 
-  const showNotice = (message) => {
+  const flushAllEvents = useCallback(async () => {
+    for (const [fileName, flush] of Array.from(paneFlushRefs.current.entries())) {
+      if (!paneFlushRefs.current.has(fileName)) continue;
+      if (!await flush()) return false;
+    }
+    return true;
+  }, []);
+
+  const abortAllEventFetches = useCallback(() => {
+    for (const controller of eventFetchControllersRef.current.values()) {
+      controller.abort();
+    }
+    eventFetchControllersRef.current.clear();
+  }, []);
+
+  const showNotice = useCallback((message) => {
     window.clearTimeout(noticeTimer.current);
     setNotice(message);
     noticeTimer.current = window.setTimeout(() => setNotice(""), 3000);
-  };
+  }, []);
 
   const reload = useCallback(async () => {
     requestRef.current?.abort();
@@ -195,8 +264,9 @@ export default function ObjectsTab({ active, openRequest }) {
   useEffect(() => () => {
     requestRef.current?.abort();
     requestRef.current = null;
+    abortAllEventFetches();
     window.clearTimeout(noticeTimer.current);
-  }, []);
+  }, [abortAllEventFetches]);
 
   useTabEffect(() => {
     if (!pendingDeleteEvent) return;
@@ -212,16 +282,50 @@ export default function ObjectsTab({ active, openRequest }) {
     };
     document.addEventListener("keydown", handleKeyDown);
     return () => document.removeEventListener("keydown", handleKeyDown);
-  }, [pendingDeleteEvent, deleteBusy, dirty, selectedEvent, selectedName]);
+  }, [pendingDeleteEvent, deleteBusy, dirty, activeEventFileName, selectedName]);
+
+  useEffect(() => {
+    if (!active) {
+      setDraggingEvent(null);
+      setFloatingCodeDrag(null);
+    }
+  }, [active]);
+
+  useEffect(() => subscribeFloatingCodeSaved(({ target, source }) => {
+    if (source !== "floating" || target.kind !== "object-event") return;
+    if (target.objectName !== selectedNameRef.current) return;
+    const buffer = eventBuffersRef.current[target.fileName];
+    if (!buffer) return;
+    const isDirty = Boolean(buffer.loaded && buffer.code !== buffer.originalCode);
+    if (!isDirty) fetchEventCode(target.objectName, target.fileName, { force: true });
+  }), [fetchEventCode]);
 
   useEffect(() => {
     if (!selectedName) {
+      abortAllEventFetches();
+      lastSelectedNameRef.current = "";
+      initializedObjectRef.current = "";
       setDetailLoading(false);
       setDetail(null);
-      setSelectedEvent(null);
-      setCode("");
-      setOriginalCode("");
+      setSplitLayout(createEmptyLayout());
+      setActiveEventFileName(null);
+      setEventBuffers({});
+      setDraggingEvent(null);
       return;
+    }
+    if (lastSelectedNameRef.current !== selectedName) {
+      lastSelectedNameRef.current = selectedName;
+      abortAllEventFetches();
+      initializedObjectRef.current = "";
+      const empty = createEmptyLayout();
+      splitLayoutRef.current = empty;
+      activeEventFileNameRef.current = null;
+      eventBuffersRef.current = {};
+      setSplitLayout(empty);
+      setActiveEventFileName(null);
+      setEventBuffers({});
+      setDraggingEvent(null);
+      lastFetchedAgentRevisionRef.current = agentRevision;
     }
     const controller = new AbortController();
     setDetailLoading(true);
@@ -229,9 +333,32 @@ export default function ObjectsTab({ active, openRequest }) {
       .then(async (response) => {
         const data = await response.json();
         if (!response.ok) throw new Error(data.error || "오브젝트 정보를 불러오지 못했습니다.");
-        if (!controller.signal.aborted) {
-          setDetail(data);
-          setSelectedEvent((current) => data.eventList?.some((event) => event.fileName === current?.fileName) ? current : null);
+        if (controller.signal.aborted) return;
+        const sortedEvents = sortObjectEvents(data.eventList || []);
+        const nextDetail = { ...data, eventList: sortedEvents };
+        setDetail(nextDetail);
+
+        const validFileNames = new Set(sortedEvents.map((event) => event.fileName));
+        if (initializedObjectRef.current !== data.name) {
+          initializedObjectRef.current = data.name;
+          if (!showVariablesRef.current) {
+            const defaultEvent = pickDefaultObjectEvent(sortedEvents);
+            if (defaultEvent) {
+              setSplitLayout(createSinglePaneLayout(defaultEvent.fileName));
+              setActiveEventFileName(defaultEvent.fileName);
+            } else {
+              setSplitLayout(createEmptyLayout());
+              setActiveEventFileName(null);
+            }
+          }
+        } else {
+          const pruned = pruneLayoutToEvents(splitLayoutRef.current, validFileNames);
+          setSplitLayout(pruned);
+          const remaining = flattenLayout(pruned);
+          setActiveEventFileName((current) => {
+            if (current && validFileNames.has(current) && remaining.includes(current)) return current;
+            return remaining[0] ?? null;
+          });
         }
       })
       .catch((error) => {
@@ -244,99 +371,188 @@ export default function ObjectsTab({ active, openRequest }) {
         if (!controller.signal.aborted) setDetailLoading(false);
       });
     return () => { controller.abort(); };
-  }, [selectedName, agentRevision]);
+  }, [selectedName, agentRevision, abortAllEventFetches, showNotice]);
 
-  useEffect(() => {
-    if (!selectedName || !selectedEvent) {
-      setEventLoading(false);
-      setCode("");
-      setOriginalCode("");
-      codeRef.current = "";
+  const fetchEventCode = useCallback((objectName, fileName, { force = false } = {}) => {
+    if (!objectName || !fileName) return;
+    const override = eventCodeOverrideRef.current;
+    if (override?.objectName === objectName && override?.fileName === fileName) {
+      setEventBuffers((current) => ({
+        ...current,
+        [fileName]: {
+          code: override.code,
+          originalCode: override.code,
+          loading: false,
+          saving: false,
+          loaded: true
+        }
+      }));
+      eventCodeOverrideRef.current = null;
       return;
     }
+
+    const existing = eventBuffersRef.current[fileName];
+    if (!force && existing && (existing.loaded || existing.loading)) return;
+
+    const requestKey = `${objectName}:${fileName}`;
+    eventFetchControllersRef.current.get(requestKey)?.abort();
     const controller = new AbortController();
-    const override = eventCodeOverrideRef.current;
-    if (override?.fileName === selectedEvent.fileName) {
-      setEventLoading(false);
-      setCode(override.code);
-      setOriginalCode(override.code);
-      codeRef.current = override.code;
-      eventCodeOverrideRef.current = null;
-      return () => { controller.abort(); };
-    }
-    fetch(`/local/objects/${encodeURIComponent(selectedName)}/event?fileName=${encodeURIComponent(selectedEvent.fileName)}`, { cache: "no-store", signal: controller.signal })
+    eventFetchControllersRef.current.set(requestKey, controller);
+
+    setEventBuffers((current) => ({
+      ...current,
+      [fileName]: {
+        code: current[fileName]?.code ?? "",
+        originalCode: current[fileName]?.originalCode ?? "",
+        loading: true,
+        saving: Boolean(current[fileName]?.saving),
+        loaded: Boolean(current[fileName]?.loaded)
+      }
+    }));
+
+    fetch(
+      `/local/objects/${encodeURIComponent(objectName)}/event?fileName=${encodeURIComponent(fileName)}`,
+      { cache: "no-store", signal: controller.signal }
+    )
       .then(async (response) => {
         const data = await response.json();
         if (!response.ok) throw new Error(data.error || "이벤트 코드를 불러오지 못했습니다.");
-        if (!controller.signal.aborted) {
-          setCode(data.code || "");
-          setOriginalCode(data.code || "");
-          codeRef.current = data.code || "";
-        }
+        if (controller.signal.aborted || selectedNameRef.current !== objectName) return;
+        const nextCode = data.code || "";
+        setEventBuffers((current) => ({
+          ...current,
+          [fileName]: {
+            code: nextCode,
+            originalCode: nextCode,
+            loading: false,
+            saving: false,
+            loaded: true
+          }
+        }));
       })
       .catch((error) => {
-        if (!controller.signal.aborted) {
-          setCode("");
-          setOriginalCode("");
-          showNotice(error.message);
-        }
+        if (controller.signal.aborted || selectedNameRef.current !== objectName) return;
+        setEventBuffers((current) => ({
+          ...current,
+          [fileName]: {
+            code: current[fileName]?.code ?? "",
+            originalCode: current[fileName]?.originalCode ?? "",
+            loading: false,
+            saving: false,
+            loaded: Boolean(current[fileName]?.loaded),
+            error: error.message
+          }
+        }));
+        showNotice(error.message);
       })
-      .finally(() => { if (!controller.signal.aborted) setEventLoading(false); });
-    return () => { controller.abort(); };
-  }, [selectedName, selectedEvent?.fileName, agentRevision]);
-
-  const saveEvent = async ({ silent = false } = {}) => {
-    if (!selectedName || !selectedEvent || eventLoading) return false;
-    setSaving(true);
-    try {
-      await explorerRequest(`/local/objects/${encodeURIComponent(selectedName)}/event/save`, {
-        fileName: selectedEvent.fileName,
-        code
+      .finally(() => {
+        if (eventFetchControllersRef.current.get(requestKey) === controller) {
+          eventFetchControllersRef.current.delete(requestKey);
+        }
       });
-      setOriginalCode(code);
-      setLintRefreshKey((current) => current + 1);
-      void loadProjectSymbols("updated");
-      if (!silent) showNotice(`"${selectedEvent.label}" 이벤트를 저장했습니다.`);
-    } catch (error) {
-      if (!silent) showNotice(error.message);
-      throw error;
-    } finally {
-      setSaving(false);
-    }
-  };
+  }, [showNotice]);
 
-  const { flush: flushCode } = useAutoSaveResource({
-    enabled: codeEditorSettings.autoSave,
-    intervalSec: codeEditorSettings.autoSaveIntervalSec,
-    active,
-    resourceKey: selectedName && selectedEvent ? `${selectedName}:${selectedEvent.fileName}` : "",
-    isDirty: dirty && !eventLoading,
-    revision: code,
-    onError: showNotice,
-    save: () => saveEvent({ silent: true }),
-    keepaliveSave: () => {
-      if (!selectedName || !selectedEvent) return;
-      const payload = JSON.stringify({ fileName: selectedEvent.fileName, code });
-      const sent = navigator.sendBeacon?.(
-        `/local/objects/${encodeURIComponent(selectedName)}/event/save`,
-        new Blob([payload], { type: "application/json" })
-      );
-      if (!sent) {
-        void fetch(`/local/objects/${encodeURIComponent(selectedName)}/event/save`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: payload,
-          keepalive: true
-        }).catch(() => {});
+  useEffect(() => {
+    if (!selectedName || !openFileNamesKey) return;
+    const revisionChanged = agentRevision !== lastFetchedAgentRevisionRef.current;
+    if (revisionChanged) lastFetchedAgentRevisionRef.current = agentRevision;
+    const files = openFileNamesKey.split("\0").filter(Boolean);
+    for (const fileName of files) {
+      const buffer = eventBuffersRef.current[fileName];
+      const isDirty = Boolean(buffer?.loaded && buffer.code !== buffer.originalCode);
+      if (revisionChanged && !isDirty) {
+        fetchEventCode(selectedName, fileName, { force: true });
+      } else if (!buffer || (!buffer.loaded && !buffer.loading && !buffer.error)) {
+        fetchEventCode(selectedName, fileName);
       }
     }
-  });
+  }, [selectedName, openFileNamesKey, agentRevision, fetchEventCode]);
+
+  const handleEventCodeChange = useCallback((fileName, nextCode) => {
+    setEventBuffers((current) => {
+      const existing = current[fileName];
+      if (!existing || existing.code === nextCode) return current;
+      return {
+        ...current,
+        [fileName]: {
+          ...existing,
+          code: nextCode
+        }
+      };
+    });
+  }, []);
+
+  const saveEventFile = useCallback(async (fileName, silent = false) => {
+    const objectName = selectedNameRef.current;
+    const buffer = eventBuffersRef.current[fileName];
+    if (!objectName || !fileName || !buffer || !buffer.loaded || buffer.loading) return true;
+    const snapshotCode = buffer.code;
+    setEventBuffers((current) => {
+      const existing = current[fileName];
+      if (!existing) return current;
+      return { ...current, [fileName]: { ...existing, saving: true } };
+    });
+    try {
+      await explorerRequest(`/local/objects/${encodeURIComponent(objectName)}/event/save`, {
+        fileName,
+        code: snapshotCode
+      });
+      if (selectedNameRef.current === objectName) {
+        setEventBuffers((current) => {
+          const existing = current[fileName];
+          if (!existing) return current;
+          return {
+            ...current,
+            [fileName]: {
+              ...existing,
+              originalCode: snapshotCode,
+              saving: false
+            }
+          };
+        });
+      }
+      setLintRefreshKey((current) => current + 1);
+      void loadProjectSymbols("updated");
+      const meta = eventsByFileName.get(fileName);
+      if (meta) {
+        publishFloatingCodeSaved({
+          kind: "object-event",
+          objectName,
+          fileName: meta.fileName,
+          label: meta.label,
+          eventType: meta.eventType,
+          eventNum: meta.eventNum,
+          collisionObjectName: meta.collisionObjectName || null
+        }, "docked");
+      }
+      if (!silent) {
+        const label = meta?.label || fileName;
+        showNotice(`"${label}" 이벤트를 저장했습니다.`);
+      }
+      return true;
+    } catch (error) {
+      if (selectedNameRef.current === objectName) {
+        setEventBuffers((current) => {
+          const existing = current[fileName];
+          if (!existing) return current;
+          return { ...current, [fileName]: { ...existing, saving: false } };
+        });
+      }
+      if (!silent) showNotice(error.message);
+      throw error;
+    }
+  }, [eventsByFileName, showNotice]);
 
   const switchObject = async (name) => {
     if (name === selectedName) return true;
-    if (!await flushCode()) return false;
+    if (!await flushAllEvents()) return false;
     if (variablesFlushRef.current && !await variablesFlushRef.current()) return false;
-    setSelectedEvent(null);
+    abortAllEventFetches();
+    initializedObjectRef.current = "";
+    setSplitLayout(createEmptyLayout());
+    setActiveEventFileName(null);
+    setEventBuffers({});
+    setDraggingEvent(null);
     setShowVariables(false);
     setVariableCount(null);
     setSelectedName(name);
@@ -358,18 +574,120 @@ export default function ObjectsTab({ active, openRequest }) {
   }, [openRequest, items]);
 
   const switchEvent = async (event) => {
-    if (!showVariables && event.fileName === selectedEvent?.fileName) return;
-    if (!await flushCode()) return false;
-    if (showVariables && variablesFlushRef.current && !await variablesFlushRef.current()) return false;
+    if (!event?.fileName) return;
+    if (showVariables) {
+      if (variablesFlushRef.current && !await variablesFlushRef.current()) return false;
+      setShowVariables(false);
+      const currentLayout = splitLayoutRef.current;
+      if (findPanePosition(currentLayout, event.fileName)) {
+        setActiveEventFileName(event.fileName);
+      } else {
+        setSplitLayout(createSinglePaneLayout(event.fileName));
+        setActiveEventFileName(event.fileName);
+      }
+      fetchEventCode(selectedNameRef.current, event.fileName);
+      return true;
+    }
+
+    const currentLayout = splitLayoutRef.current;
+    if (findPanePosition(currentLayout, event.fileName)) {
+      setActiveEventFileName(event.fileName);
+      return true;
+    }
+
+    if (currentLayout.rows.length === 0) {
+      setSplitLayout(createSinglePaneLayout(event.fileName));
+      setActiveEventFileName(event.fileName);
+      fetchEventCode(selectedNameRef.current, event.fileName);
+      return true;
+    }
+
+    const targetToReplace = activeEventFileNameRef.current ?? flattenLayout(currentLayout)[0];
+    if (targetToReplace && !await flushEvent(targetToReplace)) return false;
+    setSplitLayout((prev) => replacePane(prev, targetToReplace, event.fileName));
+    setActiveEventFileName(event.fileName);
+    fetchEventCode(selectedNameRef.current, event.fileName);
+    return true;
+  };
+
+  const closePane = async (fileName) => {
+    if (!await flushEvent(fileName)) return;
+    const nextLayout = removePane(splitLayoutRef.current, fileName);
+    setSplitLayout(nextLayout);
+    if (activeEventFileNameRef.current === fileName) {
+      setActiveEventFileName(flattenLayout(nextLayout)[0] ?? null);
+    }
+  };
+
+  const handleDropEventOnLayout = (fileName, nextLayout) => {
     setShowVariables(false);
-    setEventLoading(true);
-    setSelectedEvent(event);
+    setSplitLayout(nextLayout);
+    setActiveEventFileName(fileName);
+    fetchEventCode(selectedNameRef.current, fileName);
+  };
+
+  const startEventDrag = (event, dragEvent, source) => {
+    if (!selectedNameRef.current || !event?.fileName) return;
+    const objectName = selectedNameRef.current;
+    const payload = {
+      objectName,
+      fileName: event.fileName,
+      label: event.label,
+      eventType: event.eventType,
+      source
+    };
+    try {
+      dragEvent.dataTransfer.setData("application/x-gma-object-event", JSON.stringify(payload));
+      dragEvent.dataTransfer.setData("text/plain", event.fileName);
+      dragEvent.dataTransfer.effectAllowed = source === "pane" ? "move" : "copyMove";
+    } catch {}
+    setDraggingEvent(payload);
+    setFloatingCodeDrag({
+      target: {
+        kind: "object-event",
+        objectName,
+        fileName: event.fileName,
+        label: event.label,
+        eventType: event.eventType,
+        eventNum: event.eventNum,
+        collisionObjectName: event.collisionObjectName || null
+      },
+      source: source === "pane" ? "object-pane" : "event-list",
+      title: `${objectName} / ${event.label}`,
+      subtitle: event.fileName,
+      onDroppedOutside: () => {
+        setDraggingEvent(null);
+        if (source === "pane" && flattenLayout(splitLayoutRef.current).length > 1) {
+          void closePane(event.fileName);
+        }
+      }
+    });
+  };
+
+  const endEventDrag = () => {
+    setDraggingEvent(null);
+    setFloatingCodeDrag(null);
+  };
+
+  const floatEvent = async (fileName) => {
+    const objectName = selectedNameRef.current;
+    const meta = eventsByFileName.get(fileName);
+    if (!objectName || !meta) return;
+    if (!await flushEvent(fileName)) return;
+    openFloatingCodeWindow({
+      kind: "object-event",
+      objectName,
+      fileName: meta.fileName,
+      label: meta.label,
+      eventType: meta.eventType,
+      eventNum: meta.eventNum,
+      collisionObjectName: meta.collisionObjectName || null
+    });
   };
 
   const openVariables = async () => {
     if (showVariables) return;
-    if (!await flushCode()) return false;
-    setSelectedEvent(null);
+    if (!await flushAllEvents()) return false;
     setShowVariables(true);
   };
 
@@ -380,9 +698,12 @@ export default function ObjectsTab({ active, openRequest }) {
     if (creating || !create.name || nameError) return;
     setCreating(true);
     try {
+      if (!await flushAllEvents()) return;
       const data = await explorerRequest("/local/objects/create", { name: create.name, folderPath: create.folderPath });
       setCreate(null);
       await reload();
+      initializedObjectRef.current = "";
+      setShowVariables(false);
       setSelectedName(data.object.name);
       explorerRef.current?.expandFolderPath(data.object.folderPath);
       void loadProjectSymbols(true);
@@ -395,9 +716,10 @@ export default function ObjectsTab({ active, openRequest }) {
   };
 
   const duplicateObject = async (item, newName) => {
-    if (!await flushCode()) return false;
+    if (!await flushAllEvents()) return false;
     const data = await explorerRequest("/local/objects/duplicate", { sourceName: item.name, newName });
     await reload();
+    initializedObjectRef.current = "";
     setSelectedName(data.object.name);
     void loadProjectSymbols(true);
     showNotice(`"${data.object.name}" 오브젝트를 복제했습니다.`);
@@ -489,10 +811,22 @@ export default function ObjectsTab({ active, openRequest }) {
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || "오브젝트 정보를 불러오지 못했습니다.");
     if (selectedNameRef.current !== name) return null;
-    setDetail(pendingProperties ? patchDetailValues(pendingProperties, data) : data);
+    const sortedEvents = sortObjectEvents(data.eventList || []);
+    setDetail(pendingProperties ? patchDetailValues(pendingProperties, { ...data, eventList: sortedEvents }) : { ...data, eventList: sortedEvents });
     if (preferredFileName) {
-      const matchedEvent = (data.eventList || []).find((event) => event.fileName === preferredFileName);
-      if (matchedEvent) setSelectedEvent(matchedEvent);
+      const matchedEvent = sortedEvents.find((event) => event.fileName === preferredFileName);
+      if (matchedEvent) {
+        if (!findPanePosition(splitLayoutRef.current, preferredFileName)) {
+          const currentLayout = splitLayoutRef.current;
+          if (currentLayout.rows.length === 0) {
+            setSplitLayout(createSinglePaneLayout(preferredFileName));
+          } else {
+            const target = activeEventFileNameRef.current ?? flattenLayout(currentLayout)[0];
+            setSplitLayout(replacePane(currentLayout, target, preferredFileName));
+          }
+        }
+        setActiveEventFileName(preferredFileName);
+      }
     }
     return data;
   };
@@ -501,52 +835,66 @@ export default function ObjectsTab({ active, openRequest }) {
     if (!selectedNameRef.current) return;
     const name = selectedNameRef.current;
     setLintRefreshKey((current) => current + 1);
-    if (Array.isArray(data.eventList)) {
-      setDetail((current) => current ? { ...current, eventList: sortObjectEvents(data.eventList) } : current);
+    const nextEventList = Array.isArray(data.eventList) ? sortObjectEvents(data.eventList) : null;
+    if (nextEventList) {
+      setDetail((current) => current ? { ...current, eventList: nextEventList } : current);
       setItems((current) => current.map((item) =>
         item.name === name
-          ? { ...item, eventCount: data.eventList.length }
+          ? { ...item, eventCount: nextEventList.length }
           : item
       ));
     }
 
-    const currentFileName = selectedEventRef.current?.fileName;
-    const affected = appliedChanges.find((change) =>
-      change.fileName === currentFileName
-    );
-    if (affected && affected.action === "delete") {
-      setSelectedEvent(null);
-      setCode("");
-      setOriginalCode("");
-      codeRef.current = "";
-      return;
-    }
-    if (affected && (affected.action === "update" || affected.action === "create")) {
-      setCode(affected.code);
-      setOriginalCode(affected.code);
-      codeRef.current = affected.code;
-      setSelectedEvent((current) => {
-        if (current?.fileName === affected.fileName) return { ...current, ...affected };
-        return current;
-      });
-      return;
+    const deletedFiles = new Set();
+    const updatedBuffers = {};
+    for (const change of appliedChanges) {
+      if (change.action === "delete") {
+        deletedFiles.add(change.fileName);
+      } else if (change.action === "update" || change.action === "create") {
+        updatedBuffers[change.fileName] = {
+          code: change.code,
+          originalCode: change.code,
+          loading: false,
+          saving: false,
+          loaded: true
+        };
+      }
     }
 
-    if (!selectedEventRef.current) {
+    if (Object.keys(updatedBuffers).length > 0 || deletedFiles.size > 0) {
+      setEventBuffers((current) => {
+        const next = { ...current };
+        for (const fileName of deletedFiles) delete next[fileName];
+        for (const [fileName, buffer] of Object.entries(updatedBuffers)) {
+          if (fileName in next || findPanePosition(splitLayoutRef.current, fileName)) next[fileName] = buffer;
+        }
+        return next;
+      });
+    }
+
+    if (deletedFiles.size > 0) {
+      let nextLayout = splitLayoutRef.current;
+      for (const fileName of deletedFiles) nextLayout = removePane(nextLayout, fileName);
+      setSplitLayout(nextLayout);
+      if (deletedFiles.has(activeEventFileNameRef.current)) {
+        setActiveEventFileName(flattenLayout(nextLayout)[0] ?? null);
+      }
+    } else if (flattenLayout(splitLayoutRef.current).length === 0 && !showVariablesRef.current) {
       const created = appliedChanges.find((change) => change.action === "create");
       if (created) {
-        const event = {
-          fileName: created.fileName,
-          label: created.label,
-          category: created.label,
-          eventType: created.eventType,
-          eventNum: created.eventNum,
-          collisionObjectName: created.collisionObjectName || null
-        };
-        setSelectedEvent(event);
-        setCode(created.code);
-        setOriginalCode(created.code);
-        codeRef.current = created.code;
+        eventCodeOverrideRef.current = { objectName: name, fileName: created.fileName, code: created.code };
+        setEventBuffers((current) => ({
+          ...current,
+          [created.fileName]: {
+            code: created.code,
+            originalCode: created.code,
+            loading: false,
+            saving: false,
+            loaded: true
+          }
+        }));
+        setSplitLayout(createSinglePaneLayout(created.fileName));
+        setActiveEventFileName(created.fileName);
       }
     }
     void loadProjectSymbols(true);
@@ -557,29 +905,29 @@ export default function ObjectsTab({ active, openRequest }) {
     if (!name) return;
     setLintRefreshKey((current) => current + 1);
     if (Array.isArray(data.eventList)) {
-      setDetail((current) => current ? { ...current, eventList: sortObjectEvents(data.eventList) } : current);
+      const sorted = sortObjectEvents(data.eventList);
+      setDetail((current) => current ? { ...current, eventList: sorted } : current);
       setItems((current) => current.map((item) =>
         item.name === name
-          ? { ...item, eventCount: data.eventList.length }
+          ? { ...item, eventCount: sorted.length }
           : item
       ));
+      const validFileNames = new Set(sorted.map((event) => event.fileName));
+      const pruned = pruneLayoutToEvents(splitLayoutRef.current, validFileNames);
+      setSplitLayout(pruned);
+      const remaining = flattenLayout(pruned);
+      if (!remaining.includes(activeEventFileNameRef.current)) {
+        setActiveEventFileName(remaining[0] ?? null);
+      }
+      await reloadDetail(name);
+      for (const fileName of remaining) {
+        fetchEventCode(name, fileName, { force: true });
+      }
+      return;
     }
     await reloadDetail(name);
-    const event = selectedEventRef.current;
-    if (!event) return;
-    try {
-      const response = await fetch(
-        `/local/objects/${encodeURIComponent(name)}/event?fileName=${encodeURIComponent(event.fileName)}`,
-        { cache: "no-store" }
-      );
-      const eventData = await response.json();
-      if (!response.ok) throw new Error(eventData.error || "이벤트 코드를 불러오지 못했습니다.");
-      if (selectedNameRef.current !== name || selectedEventRef.current?.fileName !== event.fileName) return;
-      setCode(eventData.code || "");
-      setOriginalCode(eventData.code || "");
-      codeRef.current = eventData.code || "";
-    } catch (error) {
-      showNotice(error.message);
+    for (const fileName of flattenLayout(splitLayoutRef.current)) {
+      fetchEventCode(name, fileName, { force: true });
     }
   };
 
@@ -600,6 +948,8 @@ export default function ObjectsTab({ active, openRequest }) {
       collisionObjectName: collisionObjectNameValue
     };
     const optimisticCode = `/// ${mapped.label}\n`;
+    const previousLayout = splitLayoutRef.current;
+    const previousActive = activeEventFileNameRef.current;
     setDetail((current) => {
       if (!current) return current;
       const eventList = Array.isArray(current.eventList) ? current.eventList : [];
@@ -617,11 +967,27 @@ export default function ObjectsTab({ active, openRequest }) {
         : item
     ));
     setShowVariables(false);
-    setSelectedEvent(optimisticEvent);
-    setCode(optimisticCode);
-    setOriginalCode(optimisticCode);
-    codeRef.current = optimisticCode;
-    eventCodeOverrideRef.current = { fileName: optimisticEvent.fileName, code: optimisticCode };
+    eventCodeOverrideRef.current = { objectName: name, fileName: optimisticEvent.fileName, code: optimisticCode };
+    setEventBuffers((current) => ({
+      ...current,
+      [optimisticEvent.fileName]: {
+        code: optimisticCode,
+        originalCode: optimisticCode,
+        loading: false,
+        saving: false,
+        loaded: true
+      }
+    }));
+    if (findPanePosition(previousLayout, optimisticEvent.fileName)) {
+      setActiveEventFileName(optimisticEvent.fileName);
+    } else if (previousLayout.rows.length === 0) {
+      setSplitLayout(createSinglePaneLayout(optimisticEvent.fileName));
+      setActiveEventFileName(optimisticEvent.fileName);
+    } else {
+      const target = previousActive ?? flattenLayout(previousLayout)[0];
+      setSplitLayout(replacePane(previousLayout, target, optimisticEvent.fileName));
+      setActiveEventFileName(optimisticEvent.fileName);
+    }
     setAddEventModalOpen(false);
 
     try {
@@ -641,15 +1007,26 @@ export default function ObjectsTab({ active, openRequest }) {
           ? { ...item, eventCount: confirmedEventList.length }
           : item
       ));
-      setSelectedEvent(confirmedEvent);
-      if (typeof data.code === "string" && codeRef.current === optimisticCode) {
-        setCode(data.code);
-        setOriginalCode(data.code);
-        codeRef.current = data.code;
+      if (typeof data.code === "string") {
+        setEventBuffers((current) => {
+          const existing = current[confirmedEvent.fileName];
+          if (existing && existing.code !== optimisticCode) return current;
+          return {
+            ...current,
+            [confirmedEvent.fileName]: {
+              code: data.code,
+              originalCode: data.code,
+              loading: false,
+              saving: false,
+              loaded: true
+            }
+          };
+        });
+        eventCodeOverrideRef.current = { objectName: name, fileName: confirmedEvent.fileName, code: data.code };
+      } else {
+        eventCodeOverrideRef.current = null;
       }
-      eventCodeOverrideRef.current = typeof data.code === "string"
-        ? { fileName: confirmedEvent.fileName, code: data.code }
-        : null;
+      setActiveEventFileName(confirmedEvent.fileName);
       setLintRefreshKey((current) => current + 1);
       void loadProjectSymbols(true);
       showNotice(`"${confirmedEvent.label}" 이벤트를 추가했습니다.`);
@@ -668,12 +1045,13 @@ export default function ObjectsTab({ active, openRequest }) {
             ? { ...item, eventCount: Math.max(0, Number(item.eventCount || 0) - 1) }
             : item
         ));
-        if (selectedEventRef.current?.fileName === optimisticEvent.fileName) {
-          setSelectedEvent(null);
-          setCode("");
-          setOriginalCode("");
-          codeRef.current = "";
-        }
+        setEventBuffers((current) => {
+          const next = { ...current };
+          delete next[optimisticEvent.fileName];
+          return next;
+        });
+        setSplitLayout(previousLayout);
+        setActiveEventFileName(previousActive);
       }
       eventCodeOverrideRef.current = null;
       showNotice(error.message);
@@ -681,7 +1059,7 @@ export default function ObjectsTab({ active, openRequest }) {
   };
 
   const deleteEvent = async (event) => {
-    if (selectedEvent?.fileName === event.fileName && !await flushCode()) return;
+    if (openFileNameSet.has(event.fileName) && !await flushEvent(event.fileName)) return;
     const name = selectedName;
     setDeleteBusy(true);
     try {
@@ -690,7 +1068,16 @@ export default function ObjectsTab({ active, openRequest }) {
         eventNum: event.eventNum,
         collisionObjectName: event.collisionObjectName
       });
-      if (selectedEvent?.fileName === event.fileName) setSelectedEvent(null);
+      const nextLayout = removePane(splitLayoutRef.current, event.fileName);
+      setSplitLayout(nextLayout);
+      if (activeEventFileNameRef.current === event.fileName) {
+        setActiveEventFileName(flattenLayout(nextLayout)[0] ?? null);
+      }
+      setEventBuffers((current) => {
+        const next = { ...current };
+        delete next[event.fileName];
+        return next;
+      });
       setDetail((current) => {
         if (!current) return current;
         const eventList = Array.isArray(current.eventList) ? current.eventList : [];
@@ -726,14 +1113,14 @@ export default function ObjectsTab({ active, openRequest }) {
     }
   };
 
-  const relativePath = selectedName && selectedEvent ? `objects/${selectedName}/${selectedEvent.fileName}` : undefined;
-  const resourceCompletions = useMemo(() => ({
-    objects: items.map(item => ({ name: item.name, detail: "object" })),
-    scripts: [],
-    sprites: sprites.map(sprite => ({ name: sprite.name, detail: "sprite" })),
-    scriptName: selectedName,
-    relativePath
-  }), [items, sprites, selectedName, relativePath]);
+  const completionObjects = useMemo(
+    () => items.map((item) => ({ name: item.name, detail: "object" })),
+    [items]
+  );
+  const completionSprites = useMemo(
+    () => sprites.map((sprite) => ({ name: sprite.name, detail: "sprite" })),
+    [sprites]
+  );
   const parentExcludedNames = (() => {
     if (!selectedName) return [];
     const excluded = new Set([selectedName]);
@@ -894,32 +1281,55 @@ export default function ObjectsTab({ active, openRequest }) {
                           )}
                         </button>
                       </div>
-                      {sortObjectEvents(detail.eventList || []).map((event) => (
-                        <div
-                          key={event.fileName}
-                          className={`group flex h-8 items-stretch overflow-hidden rounded-[3px] border-l-2 ${selectedEvent?.fileName === event.fileName ? "border-[#36A364] bg-[#303D36]" : "border-transparent hover:bg-[#2D2D2D]"}`}
-                        >
-                          <button
-                            type="button"
-                            className="box-border flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 px-2.5 py-2 text-left"
-                            onClick={() => void switchEvent(event)}
+                      {sortedEventList.map((event) => {
+                        const isActiveEvent = !showVariables && activeEventFileName === event.fileName;
+                        const isOpenInSplit = !showVariables && openFileNameSet.has(event.fileName);
+                        const isEventDirty = Boolean(
+                          eventBuffers[event.fileName]?.loaded &&
+                          eventBuffers[event.fileName].code !== eventBuffers[event.fileName].originalCode
+                        );
+                        return (
+                          <div
+                            key={event.fileName}
+                            draggable
+                            onDragStart={(dragEvent) => startEventDrag(event, dragEvent, "list")}
+                            onDragEnd={endEventDrag}
+                            title="클릭하여 열기 · 에디터로 끌어 분할 · 바깥으로 끌어 플로팅"
+                            className={`group flex h-8 items-stretch overflow-hidden rounded-[3px] border-l-2 ${
+                              isActiveEvent
+                                ? "border-[#36A364] bg-[#303D36]"
+                                : isOpenInSplit
+                                  ? "border-[#2D6E48] bg-[#28332D]"
+                                  : "border-transparent hover:bg-[#2D2D2D]"
+                            }`}
                           >
-                            <GmObjectEventIcon eventType={event.eventType} size={14} />
-                            <span className="truncate text-[11px] text-[#DCDCDC]">{event.label}</span>
-                          </button>
-                          <button
-                            type="button"
-                            aria-label={`${event.label} 삭제`}
-                            onClick={(clickEvent) => {
-                              clickEvent.stopPropagation();
-                              setPendingDeleteEvent(event);
-                            }}
-                            className="mr-1 hidden h-7 w-7 shrink-0 self-center place-items-center rounded-[3px] text-[#C9C9C9] hover:bg-[#603030] hover:text-[#FF9C9C] group-hover:grid"
-                          >
-                            ×
-                          </button>
-                        </div>
-                      ))}
+                            <button
+                              type="button"
+                              className="box-border flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 px-2.5 py-2 text-left"
+                              onClick={() => void switchEvent(event)}
+                            >
+                              <GmObjectEventIcon eventType={event.eventType} size={14} />
+                              <span className="truncate text-[11px] text-[#DCDCDC]">{event.label}</span>
+                              {isEventDirty && (
+                                <span className="ml-auto shrink-0 text-[12px] leading-none text-[#E7C36A]" title="저장되지 않은 변경사항">
+                                  *
+                                </span>
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`${event.label} 삭제`}
+                              onClick={(clickEvent) => {
+                                clickEvent.stopPropagation();
+                                setPendingDeleteEvent(event);
+                              }}
+                              className="mr-1 hidden h-7 w-7 shrink-0 self-center place-items-center rounded-[3px] text-[#C9C9C9] hover:bg-[#603030] hover:text-[#FF9C9C] group-hover:grid"
+                            >
+                              ×
+                            </button>
+                          </div>
+                        );
+                      })}
                     </div>
                   </section>
                 </div>
@@ -949,25 +1359,58 @@ export default function ObjectsTab({ active, openRequest }) {
                   onCountChange={setVariableCount}
                   showNotice={showNotice}
                 />
-              ) : selectedEvent ? (
+              ) : openFileNames.length > 0 ? (
                 <>
                   <header className="flex h-12 shrink-0 items-center gap-2 border-b border-[#141414] px-3">
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1">
+                    <div
+                      className={`min-w-0 ${activeEvent ? "cursor-grab rounded-[3px] px-1 py-0.5 hover:bg-[#2C2C2C] active:cursor-grabbing" : ""}`}
+                      draggable={Boolean(activeEvent)}
+                      onDragStart={(dragEvent) => {
+                        if (activeEvent) startEventDrag(activeEvent, dragEvent, "pane");
+                      }}
+                      onDragEnd={endEventDrag}
+                      title={activeEvent ? "드래그하여 바깥에 놓으면 플로팅 창으로 띄웁니다" : undefined}
+                    >
+                      <div className="flex items-center gap-1.5">
+                        {activeEvent && <GripVertical size={13} className="shrink-0 text-[#7A7A7A]" aria-hidden="true" />}
                         <h2 className="flex min-w-0 items-center gap-1 truncate text-[12px] font-bold text-[#EFEFEF]">
                           <span className="shrink-0">{selectedName}</span>
-                          <span className="shrink-0 text-[#777]">/</span>
-                          <GmObjectEventIcon eventType={selectedEvent.eventType} size={15} />
-                          <span className="truncate">{selectedEvent.label} ({selectedEvent.fileName})</span>
+                          {activeEvent && (
+                            <>
+                              <span className="shrink-0 text-[#777]">/</span>
+                              <GmObjectEventIcon eventType={activeEvent.eventType} size={15} />
+                              <span className="truncate">{activeEvent.label} ({activeEvent.fileName})</span>
+                            </>
+                          )}
                         </h2>
-                        {dirty && <span className="text-[13px] text-[#E7C36A]" title="저장되지 않은 변경사항">*</span>}
+                        {(activeDirty || dirty) && (
+                          <span className="text-[13px] text-[#E7C36A]" title="저장되지 않은 변경사항">*</span>
+                        )}
+                        {openFileNames.length > 1 && (
+                          <span
+                            className="shrink-0 rounded-[3px] border border-[#3E5C4A] bg-[#24382C] px-1.5 py-0.5 text-[9px] font-semibold text-[#9FDDB6]"
+                            title={`열린 분할 이벤트 창 (${openFileNames.length}/${MAX_EVENT_PANES})`}
+                          >
+                            {openFileNames.length}/{MAX_EVENT_PANES}
+                          </span>
+                        )}
                       </div>
                     </div>
-                    <button type="button" onClick={() => setSettingsOpen(true)} className="secondary-button ml-auto !h-8 !min-h-8 !px-2 text-[10px]">
+                    {activeEvent && (
+                      <button
+                        type="button"
+                        onClick={() => { void floatEvent(activeEvent.fileName); }}
+                        className="secondary-button ml-auto !h-8 !min-h-8 !px-2 text-[10px]"
+                        title="현재 이벤트를 플로팅 창으로 띄우기"
+                      >
+                        <PictureInPicture2 size={13} /> 플로팅
+                      </button>
+                    )}
+                    <button type="button" onClick={() => setSettingsOpen(true)} className={`secondary-button !h-8 !min-h-8 !px-2 text-[10px] ${activeEvent ? "" : "ml-auto"}`}>
                       <Settings size={13} /> 에디터 설정
                     </button>
-                    <button type="button" onClick={flushCode} disabled={saving || !dirty} className="primary-button !h-8 !min-h-8 !px-3 text-[10px]" title="Ctrl+S">
-                      <Save size={13} /> {saving ? "저장 중" : "저장 (Ctrl+S)"}
+                    <button type="button" onClick={() => { void flushAllEvents(); }} disabled={saving || !dirty} className="primary-button !h-8 !min-h-8 !px-3 text-[10px]" title="Ctrl+S">
+                      <Save size={13} /> {saving ? "저장 중" : dirtyFileNames.length > 1 ? `전체 저장 (${dirtyFileNames.length})` : "저장 (Ctrl+S)"}
                     </button>
                     <button
                       type="button"
@@ -979,25 +1422,31 @@ export default function ObjectsTab({ active, openRequest }) {
                     </button>
                   </header>
                   <div className="relative flex h-full min-h-0 min-w-0 flex-1 overflow-hidden">
-                    <div className="flex min-w-0 flex-1" style={{ minWidth: aiPanelOpen ? 400 : undefined }}>
-                      <GmGmlEditor
-                        loading={eventLoading}
-                        value={code}
-                        fileName={selectedEvent.fileName}
-                        relativePath={relativePath}
-                        scriptName={selectedName}
+                    <div className="flex min-h-0 min-w-0 flex-1" style={{ minWidth: aiPanelOpen ? 400 : undefined }}>
+                      <ObjectEventSplitWorkspace
+                        active={active}
+                        objectName={selectedName}
+                        eventsByFileName={eventsByFileName}
+                        layout={splitLayout}
+                        buffers={eventBuffers}
+                        activeEventFileName={activeEventFileName}
+                        draggingEvent={draggingEvent}
+                        autoSaveEnabled={codeEditorSettings.autoSave}
+                        autoSaveIntervalSec={codeEditorSettings.autoSaveIntervalSec}
                         lintRefreshKey={lintRefreshKey}
-                        objectAiContext={{
-                          objectName: selectedName,
-                          eventFileName: selectedEvent.fileName,
-                          eventLabel: selectedEvent.label,
-                          eventType: selectedEvent.eventType,
-                          eventNum: selectedEvent.eventNum,
-                          collisionObjectName: selectedEvent.collisionObjectName || undefined
-                        }}
-                        onChange={setCode}
-                        onSave={() => { void flushCode(); }}
-                        resources={resourceCompletions}
+                        objects={completionObjects}
+                        sprites={completionSprites}
+                        onActivatePane={setActiveEventFileName}
+                        onChangeCode={handleEventCodeChange}
+                        onSaveEvent={saveEventFile}
+                        onFloatPane={(fileName) => { void floatEvent(fileName); }}
+                        onClosePane={(fileName) => { void closePane(fileName); }}
+                        onLayoutChange={setSplitLayout}
+                        onDropEvent={handleDropEventOnLayout}
+                        onStartPaneDrag={(event, dragEvent) => startEventDrag(event, dragEvent, "pane")}
+                        onEndEventDrag={endEventDrag}
+                        onError={showNotice}
+                        registerFlush={registerFlush}
                       />
                     </div>
                     {aiPanelOpen && (
@@ -1019,7 +1468,7 @@ export default function ObjectsTab({ active, openRequest }) {
                         onClose={() => setAiPanelOpen(false)}
                         objectName={selectedName}
                         detail={detail}
-                        activeEvent={selectedEvent}
+                        activeEvent={activeEvent}
                         width={aiPanelWidth}
                         projectAssets={{
                           scripts,
@@ -1035,9 +1484,24 @@ export default function ObjectsTab({ active, openRequest }) {
                   </div>
                 </>
               ) : (
-                <div className="grid h-full place-items-center p-8 text-center">
+                <div
+                  data-code-drop-zone="object-split"
+                  className="grid h-full place-items-center p-8 text-center"
+                  onDragOver={(dragEvent) => {
+                    if (!draggingEvent || draggingEvent.objectName !== selectedName) return;
+                    dragEvent.preventDefault();
+                    dragEvent.dataTransfer.dropEffect = "copy";
+                  }}
+                  onDrop={(dragEvent) => {
+                    if (!draggingEvent || draggingEvent.objectName !== selectedName) return;
+                    dragEvent.preventDefault();
+                    const fileName = draggingEvent.fileName;
+                    endEventDrag();
+                    handleDropEventOnLayout(fileName, createSinglePaneLayout(fileName));
+                  }}
+                >
                   <div className="max-w-[460px] text-[12px] leading-6 text-[#9E9E9E]">
-                    중앙 인스펙터에서 편집할 이벤트를 선택하거나 `+ 이벤트 추가`로 새 이벤트를 만드세요.
+                    중앙 인스펙터에서 편집할 이벤트를 선택하거나 끌어다 놓으세요. 새 이벤트는 `+ 이벤트 추가`로 만들 수 있습니다.
                   </div>
                 </div>
               )}

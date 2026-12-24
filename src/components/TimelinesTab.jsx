@@ -3,11 +3,27 @@ import { resourceItems } from "../utils/resourceItems";
 import { useAutoSaveResource } from "../utils/useAutoSaveResource";
 import { useStableHandlers } from "../utils/useStableHandlers";
 import { memo, useMemo, useCallback, useEffect, useRef, useState } from "react";
-import { AlertTriangle, Clock3, Copy, FileCode2, Plus, RefreshCw, Save, Trash2, WandSparkles } from "lucide-react";
+import { AlertTriangle, Clock3, Copy, FileCode2, GripVertical, PictureInPicture2, Plus, RefreshCw, Save, Trash2, WandSparkles } from "lucide-react";
 import ResourceExplorerTree, { ResourceExplorerDialog, resourceNameError } from "./ResourceExplorerTree";
-import { GmGmlEditor } from "./GmGmlEditor";
 import PanelResizeHandle from "./PanelResizeHandle";
 import GmTimelineAiPanel from "./GmTimelineAiPanel";
+import TimelineMomentSplitWorkspace from "./timelines/TimelineMomentSplitWorkspace";
+import {
+  createEmptyLayout,
+  createSinglePaneLayout,
+  findPanePosition,
+  flattenLayout,
+  MAX_EVENT_PANES,
+  pruneLayoutToEvents,
+  removePane,
+  replacePane
+} from "./objects/eventSplitLayout";
+import {
+  openFloatingCodeWindow,
+  publishFloatingCodeSaved,
+  setFloatingCodeDrag,
+  subscribeFloatingCodeSaved
+} from "./floatingCode/floatingCodeStore";
 import { createExplorerFolder, deleteExplorerFolder, explorerRequest, moveExplorerResource, readFolderContents } from "./resourceExplorerApi";
 import { useCodeEditorSettings } from "../utils/codeEditorSettings";
 import { loadProjectSymbols } from "../utils/gmlProjectSymbolsStore";
@@ -51,76 +67,191 @@ function matchesSaved(moments, saved) {
 }
 
 const emptyWarnings = [];
-const TimelineEditor = memo(GmGmlEditor);
 
-const MomentRow = memo(function MomentRow({ moment, selected, numberDraft, description, warnings, actions }) {
-  const { selectMoment, setMomentDrafts, setDescriptionDrafts, commitMomentNumber, commitDescription,
-    cancelMomentNumberDraft, cancelDescriptionDraft } = actions;
+const MomentRow = memo(function MomentRow({
+  moment,
+  selected,
+  openInSplit,
+  numberDraft,
+  description,
+  warnings,
+  actions
+}) {
+  const {
+    selectMoment,
+    setMomentDrafts,
+    setDescriptionDrafts,
+    commitMomentNumber,
+    commitDescription,
+    cancelMomentNumberDraft,
+    cancelDescriptionDraft,
+    startMomentDrag,
+    endMomentDrag
+  } = actions;
+  const [editingField, setEditingField] = useState(null);
+  const numberInputRef = useRef(null);
+  const descInputRef = useRef(null);
+
+  useEffect(() => {
+    if (editingField === "number") {
+      numberInputRef.current?.focus();
+      numberInputRef.current?.select();
+    } else if (editingField === "description") {
+      descInputRef.current?.focus();
+      descInputRef.current?.select();
+    }
+  }, [editingField]);
+
+  const startEditing = (field, event) => {
+    event.stopPropagation();
+    selectMoment(moment);
+    setEditingField(field);
+  };
+
   return (
-  <div
-    className={`flex min-w-0 items-center gap-1.5 border-b border-[#303030] px-2 py-1.5 text-[11px] ${selected ? "bg-[#385342] text-[#E5F3EA]" : "text-[#CCCCCC] hover:bg-[#343434]"}`}
-  >
-    <input
-      aria-label={`모멘트 ${moment} 번호`}
-      type="text"
-      inputMode="numeric"
-      className="h-7 w-16 shrink-0 rounded-[3px] border border-[#4A4A4A] bg-[#202020] px-1.5 font-mono text-[11px] font-bold text-[#EFEFEF] focus:border-[#7BAE8D] focus:outline-none"
-      value={numberDraft}
-      onFocus={() => selectMoment(moment)}
+    <div
+      role="button"
+      tabIndex={0}
+      draggable={!editingField}
+      onDragStart={(dragEvent) => {
+        if (editingField) {
+          dragEvent.preventDefault();
+          return;
+        }
+        startMomentDrag(moment, description, dragEvent);
+      }}
+      onDragEnd={endMomentDrag}
       onClick={() => selectMoment(moment)}
-      onChange={(event) => setMomentDrafts((current) => ({ ...current, [moment]: event.target.value }))}
-      onBlur={(event) => commitMomentNumber(moment, event.target.value)}
       onKeyDown={(event) => {
-        if (event.nativeEvent.isComposing) return;
-        if (event.key === "Enter") {
+        if (editingField) return;
+        if (event.key === "Enter" || event.key === " ") {
           event.preventDefault();
-          event.currentTarget.blur();
-        } else if (event.key === "Escape") {
-          event.preventDefault();
-          cancelMomentNumberDraft(moment);
+          selectMoment(moment);
         }
       }}
-    />
-    {warnings.length > 0 && (
-      <span title={warnings.map((warning) => warning.message).join("\n")} className="grid h-6 w-5 shrink-0 place-items-center text-[#E4C86C]" aria-label={`${warnings.length}개 시간순 경고`}>
-        <AlertTriangle size={13} />
-      </span>
-    )}
-    <input
-      aria-label={`모멘트 ${moment} 설명`}
-      type="text"
-      className="h-7 min-w-0 flex-1 rounded-[3px] border border-[#4A4A4A] bg-[#202020] px-1.5 text-[11px] text-[#EFEFEF] placeholder:text-[#777777] focus:border-[#7BAE8D] focus:outline-none"
-      placeholder="설명 없음"
-      value={description}
-      onFocus={() => selectMoment(moment)}
-      onClick={() => selectMoment(moment)}
-      onChange={(event) => setDescriptionDrafts((current) => ({ ...current, [moment]: event.target.value }))}
-      onBlur={(event) => commitDescription(moment, event.target.value)}
-      onKeyDown={(event) => {
-        if (event.nativeEvent.isComposing) return;
-        if (event.key === "Enter") {
-          event.preventDefault();
-          event.currentTarget.blur();
-        } else if (event.key === "Escape") {
-          event.preventDefault();
-          cancelDescriptionDraft(moment);
-        }
-      }}
-    />
-  </div>
+      title="클릭하여 열기 · 더블클릭으로 번호/설명 수정 · 에디터로 끌어 분할 · 바깥으로 끌어 플로팅"
+      className={`group flex min-h-9 min-w-0 cursor-pointer select-none items-center gap-1.5 border-b border-l-2 border-b-[#303030] px-1.5 py-1.5 text-[11px] transition-colors ${
+        selected
+          ? "border-l-[#36A364] bg-[#304237] text-[#E9F7EE]"
+          : openInSplit
+            ? "border-l-[#2D6E48] bg-[#28332D] text-[#D8E5DD]"
+            : "border-l-transparent text-[#CCCCCC] hover:bg-[#323232]"
+      }`}
+    >
+      <GripVertical
+        size={12}
+        className="shrink-0 cursor-grab text-[#6E6E6E] group-hover:text-[#A5A5A5] active:cursor-grabbing"
+        aria-hidden="true"
+      />
+      {editingField === "number" ? (
+        <input
+          ref={numberInputRef}
+          aria-label={`모멘트 ${moment} 번호`}
+          type="text"
+          inputMode="numeric"
+          className="h-6 w-14 shrink-0 rounded-[3px] border border-[#56B67B] bg-[#1C1C1C] px-1.5 font-mono text-[11px] font-bold text-[#EFEFEF] focus:outline-none"
+          value={numberDraft}
+          onClick={(event) => event.stopPropagation()}
+          onChange={(event) => setMomentDrafts((current) => ({ ...current, [moment]: event.target.value }))}
+          onBlur={(event) => {
+            commitMomentNumber(moment, event.target.value);
+            setEditingField(null);
+          }}
+          onKeyDown={(event) => {
+            event.stopPropagation();
+            if (event.nativeEvent.isComposing) return;
+            if (event.key === "Enter") {
+              event.preventDefault();
+              event.currentTarget.blur();
+            } else if (event.key === "Escape") {
+              event.preventDefault();
+              cancelMomentNumberDraft(moment);
+              setEditingField(null);
+            }
+          }}
+        />
+      ) : (
+        <span
+          onDoubleClick={(event) => startEditing("number", event)}
+          className={`flex h-6 w-14 shrink-0 items-center rounded-[3px] border px-1.5 font-mono text-[11px] font-bold ${
+            selected
+              ? "border-[#4E8565] bg-[#1F2C24] text-[#E9F7EE]"
+              : "border-[#424242] bg-[#1F1F1F] text-[#EFEFEF]"
+          }`}
+          title="더블클릭하여 모멘트 번호 수정"
+        >
+          <span className="truncate">{moment}</span>
+        </span>
+      )}
+      {warnings.length > 0 && (
+        <span title={warnings.map((warning) => warning.message).join("\n")} className="grid h-5 w-4 shrink-0 place-items-center text-[#E4C86C]" aria-label={`${warnings.length}개 시간순 경고`}>
+          <AlertTriangle size={12} />
+        </span>
+      )}
+      {editingField === "description" ? (
+        <input
+          ref={descInputRef}
+          aria-label={`모멘트 ${moment} 설명`}
+          type="text"
+          className="h-6 min-w-0 flex-1 rounded-[3px] border border-[#56B67B] bg-[#1C1C1C] px-1.5 text-[11px] text-[#EFEFEF] placeholder:text-[#777777] focus:outline-none"
+          placeholder="설명 없음"
+          value={description}
+          onClick={(event) => event.stopPropagation()}
+          onChange={(event) => setDescriptionDrafts((current) => ({ ...current, [moment]: event.target.value }))}
+          onBlur={(event) => {
+            commitDescription(moment, event.target.value);
+            setEditingField(null);
+          }}
+          onKeyDown={(event) => {
+            event.stopPropagation();
+            if (event.nativeEvent.isComposing) return;
+            if (event.key === "Enter") {
+              event.preventDefault();
+              event.currentTarget.blur();
+            } else if (event.key === "Escape") {
+              event.preventDefault();
+              cancelDescriptionDraft(moment);
+              setEditingField(null);
+            }
+          }}
+        />
+      ) : (
+        <span
+          onDoubleClick={(event) => startEditing("description", event)}
+          className={`min-w-0 flex-1 truncate px-0.5 text-[11px] ${description ? "text-inherit" : "text-[#787878]"}`}
+          title={description ? `${description} (더블클릭하여 수정)` : "더블클릭하여 설명 입력"}
+        >
+          {description || "설명 없음"}
+        </span>
+      )}
+    </div>
   );
 });
 
 // Rows display numbers, descriptions and warnings. Code is read from the
 // current snapshot by the handlers, never from a memoized row.
-const MomentList = memo(function MomentList({ moments, selectedMoment, actions, momentDrafts, descriptionDrafts, warningsByMoment }) {
+const MomentList = memo(function MomentList({
+  moments,
+  selectedMoment,
+  openKeySet,
+  actions,
+  momentDrafts,
+  descriptionDrafts,
+  warningsByMoment
+}) {
   return moments.map(({ moment, description }) => (
-    <MomentRow key={moment} moment={moment} selected={selectedMoment === moment} actions={actions}
+    <MomentRow
+      key={moment}
+      moment={moment}
+      selected={selectedMoment === moment}
+      openInSplit={openKeySet.has(String(moment))}
+      actions={actions}
       numberDraft={momentDrafts[moment] ?? String(moment)}
       description={descriptionDrafts[moment] ?? description ?? ""}
-      warnings={warningsByMoment.get(moment) ?? emptyWarnings}/>
+      warnings={warningsByMoment.get(moment) ?? emptyWarnings}
+    />
   ));
-}, (a, b) => a.selectedMoment === b.selectedMoment && a.actions === b.actions &&
+}, (a, b) => a.selectedMoment === b.selectedMoment && a.openKeySet === b.openKeySet && a.actions === b.actions &&
   a.momentDrafts === b.momentDrafts && a.descriptionDrafts === b.descriptionDrafts &&
   a.warningsByMoment === b.warningsByMoment && a.moments.length === b.moments.length &&
   a.moments.every((entry, i) => entry.moment === b.moments[i].moment && entry.description === b.moments[i].description));
@@ -136,8 +267,9 @@ export default function TimelinesTab({ active }) {
   const [loadError, setLoadError] = useState("");
   const [detailLoading, setDetailLoading] = useState(false);
   const [moments, setMoments] = useState([]);
+  const [splitLayout, setSplitLayout] = useState(() => createEmptyLayout());
   const [selectedMoment, setSelectedMoment] = useState(null);
-  const [code, setCode] = useState("");
+  const [draggingMoment, setDraggingMoment] = useState(null);
   const [addMoment, setAddMoment] = useState("0");
   const [momentDrafts, setMomentDrafts] = useState({});
   const [descriptionDrafts, setDescriptionDrafts] = useState({});
@@ -174,11 +306,12 @@ export default function TimelinesTab({ active }) {
   });
   const explorerRef = useRef(null);
   const layoutRef = useRef(null);
-  const codeEditorRef = useRef(null);
   const requestRef = useRef(null);
   const noticeTimer = useRef(null);
   const selectedNameRef = useRef("");
   const momentsRef = useRef([]);
+  const splitLayoutRef = useRef(splitLayout);
+  const selectedMomentRef = useRef(selectedMoment);
   const savedCodesRef = useRef(new Map());
   const savingRef = useRef(false);
   const timelineSymbolCacheRef = useRef(createTimelineSymbolCache());
@@ -187,7 +320,16 @@ export default function TimelinesTab({ active }) {
 
   selectedNameRef.current = selectedName;
   momentsRef.current = moments;
+  splitLayoutRef.current = splitLayout;
+  selectedMomentRef.current = selectedMoment;
   const dirty = !matchesSaved(moments, savedCodesRef.current);
+  const openKeys = useMemo(() => flattenLayout(splitLayout), [splitLayout]);
+  const openKeySet = useMemo(() => new Set(openKeys), [openKeys]);
+  const momentsByKey = useMemo(() => {
+    const map = new Map();
+    for (const entry of moments) map.set(String(entry.moment), entry);
+    return map;
+  }, [moments]);
 
   useEffect(() => {
     if (!active || !selectedName || detailLoading) return;
@@ -254,10 +396,18 @@ export default function TimelinesTab({ active }) {
   }, []);
 
   useEffect(() => {
+    if (!active) {
+      setDraggingMoment(null);
+      setFloatingCodeDrag(null);
+    }
+  }, [active]);
+
+  useEffect(() => {
     if (!selectedName) {
       setMoments([]);
+      setSplitLayout(createEmptyLayout());
       setSelectedMoment(null);
-      setCode("");
+      setDraggingMoment(null);
       setMomentDrafts({});
       setDescriptionDrafts({});
       timelineSymbolCacheRef.current = createTimelineSymbolCache();
@@ -267,8 +417,9 @@ export default function TimelinesTab({ active }) {
     const controller = new AbortController();
     setOrderWarnings([]);
     setDetailLoading(true);
+    setSplitLayout(createEmptyLayout());
     setSelectedMoment(null);
-    setCode("");
+    setDraggingMoment(null);
     setMomentDrafts({});
     setDescriptionDrafts({});
     fetch(`/local/timelines/${encodeURIComponent(selectedName)}`, { cache: "no-store", signal: controller.signal })
@@ -288,12 +439,13 @@ export default function TimelinesTab({ active }) {
           setDescriptionDrafts(Object.fromEntries(nextMoments.map((entry) => [entry.moment, entry.description])));
           savedCodesRef.current = savedCodes(nextMoments);
           if (nextMoments.length) {
-            setSelectedMoment(nextMoments[0].moment);
-            setCode(nextMoments[0].code);
+            const first = nextMoments[0].moment;
+            setSplitLayout(createSinglePaneLayout(String(first)));
+            setSelectedMoment(first);
             setAddMoment(String((nextMoments[nextMoments.length - 1]?.moment ?? -1) + 1));
           } else {
+            setSplitLayout(createEmptyLayout());
             setSelectedMoment(null);
-            setCode("");
             setAddMoment("0");
           }
         }
@@ -302,8 +454,8 @@ export default function TimelinesTab({ active }) {
         if (!controller.signal.aborted) {
           setMoments([]);
           momentsRef.current = [];
+          setSplitLayout(createEmptyLayout());
           setSelectedMoment(null);
-          setCode("");
           showNotice(error.message);
         }
       })
@@ -331,6 +483,9 @@ export default function TimelinesTab({ active }) {
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "타임라인 모멘트를 저장하지 못했습니다.");
       savedCodesRef.current = savedCodes(snapshot);
+      if (selectedMoment !== null) {
+        publishFloatingCodeSaved({ kind: "timeline-moment", timelineName: name, moment: selectedMoment }, "docked");
+      }
       if (!silent) showNotice(`"${name}" 타임라인을 저장했습니다.`);
     } catch (error) {
       if (!silent) showNotice(error.message);
@@ -361,6 +516,35 @@ export default function TimelinesTab({ active }) {
     window.addEventListener("beforeunload", handleBeforeUnload);
     return () => window.removeEventListener("beforeunload", handleBeforeUnload);
   }, [dirty]);
+
+  useEffect(() => subscribeFloatingCodeSaved(({ target, source }) => {
+    if (source !== "floating" || target.kind !== "timeline-moment" || target.timelineName !== selectedNameRef.current) return;
+    if (dirty) return;
+    const name = selectedNameRef.current;
+    fetch(`/local/timelines/${encodeURIComponent(name)}`, { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!data || selectedNameRef.current !== name) return;
+        const nextMoments = (data.moments || []).map((entry) => ({
+          moment: Number(entry.moment),
+          code: typeof entry.code === "string" ? entry.code : "",
+          description: typeof entry.description === "string" ? entry.description : timelineDescription(entry.code)
+        }));
+        momentsRef.current = nextMoments;
+        savedCodesRef.current = savedCodes(nextMoments);
+        setMoments(nextMoments);
+        const validKeys = new Set(nextMoments.map((entry) => String(entry.moment)));
+        setSplitLayout((current) => pruneLayoutToEvents(current, validKeys));
+      })
+      .catch(() => {});
+  }), [dirty]);
+
+  const floatMoment = async (moment) => {
+    const timelineName = selectedNameRef.current;
+    if (!timelineName || moment === null || moment === undefined) return;
+    if (!await flushMoments()) return;
+    openFloatingCodeWindow({ kind: "timeline-moment", timelineName, moment });
+  };
 
   const switchTimeline = async (name) => {
     if (name === selectedName) return true;
@@ -450,26 +634,82 @@ export default function TimelinesTab({ active }) {
   };
 
   const selectMoment = (moment) => {
-    if (moment === selectedMoment) return;
-    const next = moments.find((entry) => entry.moment === moment);
-    if (!next) return;
+    const key = String(moment);
+    if (!momentsRef.current.some((entry) => entry.moment === moment)) return;
+    const currentLayout = splitLayoutRef.current;
+    if (findPanePosition(currentLayout, key)) {
+      setSelectedMoment(moment);
+      return;
+    }
+    if (currentLayout.rows.length === 0) {
+      setSplitLayout(createSinglePaneLayout(key));
+    } else {
+      const targetKey = selectedMomentRef.current !== null && findPanePosition(currentLayout, String(selectedMomentRef.current))
+        ? String(selectedMomentRef.current)
+        : flattenLayout(currentLayout)[0];
+      setSplitLayout(replacePane(currentLayout, targetKey, key));
+    }
     setSelectedMoment(moment);
-    setCode(next.code);
   };
 
-  const updateMomentCode = (nextCode) => {
-    const index = moments.findIndex(entry => entry.moment === selectedMoment);
-    if (index < 0 || moments[index].code === nextCode) return;
-    const description = timelineDescription(nextCode);
-    const next = moments.slice();
-    next[index] = { ...moments[index], code: nextCode, description };
-    momentsRef.current = next;
-    setCode(nextCode);
-    setMoments(next);
-    if (description !== moments[index].description) {
-      setDescriptionDrafts(current => ({ ...current, [selectedMoment]: description }));
+  const closeMomentPane = (moment) => {
+    const key = String(moment);
+    const nextLayout = removePane(splitLayoutRef.current, key);
+    setSplitLayout(nextLayout);
+    if (selectedMomentRef.current === moment) {
+      const firstKey = flattenLayout(nextLayout)[0];
+      setSelectedMoment(firstKey !== undefined ? Number(firstKey) : null);
     }
   };
+
+  const startMomentDrag = (moment, description, dragEvent, source = "list") => {
+    const timelineName = selectedNameRef.current;
+    if (!timelineName) return;
+    const payload = { timelineName, moment, description: description || "", source };
+    try {
+      dragEvent.dataTransfer.setData("application/x-gma-timeline-moment", JSON.stringify(payload));
+      dragEvent.dataTransfer.setData("text/plain", `moment_${moment}.gml`);
+      dragEvent.dataTransfer.effectAllowed = source === "pane" ? "move" : "copyMove";
+    } catch {}
+    setDraggingMoment(payload);
+    setFloatingCodeDrag({
+      target: { kind: "timeline-moment", timelineName, moment },
+      source: source === "pane" ? "header" : "event-list",
+      title: `${timelineName} / moment_${moment}.gml`,
+      subtitle: description || `Step ${moment}`,
+      onDroppedOutside: () => {
+        setDraggingMoment(null);
+        if (source === "pane" && flattenLayout(splitLayoutRef.current).length > 1) {
+          closeMomentPane(moment);
+        }
+      }
+    });
+  };
+
+  const endMomentDrag = () => {
+    setDraggingMoment(null);
+    setFloatingCodeDrag(null);
+  };
+
+  const handleDropMoment = (moment, nextLayout) => {
+    setSplitLayout(nextLayout);
+    setSelectedMoment(moment);
+  };
+
+  const updateMomentCodeById = useCallback((moment, nextCode) => {
+    const list = momentsRef.current;
+    const index = list.findIndex((entry) => entry.moment === moment);
+    if (index < 0 || list[index].code === nextCode) return;
+    const prevDescription = list[index].description;
+    const description = timelineDescription(nextCode);
+    const next = list.slice();
+    next[index] = { ...list[index], code: nextCode, description };
+    momentsRef.current = next;
+    setMoments(next);
+    if (description !== prevDescription) {
+      setDescriptionDrafts((current) => ({ ...current, [moment]: description }));
+    }
+  }, []);
 
   const addMomentHandler = () => {
     const number = Number(addMoment);
@@ -477,38 +717,57 @@ export default function TimelinesTab({ active }) {
       showNotice("모멘트 번호는 0 이상의 정수여야 합니다.");
       return;
     }
-    if (moments.some((entry) => entry.moment === number)) {
+    if (momentsRef.current.some((entry) => entry.moment === number)) {
       showNotice(`모멘트 ${number}번이 이미 존재합니다.`);
       return;
     }
-    const next = [...moments, { moment: number, code: "", description: "" }]
+    const next = [...momentsRef.current, { moment: number, code: "", description: "" }]
       .sort((a, b) => a.moment - b.moment);
     momentsRef.current = next;
     setMoments(next);
+    const key = String(number);
+    const currentLayout = splitLayoutRef.current;
+    if (currentLayout.rows.length === 0) {
+      setSplitLayout(createSinglePaneLayout(key));
+    } else {
+      const targetKey = selectedMomentRef.current !== null && findPanePosition(currentLayout, String(selectedMomentRef.current))
+        ? String(selectedMomentRef.current)
+        : flattenLayout(currentLayout)[0];
+      setSplitLayout(replacePane(currentLayout, targetKey, key));
+    }
     setSelectedMoment(number);
-    setCode("");
     setAddMoment(String(number + 1));
   };
 
   const removeSelectedMoment = () => {
-    if (selectedMoment === null) return;
-    const next = moments.filter((entry) => entry.moment !== selectedMoment)
+    const targetMoment = selectedMomentRef.current;
+    if (targetMoment === null) return;
+    const next = momentsRef.current.filter((entry) => entry.moment !== targetMoment)
       .sort((a, b) => a.moment - b.moment);
     momentsRef.current = next;
     setMoments(next);
     setMomentDrafts((current) => {
       const nextDrafts = { ...current };
-      delete nextDrafts[selectedMoment];
+      delete nextDrafts[targetMoment];
       return nextDrafts;
     });
     setDescriptionDrafts((current) => {
       const nextDrafts = { ...current };
-      delete nextDrafts[selectedMoment];
+      delete nextDrafts[targetMoment];
       return nextDrafts;
     });
-    const fallback = next.length ? next[0].moment : null;
-    setSelectedMoment(fallback);
-    setCode(fallback === null ? "" : (next.find((entry) => entry.moment === fallback)?.code ?? ""));
+    const pruned = removePane(splitLayoutRef.current, String(targetMoment));
+    const remaining = flattenLayout(pruned);
+    if (remaining.length > 0) {
+      setSplitLayout(pruned);
+      setSelectedMoment(Number(remaining[0]));
+    } else if (next.length > 0) {
+      setSplitLayout(createSinglePaneLayout(String(next[0].moment)));
+      setSelectedMoment(next[0].moment);
+    } else {
+      setSplitLayout(createEmptyLayout());
+      setSelectedMoment(null);
+    }
   };
 
   const commitMomentNumber = (entry, rawDraft) => {
@@ -534,6 +793,7 @@ export default function TimelinesTab({ active }) {
     momentsRef.current = next;
     setMoments(next);
     setSelectedMoment((current) => current === entry.moment ? number : current);
+    setSplitLayout((current) => replacePane(current, String(entry.moment), String(number)));
     setMomentDrafts((current) => {
       const nextDrafts = { ...current };
       delete nextDrafts[entry.moment];
@@ -568,7 +828,6 @@ export default function TimelinesTab({ active }) {
     momentsRef.current = next;
     setMoments(next);
     setDescriptionDrafts((current) => ({ ...current, [entry.moment]: nextDescription }));
-    if (selectedMoment === entry.moment) setCode(nextCode);
   };
 
   const cancelDescriptionDraft = (entry) => {
@@ -594,12 +853,21 @@ export default function TimelinesTab({ active }) {
       showNotice(`모멘트 ${number}번이 이미 존재합니다.`);
       return;
     }
-    const next = [...moments, { ...source, moment: number }]
+    const next = [...momentsRef.current, { ...source, moment: number }]
       .sort((a, b) => a.moment - b.moment);
     momentsRef.current = next;
     setMoments(next);
+    const key = String(number);
+    const currentLayout = splitLayoutRef.current;
+    if (currentLayout.rows.length === 0) {
+      setSplitLayout(createSinglePaneLayout(key));
+    } else {
+      const targetKey = selectedMomentRef.current !== null && findPanePosition(currentLayout, String(selectedMomentRef.current))
+        ? String(selectedMomentRef.current)
+        : flattenLayout(currentLayout)[0];
+      setSplitLayout(replacePane(currentLayout, targetKey, key));
+    }
     setSelectedMoment(number);
-    setCode(source.code);
     setMomentDrafts((current) => ({ ...current, [number]: String(number) }));
     setDescriptionDrafts((current) => ({ ...current, [number]: timelineDescription(source.code) }));
   };
@@ -622,10 +890,21 @@ export default function TimelinesTab({ active }) {
       setMomentDrafts(Object.fromEntries(nextMoments.map((entry) => [entry.moment, String(entry.moment)])));
       setDescriptionDrafts(Object.fromEntries(nextMoments.map((entry) => [entry.moment, entry.description])));
       savedCodesRef.current = savedCodes(nextMoments);
+      const validKeys = new Set(nextMoments.map((entry) => String(entry.moment)));
+      const pruned = pruneLayoutToEvents(splitLayoutRef.current, validKeys);
+      const remaining = flattenLayout(pruned);
       const matched = nextMoments.find((entry) => entry.moment === preferredMoment);
       const fallback = matched || nextMoments[0] || null;
-      setSelectedMoment(fallback?.moment ?? null);
-      setCode(fallback?.code || "");
+      if (remaining.length > 0) {
+        setSplitLayout(pruned);
+        setSelectedMoment(matched && remaining.includes(String(matched.moment)) ? matched.moment : Number(remaining[0]));
+      } else if (fallback) {
+        setSplitLayout(createSinglePaneLayout(String(fallback.moment)));
+        setSelectedMoment(fallback.moment);
+      } else {
+        setSplitLayout(createEmptyLayout());
+        setSelectedMoment(null);
+      }
       setLintRefreshKey((current) => current + 1);
       await reload();
       void loadProjectSymbols(true);
@@ -653,21 +932,21 @@ export default function TimelinesTab({ active }) {
     if (entry) fn(entry, value);
   };
   const actions = useStableHandlers({
-    selectMoment, setMomentDrafts, setDescriptionDrafts, updateMomentCode,
+    selectMoment,
+    setMomentDrafts,
+    setDescriptionDrafts,
     save: () => { void flushMoments(); },
     commitMomentNumber: withMoment(commitMomentNumber),
     cancelMomentNumberDraft: withMoment(cancelMomentNumberDraft),
     commitDescription: withMoment(commitDescription),
-    cancelDescriptionDraft: withMoment(cancelDescriptionDraft)
+    cancelDescriptionDraft: withMoment(cancelDescriptionDraft),
+    startMomentDrag,
+    endMomentDrag
   });
-  const externalDiagnostics = useMemo(() => (warningsByMoment.get(selectedMoment) ?? emptyWarnings)
-    .map(({ line, message }) => ({ line, column: 1, severity: "warning", message })), [warningsByMoment, selectedMoment]);
-  const resourceCompletions = useMemo(() => ({
-    scripts: items.map((item) => ({ name: item.name, detail: "timeline" })),
-    relativePath: selectedName && selectedMoment !== null
-      ? `timelines/${selectedName}/moment_${selectedMoment}.gml`
-      : undefined
-  }), [items, selectedName, selectedMoment]);
+  const completionScripts = useMemo(
+    () => items.map((item) => ({ name: item.name, detail: "timeline" })),
+    [items]
+  );
 
   return (
     <div className="h-full min-h-0">
@@ -718,11 +997,12 @@ export default function TimelinesTab({ active }) {
                 <div className="grid h-32 place-items-center text-[11px] text-[#9E9E9E]">타임라인 불러오는 중...</div>
               ) : selectedName ? (
                 <>
-                  <div className="flex min-w-0 items-center gap-1.5 border-b border-[#343434] bg-[#2B2B2B] px-2 py-1.5 text-[10px] font-bold text-[#BEBEBE]">
-                    <span className="w-16 shrink-0">Moment</span>
+                  <div className="flex min-w-0 items-center gap-1.5 border-b border-[#343434] bg-[#2B2B2B] px-1.5 py-1.5 text-[10px] font-bold text-[#BEBEBE]">
+                    <span className="w-3 shrink-0" aria-hidden="true" />
+                    <span className="w-14 shrink-0">Moment</span>
                     <span className="min-w-0 flex-1">Description</span>
                   </div>
-                  <MomentList moments={moments} selectedMoment={selectedMoment} actions={actions}
+                  <MomentList moments={moments} selectedMoment={selectedMoment} openKeySet={openKeySet} actions={actions}
                     momentDrafts={momentDrafts} descriptionDrafts={descriptionDrafts} warningsByMoment={warningsByMoment}/>
                   {!moments.length && <div className="p-4 text-center text-[11px] text-[#9E9E9E]">모멘트가 없습니다.</div>}
                 </>
@@ -766,21 +1046,53 @@ export default function TimelinesTab({ active }) {
             onResizeEnd={() => window.dispatchEvent(new CustomEvent("gm-code-editor-resize"))}
           />
           <section className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden border-l border-[#141414] bg-[#202020]">
-            {selectedName && selectedMoment !== null ? (
+            {selectedName && openKeys.length > 0 ? (
               <>
                 <header className="flex h-12 shrink-0 items-center gap-2 border-b border-[#141414] px-3">
-                  <FileCode2 size={16} className="shrink-0 text-[#BFC6DF]" />
-                  <div className="min-w-0">
-                    <h2 className="truncate text-[13px] font-bold text-[#EFEFEF]">moment_{selectedMoment}.gml</h2>
-                    <p className="text-[10px] text-[#9E9E9E]">
-                      {timelineStatus === "error" ? "저장 실패" : saving ? "저장 중..." : dirty ? "수정됨" : "저장됨"}
-                    </p>
+                  <div
+                    draggable={selectedMoment !== null}
+                    onDragStart={(dragEvent) => {
+                      if (selectedMoment === null) return;
+                      const entry = momentsRef.current.find((item) => item.moment === selectedMoment);
+                      startMomentDrag(selectedMoment, entry?.description || "", dragEvent, "pane");
+                    }}
+                    onDragEnd={endMomentDrag}
+                    className={`flex min-w-0 items-center gap-1.5 rounded-[3px] px-1 py-0.5 ${selectedMoment !== null ? "cursor-grab hover:bg-[#2C2C2C] active:cursor-grabbing" : ""}`}
+                    title={selectedMoment !== null ? "드래그하여 플로팅 창으로 띄우기" : undefined}
+                  >
+                    {selectedMoment !== null && <GripVertical size={13} className="shrink-0 text-[#7A7A7A]" aria-hidden="true" />}
+                    <FileCode2 size={16} className="shrink-0 text-[#BFC6DF]" />
+                    <div className="min-w-0">
+                      <h2 className="truncate text-[13px] font-bold text-[#EFEFEF]">
+                        {selectedMoment !== null ? `moment_${selectedMoment}.gml` : selectedName}
+                      </h2>
+                      <p className="text-[10px] text-[#9E9E9E]">
+                        {timelineStatus === "error" ? "저장 실패" : saving ? "저장 중..." : dirty ? "수정됨" : "저장됨"}
+                      </p>
+                    </div>
+                    {openKeys.length > 1 && (
+                      <span
+                        className="ml-1 shrink-0 rounded-[3px] border border-[#3E5C4A] bg-[#24382C] px-1.5 py-0.5 text-[9px] font-semibold text-[#9FDDB6]"
+                        title={`열린 분할 모멘트 창 (${openKeys.length}/${MAX_EVENT_PANES})`}
+                      >
+                        {openKeys.length}/{MAX_EVENT_PANES}
+                      </span>
+                    )}
                   </div>
+                  <button
+                    type="button"
+                    disabled={selectedMoment === null}
+                    onClick={() => { void floatMoment(selectedMoment); }}
+                    className="secondary-button ml-auto !h-8 !min-h-8 !px-2 text-[10px]"
+                    title="타임라인 모멘트 코드를 플로팅 창으로 띄우기"
+                  >
+                    <PictureInPicture2 size={13} /> 플로팅
+                  </button>
                   <button
                     type="button"
                     onClick={() => { void flushMoments(); }}
                     disabled={saving || !dirty}
-                    className="primary-button ml-auto !h-8 !min-h-8 !px-3 text-[10px]"
+                    className="primary-button !h-8 !min-h-8 !px-3 text-[10px]"
                     title="Ctrl+S"
                   >
                     <Save size={13} /> {saving ? "저장 중" : "저장 (Ctrl+S)"}
@@ -795,17 +1107,26 @@ export default function TimelinesTab({ active }) {
                   </button>
                 </header>
                 <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
-                  <div className="flex min-w-0 flex-1" style={{ minWidth: aiPanelOpen ? 400 : undefined }}>
-                    <TimelineEditor
-                      ref={codeEditorRef}
-                      value={code}
-                      fileName={`moment_${selectedMoment}.gml`}
-                      relativePath={`timelines/${selectedName}/moment_${selectedMoment}.gml`}
-                      onChange={actions.updateMomentCode}
-                      onSave={actions.save}
-                      resources={resourceCompletions}
+                  <div className="flex min-h-0 min-w-0 flex-1" style={{ minWidth: aiPanelOpen ? 400 : undefined }}>
+                    <TimelineMomentSplitWorkspace
+                      timelineName={selectedName}
+                      momentsByKey={momentsByKey}
+                      savedCodes={savedCodesRef.current}
+                      layout={splitLayout}
+                      selectedMoment={selectedMoment}
+                      draggingMoment={draggingMoment}
                       lintRefreshKey={lintRefreshKey}
-                      externalDiagnostics={externalDiagnostics}
+                      warningsByMoment={warningsByMoment}
+                      scripts={completionScripts}
+                      onActivateMoment={setSelectedMoment}
+                      onChangeCode={updateMomentCodeById}
+                      onSave={actions.save}
+                      onFloatMoment={(moment) => { void floatMoment(moment); }}
+                      onClosePane={closeMomentPane}
+                      onLayoutChange={setSplitLayout}
+                      onDropMoment={handleDropMoment}
+                      onStartPaneDrag={(entry, dragEvent) => startMomentDrag(entry.moment, entry.description || "", dragEvent, "pane")}
+                      onEndMomentDrag={endMomentDrag}
                     />
                   </div>
                   {aiPanelOpen && (

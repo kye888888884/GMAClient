@@ -20,7 +20,9 @@ export function editable(model) {
       !Array.isArray(mesh.faces) || !mesh.faces.length || !mesh.faces.every(face=>
         Array.isArray(face?.indices) && [3,4].includes(face.indices.length) &&
         face.indices.every(i=>Number.isInteger(i) && i>=0 && i<mesh.vertices.length) &&
-        Number.isInteger(face.materialSlot) && face.materialSlot>=0)) {
+        Number.isInteger(face.materialSlot) && face.materialSlot>=0 &&
+        (face.uv == null || (Array.isArray(face.uv) && face.uv.length === face.indices.length &&
+          face.uv.every(pt => Array.isArray(pt) && pt.length === 2 && pt.every(Number.isFinite)))))) {
       throw new Error(part.name+" · 공유 정점 또는 면 데이터가 올바르지 않습니다.");
     }
   }

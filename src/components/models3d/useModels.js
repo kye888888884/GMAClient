@@ -8,6 +8,7 @@ import { smfSpriteName } from "./smfParser.ts";
 import { toEditable } from "./editableMesh.js";
 import { notifyModelBuilt } from "./buildEvents";
 import { forgetModelPreview, regenerateModelPreview } from "./modelPreview";
+import { buildConvertedBlockModel, suggestConvertedName } from "./convertToBlock";
 
 const objectSelection = objects => ({objects,editing:false,kind:"Vertex",items:[]});
 
@@ -444,6 +445,85 @@ async function syncSmfTextures(modelName, files, importedMeshes, existingMateria
       setMessage(`내장 텍스처 ${synced.createdCount ? synced.createdCount + "장 생성 · " : ""}서브메시 ${synced.mappedCount}개 자동 매핑`);
     }
   });
+async function imageFileToPng(file, maxSize = 2048) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error("이미지 파일을 읽을 수 없습니다."));
+      el.src = url;
+    });
+    const w0 = img.naturalWidth || img.width;
+    const h0 = img.naturalHeight || img.height;
+    if (!w0 || !h0) throw new Error("유효한 이미지 크기가 아닙니다.");
+    const scale = Math.max(w0, h0) > maxSize ? maxSize / Math.max(w0, h0) : 1;
+    const width = Math.max(1, Math.round(w0 * scale));
+    const height = Math.max(1, Math.round(h0 * scale));
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("2D 캔버스를 생성할 수 없습니다.");
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(img, 0, 0, width, height);
+    return { width, height, dataUrl: canvas.toDataURL("image/png") };
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+  const uploadTexture = (file, buildPatch) => perform(async () => {
+    const current = doc.current;
+    if (!current || !file) return;
+    if (!file.type.startsWith("image/") && !/\.(png|jpe?g|webp|bmp|gif)$/i.test(file.name)) {
+      throw new Error("PNG, JPG, WebP, BMP, GIF 이미지 파일을 선택하세요.");
+    }
+    const { width, height, dataUrl } = await imageFileToPng(file, 2048);
+    const used = new Set([...sprites.keys()].map(name => name.toLowerCase()));
+    const spriteName = smfSpriteName(current.name, file.name, used);
+    await request("/local/sprites/create", "POST", { name: spriteName, width, height });
+    await request("/local/sprites/" + encodeURIComponent(spriteName) + "/frames", "PUT", {
+      frames: [{ index: 0, flattenedPng: dataUrl }]
+    });
+    await request("/local/sprites/" + encodeURIComponent(spriteName), "PATCH", { For3D: true });
+    const loaded = await loadSprites();
+    applySpriteData(loaded);
+    doc.preview = { ...doc.preview, sprites: loaded.sprites };
+    const patch = buildPatch?.(current, spriteName);
+    if (patch) {
+      doc.undo.push({ model: current, selection: doc.selection });
+      if (doc.undo.length > 50) doc.undo.shift();
+      doc.redo = [];
+      apply({ ...current, ...patch });
+    }
+    setMessage(`${spriteName} (${width}×${height}) 스프라이트 생성 및 적용 완료`);
+  });
+  const convertToBlock = () => perform(async () => {
+    const current = doc.current;
+    if (!current || current.mode !== "import") return;
+    const previewMeshes = doc.preview?.model === current ? doc.preview.meshes : buildMeshes(current, doc.imported);
+    const totalTris = previewMeshes.reduce((n, m) => n + Math.floor((m.geometry?.attributes?.position?.count ?? 0) / 3), 0);
+    if (totalTris > 20000 && !window.confirm(`삼각형이 ${totalTris.toLocaleString()}개입니다. 편집 가능한 모델로 변환하면 편집 속도가 느려질 수 있습니다. 계속할까요?`)) {
+      return;
+    }
+    const suggested = suggestConvertedName(current.name, models);
+    const entered = window.prompt("변환할 게임메이커 모델 이름 (원본 파일은 유지됩니다):", suggested);
+    if (entered === null) return;
+    const targetName = entered.trim();
+    if (!targetName) return;
+    const { payload, partCount, triCount } = buildConvertedBlockModel(
+      current, previewMeshes, targetName, runtimeRef.current?.upAxis || "+Z"
+    );
+    const next = editable((await request(base, "POST", payload)).model);
+    select(next, [], false);
+    if (await flush()) {
+      setMessage(`${current.name} → ${next.name} 변환 완료 (${partCount}개 파츠 · ${triCount.toLocaleString()}개 삼각형)`);
+    } else {
+      await list();
+    }
+  });
   const rename = newName => perform(async () => {
     const current = doc.current;
     if (!current) return;
@@ -507,7 +587,7 @@ async function syncSmfTextures(modelName, files, importedMeshes, existingMateria
     await list();
   });
   return { model,models,meshes,open,create,rename,remove,compile,enable,install,sample,change,sprites,spriteFolders,runtime,
-    canApplySmfTextures,applySmfTextures,
+    canApplySmfTextures,applySmfTextures,uploadTexture,convertToBlock,
     selection,setSelection,mode,objectSelection,
     status,busy,message,error,part,setPart,flush,history,undo:doc.undo.length,redo:doc.redo.length,reload:()=>perform(reload) };
 }

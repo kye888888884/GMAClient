@@ -170,13 +170,15 @@ export function writeFaces(part, faceIds, attributes, start=0) {
       left=Math.min(left,us[i]); right=Math.max(right,us[i]);
       low=Math.min(low,vs[i]); high=Math.max(high,vs[i]);
     }
+    const customUv = Array.isArray(faces[id].uv) && faces[id].uv.length === count ? faces[id].uv : null;
     n.transformDirection(matrix);
     for (let k=0;k<(count-2)*3;k++) {
       const j=triangles[k];
       p.copy(points[j]).applyMatrix4(matrix);
       position.setXYZ(start,p.x,p.y,p.z);
       normal.setXYZ(start,n.x,n.y,n.z);
-      if (ring) ring(start,id,indices[j]);
+      if (customUv) uv.setXY(start, customUv[j][0], customUv[j][1]);
+      else if (ring) ring(start,id,indices[j]);
       else uv.setXY(start,project(us[j],left,right,part),project(-vs[j],-high,-low,part));
       start++;
     }

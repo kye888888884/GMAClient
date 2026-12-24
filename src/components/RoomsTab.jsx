@@ -29,6 +29,7 @@ import {
   Grid3X3,
   Lock,
   Magnet,
+  PictureInPicture2,
   Plus,
   Redo2,
   RefreshCw,
@@ -42,6 +43,7 @@ import ResourceExplorerTree, { buildResourceFolderTree, resourceNameError } from
 import TileDrawToolsPanel from "./TileDrawToolsPanel";
 import PanelResizeHandle from "./PanelResizeHandle";
 import { GmGmlEditor } from "./GmGmlEditor";
+import { openFloatingCodeWindow, publishFloatingCodeSaved, subscribeFloatingCodeSaved } from "./floatingCode/floatingCodeStore";
 import {
   createExplorerFolder,
   deleteExplorerFolder,
@@ -1754,6 +1756,15 @@ export default function RoomsTab({ active, flushRef }) {
     }
   };
 
+  useEffect(() => subscribeFloatingCodeSaved(({ target, source }) => {
+    if (source !== "floating" || target.kind !== "room-creation") return;
+    if (target.roomKind === "room" && target.roomName === selectedName) {
+      setRoomCreationCodeExists(true);
+    } else if (target.roomKind === "instance" && target.roomName === selectedName && target.instanceName) {
+      setInstanceCreationCodeExists((current) => ({ ...current, [target.instanceName]: true }));
+    }
+  }), [selectedName]);
+
   const saveCreationCode = async () => {
     const modal = creationCodeModal;
     if (!modal || modal.loading || modal.saving) return;
@@ -1773,6 +1784,12 @@ export default function RoomsTab({ active, flushRef }) {
       if (modal.kind === "room") setRoomCreationCodeExists(exists);
       else setInstanceCreationCodeExists((current) => ({ ...current, [modal.name]: exists }));
       setCreationCodeModal((current) => current ? { ...current, exists, saving: false } : current);
+      publishFloatingCodeSaved(
+        modal.kind === "room"
+          ? { kind: "room-creation", roomName: modal.name, roomKind: "room" }
+          : { kind: "room-creation", roomName: modal.roomName, roomKind: "instance", instanceName: modal.name },
+        "docked"
+      );
       showNotice("Creation Code를 저장했습니다.");
     } catch (error) {
       setCreationCodeModal((current) => current ? { ...current, saving: false } : current);
@@ -7657,6 +7674,24 @@ export default function RoomsTab({ active, flushRef }) {
               {creationCodeModal.exists && (
                 <span className="rounded-full border border-[#4B7C5A] bg-[#2E4936] px-2 py-0.5 text-[9px] text-[#A9D5B5]">파일 있음</span>
               )}
+              <button
+                type="button"
+                disabled={creationCodeModal.loading || creationCodeModal.saving}
+                onClick={async () => {
+                  const modal = creationCodeModal;
+                  await saveCreationCode();
+                  openFloatingCodeWindow(
+                    modal.kind === "room"
+                      ? { kind: "room-creation", roomName: modal.name, roomKind: "room" }
+                      : { kind: "room-creation", roomName: modal.roomName, roomKind: "instance", instanceName: modal.name }
+                  );
+                  setCreationCodeModal(null);
+                }}
+                className="secondary-button !h-8 !min-h-8 shrink-0 whitespace-nowrap !px-2.5 text-[10px]"
+                title="Creation Code를 플로팅 창으로 띄우기"
+              >
+                <PictureInPicture2 size={13} /> 플로팅
+              </button>
               <button type="button" onClick={() => setCreationCodeModal(null)} className="secondary-button !h-8 !min-h-8 shrink-0 whitespace-nowrap !px-3">닫기</button>
             </header>
             <div className="min-h-0 flex-1">

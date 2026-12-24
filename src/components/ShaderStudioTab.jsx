@@ -3,8 +3,14 @@ import { DeferredInput } from "./DeferredInput";
 import { watchCanvasContext } from "../utils/canvasContext";
 import { useTabEffect } from "../utils/tabActivity";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Copy, Pause, Play, RotateCcw, Save, WandSparkles, X } from "lucide-react";
+import { Copy, Pause, PictureInPicture2, Play, RotateCcw, Save, WandSparkles, X } from "lucide-react";
 import { GmShaderPreviewEngine } from "../utils/gmShaderPreview";
+import {
+  openFloatingCodeWindow,
+  publishFloatingCodeSaved,
+  setFloatingCodeDrag,
+  subscribeFloatingCodeSaved
+} from "./floatingCode/floatingCodeStore";
 import {
   DEFAULT_SHADER_3D_CAMERA,
   DEFAULT_SHADER_3D_LIGHT,
@@ -803,6 +809,7 @@ export default function ShaderStudioTab({
       if (!response.ok) throw new Error(data.error || "쉐이더 저장에 실패했습니다.");
       setOriginalVsh(vsh);
       setOriginalFsh(fsh);
+      publishFloatingCodeSaved({ kind: "shader", shaderName, stage: activeCodeTab }, "docked");
       onSaved?.(data);
       if (!silent) showNotice?.(`"${shaderName}" 셰이더를 저장했습니다.`);
     } catch (error) {
@@ -925,6 +932,28 @@ export default function ShaderStudioTab({
       ? "bg-[#D9D9D9]"
       : "bg-[#161616]";
 
+  useEffect(() => subscribeFloatingCodeSaved(({ target, source }) => {
+    if (source !== "floating" || target.kind !== "shader" || target.shaderName !== shaderName) return;
+    if (dirty) return;
+    fetch(`/local/shaders/detail?name=${encodeURIComponent(shaderName)}`, { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data) {
+          setVsh(data.vsh || "");
+          setOriginalVsh(data.vsh || "");
+          setFsh(data.fsh || "");
+          setOriginalFsh(data.fsh || "");
+        }
+      })
+      .catch(() => {});
+  }), [shaderName, dirty]);
+
+  const floatCurrentShader = async () => {
+    if (!shaderName) return;
+    if (!await flushCode()) return;
+    openFloatingCodeWindow({ kind: "shader", shaderName, stage: activeCodeTab });
+  };
+
   if (!selected) {
     return <aside className="ml-2 hidden min-h-0 w-[520px] shrink-0 items-center justify-center rounded-[4px] border border-[#424242] bg-[#282828] text-xs text-[#777] xl:flex">쉐이더를 선택하세요.</aside>;
   }
@@ -936,7 +965,23 @@ export default function ShaderStudioTab({
       style={{ overscrollBehavior: "contain" }}
     >
       <header className="flex min-h-12 shrink-0 flex-wrap items-center gap-2 border-b border-[#141414] px-3 py-2">
-        <span className="max-w-[180px] truncate text-xs font-bold text-[#EFEFEF]" title={shaderName}>{shaderName}{dirty ? "*" : ""}</span>
+        <span
+          draggable
+          onDragStart={(dragEvent) => {
+            dragEvent.dataTransfer.setData("text/plain", shaderName);
+            setFloatingCodeDrag({
+              target: { kind: "shader", shaderName, stage: activeCodeTab },
+              source: "header",
+              title: shaderName,
+              subtitle: `.${activeCodeTab}`
+            });
+          }}
+          onDragEnd={() => setFloatingCodeDrag(null)}
+          className="max-w-[180px] cursor-grab truncate rounded-[3px] px-1 py-0.5 text-xs font-bold text-[#EFEFEF] hover:bg-[#333333] active:cursor-grabbing"
+          title="드래그하여 플로팅 창으로 띄우기"
+        >
+          {shaderName}{dirty ? "*" : ""}
+        </span>
         {isGlslEs
           ? <span className="rounded-[2px] border border-[#3E8061] bg-[#244D39] px-1.5 py-0.5 text-[9px] font-bold text-[#75D69C]">GLSL ES</span>
           : <span className="max-w-[320px] text-[10px] text-[#F0B267]">WebGL 프리뷰는 GLSL ES 셰이더만 지원합니다</span>}
@@ -955,6 +1000,7 @@ export default function ShaderStudioTab({
         </select>
         <button type="button" onClick={() => setConvertOpen(true)} className="secondary-button !h-8 !min-h-8 !px-2 text-[10px]"><WandSparkles size={13} /> GLSL 변환</button>
         <button type="button" onClick={copyGml} className="secondary-button !h-8 !min-h-8 !px-2 text-[10px]"><Copy size={13} /> GML 사용법 복사</button>
+        <button type="button" onClick={() => { void floatCurrentShader(); }} className="secondary-button !h-8 !min-h-8 !px-2 text-[10px]" title="셰이더 코드를 플로팅 창으로 띄우기"><PictureInPicture2 size={13} /> 플로팅</button>
         <button type="button" onClick={flushCode} disabled={saving} className="primary-button !h-8 !min-h-8 !px-2 text-[10px]"><Save size={13} /> {saving ? "저장 중" : "저장 (Ctrl+S)"}</button>
       </header>
 

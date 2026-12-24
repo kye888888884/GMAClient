@@ -3,12 +3,17 @@ import { resourceItems } from "../utils/resourceItems";
 import { DeferredInput } from "./DeferredInput";
 import { useAutoSaveResource, beforeChange, flushWorkspace } from "../utils/useAutoSaveResource";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Braces, Copy, FileCode2, FolderCode, Plus, RefreshCw, Save, Trash2, Upload } from "lucide-react";
+import { Braces, Copy, FileCode2, FolderCode, PictureInPicture2, Plus, RefreshCw, Save, Trash2, Upload } from "lucide-react";
 import ResourceExplorerTree, { ResourceExplorerDialog, resourceNameError } from "./ResourceExplorerTree";
 import { createExplorerFolder, deleteExplorerFolder, explorerRequest, moveExplorerResource, readFolderContents } from "./resourceExplorerApi";
 import PanelResizeHandle from "./PanelResizeHandle";
 import { GmGmlEditor } from "./GmGmlEditor";
 import { loadProjectSymbols } from "../utils/gmlProjectSymbolsStore";
+import {
+  openFloatingCodeWindow,
+  publishFloatingCodeSaved,
+  subscribeFloatingCodeSaved
+} from "./floatingCode/floatingCodeStore";
 import {
   ALL_EXTENSION_TARGET_MASK,
   EXTENSION_TARGETS,
@@ -277,6 +282,21 @@ export default function ExtensionsTab({ active }) {
     return () => { cancelled = true; };
   }, [selectedName, selectedFileName, hasSelectedFile, showNotice, agentRevision]);
 
+  useEffect(() => subscribeFloatingCodeSaved(({ target, source }) => {
+    if (source !== "floating" || target.kind !== "extension-file") return;
+    if (target.extensionName !== selectedNameRef.current || target.fileName !== selectedFileName) return;
+    if (codeRef.current !== savedCode) return;
+    fetch(`/local/extensions/${encodeURIComponent(target.extensionName)}/files/${encodeURIComponent(target.fileName)}/content`, { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data && selectedNameRef.current === target.extensionName) {
+          setCode(data.content || "");
+          setSavedCode(data.content || "");
+        }
+      })
+      .catch(() => {});
+  }), [selectedFileName, savedCode]);
+
   const saveCode = useCallback(async (silent = true) => {
     if (!selectedNameRef.current || !selectedFileName || codeRef.current === savedCode) return;
     const content = codeRef.current;
@@ -290,6 +310,7 @@ export default function ExtensionsTab({ active }) {
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "파일을 저장하지 못했습니다.");
       setSavedCode(content);
+      publishFloatingCodeSaved({ kind: "extension-file", extensionName: selectedNameRef.current, fileName: selectedFileName }, "docked");
       if (!silent) showNotice(`"${selectedFileName}"을(를) 저장했습니다.`);
     } catch (error) {
       if (!silent) showNotice(error.message);
@@ -837,6 +858,19 @@ export default function ExtensionsTab({ active }) {
                     <button type="button" className={`h-7 rounded-[3px] px-2 text-[10px] ${fileTab === "functions" ? "bg-[#3A3A3A] text-[#EFEFEF]" : "text-[#AFAFAF] hover:bg-[#303030]"}`} onClick={() => setFileTab("functions")}>Functions</button>
                     <button type="button" className={`h-7 rounded-[3px] px-2 text-[10px] ${fileTab === "constants" ? "bg-[#3A3A3A] text-[#EFEFEF]" : "text-[#AFAFAF] hover:bg-[#303030]"}`} onClick={() => setFileTab("constants")}>Constants</button>
                     {isCodeFile && <button type="button" className={`h-7 rounded-[3px] px-2 text-[10px] ${fileTab === "code" ? "bg-[#3A3A3A] text-[#EFEFEF]" : "text-[#AFAFAF] hover:bg-[#303030]"}`} onClick={() => setFileTab("code")}>코드 편집</button>}
+                    {isCodeFile && (
+                      <button
+                        type="button"
+                        className="secondary-button !h-7 !min-h-7 !px-2 text-[9px]"
+                        title="플로팅 창으로 띄우기"
+                        onClick={async () => {
+                          if (!await flushWorkspace()) return;
+                          openFloatingCodeWindow({ kind: "extension-file", extensionName: selectedName, fileName: selectedFileName });
+                        }}
+                      >
+                        <PictureInPicture2 size={11} /> 플로팅
+                      </button>
+                    )}
                     <span className="ml-auto text-[9px] text-[#777]">{metadataStatus === "error" ? "저장 실패" : metadataStatus === "saving" ? "메타데이터 저장 중" : dirty ? "미저장" : "저장됨"} · {codeDirty ? "코드 미저장" : "코드 저장됨"}</span>
                     <button type="button" className="primary-button !h-7 !min-h-7 !px-2 text-[9px]" onClick={() => { void flushWorkspace(); }} title="Ctrl+S"><Save size={11} /> 저장</button>
                   </header>

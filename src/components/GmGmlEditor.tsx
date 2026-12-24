@@ -83,6 +83,7 @@ type GmGmlEditorProps = {
   resources?: GmlCompletionResources;
   lintRefreshKey?: number;
   loading?: boolean;
+  minHeightClassName?: string;
   externalDiagnostics?: Array<{
     line?: number;
     column?: number;
@@ -620,5 +621,5 @@ export const GmGmlEditor = forwardRef<GmGmlEditorHandle, GmGmlEditorProps>(funct
     return () => window.removeEventListener(CODE_EDITOR_FONT_READY_EVENT, handleFontReady);
   }, []);
 
-  return <div ref={hostRef} inert={props.loading} style={{ visibility: props.loading ? "hidden" : undefined }} className="relative h-full min-h-[210px] min-w-0 flex-1 overflow-hidden bg-[#1D1D1D]" />;
+  return <div ref={hostRef} inert={props.loading} style={{ visibility: props.loading ? "hidden" : undefined }} className={`relative h-full ${props.minHeightClassName ?? "min-h-[210px]"} min-w-0 flex-1 overflow-hidden bg-[#1D1D1D]`} />;
 });
