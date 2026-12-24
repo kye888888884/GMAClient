@@ -55,6 +55,23 @@ import TextureGroupsModal from "./components/TextureGroupsModal";
 import FloatingCodeHost from "./components/floatingCode/FloatingCodeHost";
 import { formatGmFileLabel } from "./utils/gmFileLabel";
 
+const OUTPUT_DEFAULT_HEIGHT = 220;
+const OUTPUT_MIN_HEIGHT = 100;
+const OUTPUT_MAIN_MIN_HEIGHT = 140;
+
+function getOutputMaxHeight(containerHeight) {
+  const available = Number.isFinite(containerHeight) && containerHeight > 0
+    ? containerHeight
+    : Math.max(0, window.innerHeight - 48);
+  return Math.max(OUTPUT_MIN_HEIGHT, available - OUTPUT_MAIN_MIN_HEIGHT);
+}
+
+function clampOutputHeight(height, maxHeight = getOutputMaxHeight()) {
+  const numeric = Number(height);
+  if (!Number.isFinite(numeric)) return OUTPUT_DEFAULT_HEIGHT;
+  return Math.round(Math.max(OUTPUT_MIN_HEIGHT, Math.min(maxHeight, numeric)));
+}
+
 const PixelArtTab = lazyPanel(() => import("./components/PixelArtTab"), "픽셀 아트");
 const SpritesTab = lazyPanel(() => import("./components/SpritesTab"), "스프라이트");
 const ShadersTab = lazyPanel(() => import("./components/ShadersTab"), "셰이더");
@@ -255,6 +272,16 @@ function Editor({ workspace, switchProject }) {
   const cleanToastTimerRef = useRef(null);
   const cleanToastFadeTimerRef = useRef(null);
   const [outputOpen, setOutputOpen] = useState(() => (localStorage.getItem("gm_studio_outputOpen") ?? String(window.innerHeight > 860)) !== "false");
+  const [outputHeight, setOutputHeight] = useState(() => {
+    try {
+      const saved = localStorage.getItem("gm_studio_outputHeight");
+      return saved === null ? OUTPUT_DEFAULT_HEIGHT : clampOutputHeight(saved);
+    } catch {
+      return OUTPUT_DEFAULT_HEIGHT;
+    }
+  });
+  const [outputMaxHeight, setOutputMaxHeight] = useState(() => getOutputMaxHeight());
+  const [resizingOutput, setResizingOutput] = useState(false);
   const [agentPrompt, setAgentPrompt] = useState("");
   const [agentInitialAttachedPaths, setAgentInitialAttachedPaths] = useState([]);
   const [showErrorModal, setShowErrorModal] = useState(false);
@@ -276,6 +303,8 @@ function Editor({ workspace, switchProject }) {
   const closeSpriteEditor = useCallback(() => setSpriteEditorRequest(null), []);
   const outputEndRef = useRef(null);
   const outputContainerRef = useRef(null);
+  const workspaceColumnRef = useRef(null);
+  const outputResizeCleanupRef = useRef(null);
   const isAtBottomRef = useRef(true);
   const previousLogsRef = useRef([]);
 
@@ -284,7 +313,107 @@ function Editor({ workspace, switchProject }) {
   useEffect(() => localStorage.setItem("gm_studio_leftOpen", String(leftOpen)), [leftOpen]);
   useEffect(() => localStorage.setItem("gm_studio_planOpen", String(rightOpen)), [rightOpen]);
   useEffect(() => localStorage.setItem("gm_studio_outputOpen", String(outputOpen)), [outputOpen]);
+  useEffect(() => {
+    try {
+      localStorage.setItem("gm_studio_outputHeight", String(outputHeight));
+    } catch { /* Storage may be disabled. */ }
+  }, [outputHeight]);
   useEffect(() => localStorage.setItem("gm_studio_activeTab", activeTab), [activeTab]);
+
+  useEffect(() => {
+    const updateMaxHeight = () => {
+      const containerHeight = workspaceColumnRef.current?.clientHeight ?? 0;
+      setOutputMaxHeight(getOutputMaxHeight(containerHeight));
+    };
+    updateMaxHeight();
+    const observer = typeof ResizeObserver === "function" && workspaceColumnRef.current
+      ? new ResizeObserver(updateMaxHeight)
+      : null;
+    if (observer && workspaceColumnRef.current) observer.observe(workspaceColumnRef.current);
+    window.addEventListener("resize", updateMaxHeight);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", updateMaxHeight);
+    };
+  }, []);
+
+  useEffect(() => () => outputResizeCleanupRef.current?.(), []);
+
+  const effectiveOutputHeight = clampOutputHeight(outputHeight, outputMaxHeight);
+
+  function startOutputResize(event) {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    outputResizeCleanupRef.current?.();
+    const startY = event.clientY;
+    const containerHeight = workspaceColumnRef.current?.clientHeight ?? 0;
+    const maxHeight = getOutputMaxHeight(containerHeight);
+    const startHeight = clampOutputHeight(outputHeight, maxHeight);
+    const prevCursor = document.body.style.cursor;
+    const prevUserSelect = document.body.style.userSelect;
+    const handle = event.currentTarget;
+    const pointerId = event.pointerId;
+    try {
+      handle.setPointerCapture?.(pointerId);
+    } catch { /* Ignore if pointer capture is unsupported. */ }
+    setResizingOutput(true);
+    document.body.style.cursor = "row-resize";
+    document.body.style.userSelect = "none";
+
+    const cleanup = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onEnd);
+      window.removeEventListener("pointercancel", onEnd);
+      try {
+        if (handle.hasPointerCapture?.(pointerId)) handle.releasePointerCapture(pointerId);
+      } catch { /* Ignore release errors. */ }
+      document.body.style.cursor = prevCursor;
+      document.body.style.userSelect = prevUserSelect;
+      setResizingOutput(false);
+      outputResizeCleanupRef.current = null;
+    };
+
+    const onMove = (moveEvent) => {
+      const nextHeight = clampOutputHeight(startHeight + (startY - moveEvent.clientY), maxHeight);
+      setOutputHeight(nextHeight);
+    };
+
+    const onEnd = () => {
+      cleanup();
+      window.dispatchEvent(new CustomEvent("gm-code-editor-resize"));
+    };
+
+    outputResizeCleanupRef.current = cleanup;
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onEnd);
+    window.addEventListener("pointercancel", onEnd);
+  }
+
+  function handleOutputResizeKeyDown(event) {
+    const step = event.shiftKey ? 50 : 20;
+    if (event.key === "ArrowUp") {
+      event.preventDefault();
+      setOutputHeight((current) => clampOutputHeight(clampOutputHeight(current, outputMaxHeight) + step, outputMaxHeight));
+      window.dispatchEvent(new CustomEvent("gm-code-editor-resize"));
+    } else if (event.key === "ArrowDown") {
+      event.preventDefault();
+      setOutputHeight((current) => clampOutputHeight(clampOutputHeight(current, outputMaxHeight) - step, outputMaxHeight));
+      window.dispatchEvent(new CustomEvent("gm-code-editor-resize"));
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      setOutputHeight(OUTPUT_MIN_HEIGHT);
+      window.dispatchEvent(new CustomEvent("gm-code-editor-resize"));
+    } else if (event.key === "End") {
+      event.preventDefault();
+      setOutputHeight(outputMaxHeight);
+      window.dispatchEvent(new CustomEvent("gm-code-editor-resize"));
+    }
+  }
+
+  function resetOutputHeight() {
+    setOutputHeight(clampOutputHeight(OUTPUT_DEFAULT_HEIGHT, outputMaxHeight));
+    window.dispatchEvent(new CustomEvent("gm-code-editor-resize"));
+  }
 
   async function saveSettings(event) {
     event.preventDefault();
@@ -643,7 +772,7 @@ function Editor({ workspace, switchProject }) {
         </div>
       </header>
 
-      <div className="flex min-h-0 flex-1 flex-col">
+      <div ref={workspaceColumnRef} className="flex min-h-0 flex-1 flex-col">
         <div className="relative flex min-h-0 flex-1">
         <aside className={`flex shrink-0 flex-col overflow-hidden border-r border-[#141414] bg-[#282828] transition-all duration-200 ${leftOpen ? "w-[210px] p-2" : "w-14 p-2"}`}>
           {leftOpen ? (
@@ -717,44 +846,64 @@ function Editor({ workspace, switchProject }) {
         </div>
 
         {outputOpen && (
-          <section className="h-[220px] shrink-0 border-t border-[#141414] bg-[#222222]">
-            <div className="flex h-9 items-center border-b border-[#141414] px-3">
-              <Terminal size={14} className="mr-2 text-[#9E9E9E]" />
-              <h2 className="text-xs font-bold text-[#DCDCDC]">Output</h2>
-              {gameStatus.status === "error" && (
-                <button type="button" onClick={sendLogToAgent} className="ml-3 rounded-[2px] border border-[#763535] bg-[#BE4141]/20 px-2 py-1 text-[10px] font-bold text-[#E6A0A0] hover:bg-[#BE4141]/30">
-                  에러를 Agent에게 보내기
-                </button>
-              )}
-              <span className="ml-auto font-mono text-[10px] text-[#6E6E6E]">
-                {gameStatus.status}{gameStatus.lastExitCode !== null ? ` · exit ${gameStatus.lastExitCode}` : ""}
-              </span>
-              <button type="button" onClick={() => setOutputOpen(false)} className="ml-2 rounded-[2px] px-2 py-1 text-[10px] text-[#9E9E9E] hover:bg-[#333333] hover:text-[#DCDCDC]">
-                접기
-              </button>
-            </div>
+          <>
             <div
-              ref={outputContainerRef}
-              onScroll={handleOutputScroll}
-              className="relative h-[181px] overflow-y-auto bg-[#1E1E1E] px-3 py-2 font-mono text-[11px] leading-5 text-[#DCDCDC]"
+              role="separator"
+              tabIndex={0}
+              aria-orientation="horizontal"
+              aria-label="Output 창 높이 조절"
+              aria-valuemin={OUTPUT_MIN_HEIGHT}
+              aria-valuemax={outputMaxHeight}
+              aria-valuenow={effectiveOutputHeight}
+              data-dragging={resizingOutput ? "true" : "false"}
+              className="gm-event-splitter-row"
+              title="드래그하여 Output 높이 조절 (더블클릭: 기본 높이)"
+              onPointerDown={startOutputResize}
+              onKeyDown={handleOutputResizeKeyDown}
+              onDoubleClick={resetOutputHeight}
+            />
+            <section
+              style={{ height: `${effectiveOutputHeight}px` }}
+              className="flex shrink-0 flex-col bg-[#222222]"
             >
-              {gameLogs.length === 0 ? (
-                <p className="text-[#6E6E6E]">게임 빌드 및 실행 로그가 여기에 표시됩니다.</p>
-              ) : gameLogs.map((line, index) => (
-                <div key={`${index}-${line}`} className={/\[stderr\]|error|fatal|failed|exception|compile|push\s*::|at gml_/i.test(line) ? "text-[#F28B82] bg-[#3A2222]/60" : ""}>{line}</div>
-              ))}
-              <div ref={outputEndRef} />
-              {showScrollBottom && (
-                <button
-                  type="button"
-                  onClick={scrollOutputToBottom}
-                  className="sticky bottom-1 ml-auto mr-1 flex items-center gap-1 rounded-[3px] border border-[#555555] bg-[#2A2A2A] px-2 py-1 text-[10px] text-[#DCDCDC] shadow"
-                >
-                  ↓ 맨 아래로
+              <div className="flex h-9 shrink-0 items-center border-b border-[#141414] px-3">
+                <Terminal size={14} className="mr-2 text-[#9E9E9E]" />
+                <h2 className="text-xs font-bold text-[#DCDCDC]">Output</h2>
+                {gameStatus.status === "error" && (
+                  <button type="button" onClick={sendLogToAgent} className="ml-3 rounded-[2px] border border-[#763535] bg-[#BE4141]/20 px-2 py-1 text-[10px] font-bold text-[#E6A0A0] hover:bg-[#BE4141]/30">
+                    에러를 Agent에게 보내기
+                  </button>
+                )}
+                <span className="ml-auto font-mono text-[10px] text-[#6E6E6E]">
+                  {gameStatus.status}{gameStatus.lastExitCode !== null ? ` · exit ${gameStatus.lastExitCode}` : ""}
+                </span>
+                <button type="button" onClick={() => setOutputOpen(false)} className="ml-2 rounded-[2px] px-2 py-1 text-[10px] text-[#9E9E9E] hover:bg-[#333333] hover:text-[#DCDCDC]">
+                  접기
                 </button>
-              )}
-            </div>
-          </section>
+              </div>
+              <div
+                ref={outputContainerRef}
+                onScroll={handleOutputScroll}
+                className="relative min-h-0 flex-1 overflow-y-auto bg-[#1E1E1E] px-3 py-2 font-mono text-[11px] leading-5 text-[#DCDCDC]"
+              >
+                {gameLogs.length === 0 ? (
+                  <p className="text-[#6E6E6E]">게임 빌드 및 실행 로그가 여기에 표시됩니다.</p>
+                ) : gameLogs.map((line, index) => (
+                  <div key={`${index}-${line}`} className={/\[stderr\]|error|fatal|failed|exception|compile|push\s*::|at gml_/i.test(line) ? "text-[#F28B82] bg-[#3A2222]/60" : ""}>{line}</div>
+                ))}
+                <div ref={outputEndRef} />
+                {showScrollBottom && (
+                  <button
+                    type="button"
+                    onClick={scrollOutputToBottom}
+                    className="sticky bottom-1 ml-auto mr-1 flex items-center gap-1 rounded-[3px] border border-[#555555] bg-[#2A2A2A] px-2 py-1 text-[10px] text-[#DCDCDC] shadow"
+                  >
+                    ↓ 맨 아래로
+                  </button>
+                )}
+              </div>
+            </section>
+          </>
         )}
       </div>
 

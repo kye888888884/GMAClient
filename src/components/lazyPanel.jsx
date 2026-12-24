@@ -46,7 +46,7 @@ export function lazyPanel(load, label, root = false) {
       // Clear only UI preferences belonging to this panel. Never clear auth,
       // model data, chat history, drafts or keys belonging to other tabs.
       const prefix = {
-        "GM Studio": /^gm_studio_(activeTab|leftOpen|rightOpen|outputOpen)$/,
+        "GM Studio": /^gm_studio_(activeTab|leftOpen|rightOpen|outputOpen|outputHeight)$/,
         Sprites: /^gm_sprite_.*width$/, Scripts: /^gm_script_.*width$/,
         "오브젝트": /^gm_object_.*width$/, "쉐이더": /^gm_shader_(.*width|preview_aspect)$/,
         "사운드": /^gm_sound_.*width$/, Fonts: /^gm_font_.*width$/,

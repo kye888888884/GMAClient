@@ -73,7 +73,7 @@ export default function RoomViewport3D(props) {
     </div>}
     <div className="pointer-events-none absolute inset-x-2 bottom-2 flex justify-center text-[10px] text-[#c7d0d7]">
       <span className="rounded bg-[#15191dd9] px-2 py-1">{error || (preview?"Camera Preview":props.placement?
-        (props.placement.model || props.placement.object || "3D Camera")+" · "+plane+" 클릭 배치 · Esc 해제":"V 홀드 정점 스냅 · 휠클릭 회전 · Shift+휠 / 우클릭 이동 · 휠 줌 · 우클릭 + WASD QE 비행")}</span>
+        (props.placement.model || props.placement.object || "3D Camera")+" · "+plane+" 클릭 배치 · Esc 해제":"G 이동 · R 회전 · S 크기 · V 정점 스냅 · WASD/Space/Shift 이동(Ctrl 10배 · 모델 선택 시 S=크기, 우클릭+S=후진) · 휠클릭 회전 · 우클릭 이동 · 휠 줌")}</span>
     </div>
   </section>;
 }

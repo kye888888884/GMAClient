@@ -11,6 +11,19 @@ import { createVertexSnap } from "./vertexSnap";
 
 const rad=THREE.MathUtils.degToRad, deg=THREE.MathUtils.radToDeg;
 const clean=n=>Math.round(n*1e6)/1e6;
+const FLY_CODE_MAP={
+  KeyW:"w",KeyA:"a",KeyS:"s",KeyD:"d",KeyQ:"q",KeyE:"e",
+  Space:"space",ShiftLeft:"shift",ShiftRight:"shift"
+};
+const FLY_KEY_TO_CODE={
+  w:"KeyW",a:"KeyA",s:"KeyS",d:"KeyD",q:"KeyQ",e:"KeyE",
+  " ":"Space",shift:"ShiftLeft"
+};
+function flyTokenOf(event) {
+  if (Object.hasOwn(FLY_CODE_MAP,event.code)) return event.code;
+  const k=event.key.toLowerCase();
+  return Object.hasOwn(FLY_KEY_TO_CODE,k) ? FLY_KEY_TO_CODE[k] : "";
+}
 function applyBoxTileUv(holder, sx, sy, sz, tileSize) {
   const inv = 1 / Math.max(1, tileSize);
   const owned = [];
@@ -105,10 +118,24 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
   const assets=sceneAssets(request,report);
   const sizeRef={current:host.getBoundingClientRect()};
   let active=false,dead=false,preview=false,blocked=false,dirtySize=true;
-  let frame=0,lastTime=0,rightDown=false,press=null,drag=null;
+  let frame=0,flyTime=0,ctrlDown=false,ctrlShiftTimer=0,rightDown=false,press=null,drag=null;
   let floor,grid,lastGrid,extent="",gameEntry,selected;
   let width,height,aspect,originSet=false,versions=new Map(),spriteMeta=new Map(),previousSprites,objectSprites=new Map(),previousObjects;
-  const direction=new THREE.Vector3(),side=new THREE.Vector3(),step=new THREE.Vector3();
+  const direction=new THREE.Vector3(),flyForward=new THREE.Vector3(),flyRight=new THREE.Vector3(),flyDesired=new THREE.Vector3(),flyVelocity=new THREE.Vector3(),flyStep=new THREE.Vector3();
+  function isFlyActive(name) {
+    for (const code of fly) if (FLY_CODE_MAP[code]===name) return true;
+    return false;
+  }
+  function cancelCtrlShift() {
+    if (ctrlShiftTimer) {window.clearTimeout(ctrlShiftTimer);ctrlShiftTimer=0;}
+  }
+  function resetFlyMotion() {
+    flyVelocity.set(0,0,0);
+    flyTime=0;
+  }
+  function canScaleSelected() {
+    return !!(selected && transform.enabled && !selected.cam && !selected.layer?.hierarchyFrozen && !selected.instance?.frozen);
+  }
   const observer=new ResizeObserver(([entry])=>{
     sizeRef.current=entry.contentRect;
     dirtySize=true;
@@ -157,6 +184,7 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
   }
   function alignAxis(axisId) {
     if (preview) return;
+    resetFlyMotion();
     const map={
       "+X":[1,0,0],"-X":[-1,0,0],
       "+Y":[0,1,0],"-Y":[0,-1,0],
@@ -197,6 +225,7 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
   }
   function toggleOrtho() {
     if (preview) return;
+    resetFlyMotion();
     if (isOrtho) {
       aligning=true;
       switchToPerspective();
@@ -239,17 +268,49 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
       syncOrthoFrustum();
       dirtySize=false;
     }
-    if (rightDown && fly.size && !preview && !blocked) {
-      const dt=Math.min(0.05,(time-lastTime)/1000);
-      lastTime=time;
-      camera.getWorldDirection(direction);
-      side.crossVectors(direction,camera.up).normalize();
-      step.copy(direction).multiplyScalar(Number(fly.has("w"))-Number(fly.has("s")));
-      step.addScaledVector(side,Number(fly.has("d"))-Number(fly.has("a")));
-      step.addScaledVector(camera.up,Number(fly.has("e"))-Number(fly.has("q")));
-      step.normalize().multiplyScalar(dt*Math.max(40,orbit.getDistance()*0.85));
-      camera.position.add(step); orbit.target.add(step);
-      orbit.update(); request();
+    const canFly=!preview && !blocked && !snap.source && !drag;
+    if (!canFly) {
+      resetFlyMotion();
+    } else {
+      const fwd=Number(isFlyActive("w"))-Number(isFlyActive("s"));
+      const strafe=Number(isFlyActive("d"))-Number(isFlyActive("a"));
+      const vert=Number(isFlyActive("space") || (rightDown && isFlyActive("e")))
+        -Number(isFlyActive("shift") || (rightDown && isFlyActive("q")));
+      const hasInput=fwd!==0 || strafe!==0 || vert!==0;
+      if (hasInput || flyVelocity.lengthSq()>0) {
+        const dt=flyTime ? Math.min(0.05,Math.max(0.001,(time-flyTime)/1000)) : (1/60);
+        flyTime=time;
+        if (hasInput) {
+          camera.updateMatrixWorld();
+          flyRight.setFromMatrixColumn(camera.matrixWorld,0);
+          flyRight.addScaledVector(defaultUp,-flyRight.dot(defaultUp));
+          if (flyRight.lengthSq()<1e-6) flyRight.set(1,0,0);
+          else flyRight.normalize();
+          flyForward.crossVectors(defaultUp,flyRight).normalize();
+          flyDesired.set(0,0,0)
+            .addScaledVector(flyForward,fwd)
+            .addScaledVector(flyRight,strafe)
+            .addScaledVector(defaultUp,vert);
+          if (flyDesired.lengthSq()>0) flyDesired.normalize();
+          const baseSpeed=Math.max(40,orbit.getDistance()*0.85);
+          flyDesired.multiplyScalar(baseSpeed*(ctrlDown?10:1));
+        } else {
+          flyDesired.set(0,0,0);
+        }
+        const blend=1-Math.exp(-(hasInput?12:10)*dt);
+        flyVelocity.lerp(flyDesired,blend);
+        if (!hasInput && flyVelocity.lengthSq()<0.01) {
+          resetFlyMotion();
+        } else {
+          flyStep.copy(flyVelocity).multiplyScalar(dt);
+          camera.position.add(flyStep);
+          orbit.target.add(flyStep);
+          orbit.update();
+          request();
+        }
+      } else {
+        flyTime=0;
+      }
     }
     snap.draw();
     if (highlight.visible && selected) highlight.setFromObject(selected.visual);
@@ -273,6 +334,7 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
     }
   }
   function fit(target) {
+    resetFlyMotion();
     const box=new THREE.Box3();
     if (target) {
       box.setFromObject(target);
@@ -610,7 +672,7 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
     request();
   }
   function stopInput() {
-    rightDown=false;fly.clear();press=null;
+    rightDown=false;ctrlDown=false;cancelCtrlShift();fly.clear();resetFlyMotion();press=null;
     if (snap.source) {
       snap.cancel();
       syncControls();
@@ -630,6 +692,7 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
   }
   let free=false;
   function modifiers(event) {
+    ctrlDown=!!event.ctrlKey;
     free=event.ctrlKey || event.altKey;
     const gridSnap=props.current.snap && !free;
     transform.setRotationSnap(gridSnap ? Math.PI/12 : null);
@@ -656,7 +719,7 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
     if (press && Math.hypot(event.clientX-press.x,event.clientY-press.y)>4) press=null;
   }
   function up(event) {
-    if (event.button===2) {rightDown=false;fly.clear();}
+    if (event.button===2) {rightDown=false;fly.delete("KeyQ");fly.delete("KeyE");}
     if (snap.source) {
       if (event.button===0) {
         const name=snap.source.root.name;
@@ -691,6 +754,7 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
     if (hasEditingFocus(event)) return;
     if (blocked || preview || event.target.isContentEditable ||
       event.target.closest?.("input,select,textarea,[contenteditable]:not([contenteditable=false]),[role=dialog]") || document.querySelector("dialog[open]")) return;
+    ctrlDown=!!event.ctrlKey;
     const key=event.key.toLowerCase();
     if (snap.source) {
       if (key==="escape") stopInput();
@@ -699,32 +763,126 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
       }
       return;
     }
-    if (event.ctrlKey || event.metaKey || event.altKey) return;
     if (drag) {
       if (key==="escape") stopInput();
       if (["escape","delete","backspace"].includes(key)) {event.preventDefault();event.stopImmediatePropagation();}
       return;
     }
-    if (rightDown && ["w","a","s","d","q","e"].includes(key)) {
-      if (!fly.size) lastTime=performance.now();
-      fly.add(key);
+    if (event.metaKey || event.altKey) return;
+    const flyToken=flyTokenOf(event);
+    const flyName=flyToken ? FLY_CODE_MAP[flyToken] : "";
+    if (event.ctrlKey) {
+      if (flyName==="shift") {
+        if (fly.size>0 || rightDown) {
+          cancelCtrlShift();
+          fly.add(flyToken);
+          if (!flyTime) flyTime=performance.now();
+          request();
+        } else if (!event.repeat) {
+          cancelCtrlShift();
+          ctrlShiftTimer=window.setTimeout(()=>{
+            ctrlShiftTimer=0;
+            if (!dead && active && !blocked && !preview && !snap.source && !drag && ctrlDown) {
+              fly.add(flyToken);
+              if (!flyTime) flyTime=performance.now();
+              request();
+            }
+          },160);
+        }
+        return;
+      }
+      if (flyName==="s" || flyName==="d") {
+        if (fly.size===0 && !rightDown) return;
+        cancelCtrlShift();
+        fly.add(flyToken);
+        if (!flyTime) flyTime=performance.now();
+        request();
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        return;
+      }
+      if (flyName==="w" || flyName==="a" || flyName==="space" || (rightDown && (flyName==="q" || flyName==="e"))) {
+        cancelCtrlShift();
+        fly.add(flyToken);
+        if (!flyTime) flyTime=performance.now();
+        request();
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        return;
+      }
+      if (event.key==="Control") {
+        if (fly.size>0 || flyVelocity.lengthSq()>0) request();
+        return;
+      }
+      // Preserve Ctrl+Shift+Z / ArrowUp / etc. without shifting the camera down.
+      cancelCtrlShift();
+      fly.delete("ShiftLeft");
+      fly.delete("ShiftRight");
+      if (fly.size===0) resetFlyMotion();
+      return;
+    }
+    if (flyName==="s") {
+      if (!rightDown && canScaleSelected()) {
+        if (!event.repeat) setMode("scale");
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        return;
+      }
+      cancelCtrlShift();
+      const idle=fly.size===0 && flyVelocity.lengthSq()===0;
+      fly.add(flyToken);
+      if (idle) flyTime=performance.now();
       request();
-    } else if (rightDown || event.repeat) return;
-    else if (key==="v" && transform.enabled && selected?.visual.userData.uniqueLocalVertices?.length) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      return;
+    }
+    if (["w","a","d","space","shift"].includes(flyName) || (rightDown && (flyName==="q" || flyName==="e"))) {
+      if (flyName!=="shift") cancelCtrlShift();
+      const idle=fly.size===0 && flyVelocity.lengthSq()===0;
+      fly.add(flyToken);
+      if (idle) flyTime=performance.now();
+      request();
+      if (flyName!=="shift") {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }
+      return;
+    }
+    if (rightDown || event.repeat) return;
+    if (key==="v" && transform.enabled && selected?.visual.userData.uniqueLocalVertices?.length) {
       press=null;
       transform.axis=null;
       snap.start(selected);
       syncControls();
-    } else if (key==="f") focus(event.shiftKey);
-    else if (["g","r","s"].includes(key)) setMode({g:"translate",r:"rotate",s:"scale"}[key]);
+    } else if (key==="f") {
+      cancelCtrlShift();
+      fly.delete("ShiftLeft");
+      fly.delete("ShiftRight");
+      focus(event.shiftKey);
+    } else if (["g","r"].includes(key)) setMode({g:"translate",r:"rotate"}[key]);
     else return;
     event.preventDefault();
     event.stopImmediatePropagation();
   }
   function keyUp(event) {
+    ctrlDown=!!event.ctrlKey;
     const key=event.key.toLowerCase();
-    fly.delete(key);
+    if (event.key==="Control") cancelCtrlShift();
+    if (Object.hasOwn(FLY_CODE_MAP,event.code)) {
+      if (FLY_CODE_MAP[event.code]==="shift") cancelCtrlShift();
+      fly.delete(event.code);
+    } else if (key==="shift") {
+      cancelCtrlShift();
+      fly.delete("ShiftLeft");
+      fly.delete("ShiftRight");
+    } else if (key===" ") {
+      fly.delete("Space");
+    } else if (["w","a","s","d","q","e"].includes(key)) {
+      fly.delete("Key"+key.toUpperCase());
+    }
     if (key==="v" && snap.source) {snap.release();syncControls();}
+    if (flyVelocity.lengthSq()>0 || fly.size>0) request();
   }
   // A second mouse button during a captured drag doesn't generate a new pointerdown.
   function mouseDown(event) {
