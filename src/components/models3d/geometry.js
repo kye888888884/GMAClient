@@ -127,6 +127,17 @@ function transformGeometry(source, options) {
   return geo;
 }
 
+export function hasWrappedUv(geometry) {
+  const uv = geometry?.attributes?.uv;
+  if (!uv) return false;
+  const eps = 1e-3;
+  for (let i = 0; i < uv.count; i++) {
+    const u = uv.getX(i), v = uv.getY(i);
+    if (u < -eps || u > 1 + eps || v < -eps || v > 1 + eps) return true;
+  }
+  return false;
+}
+
 export function buildMeshes(model, imported = []) {
   if (!model) return [];
   let sphereTriangles = 0;
@@ -136,9 +147,10 @@ export function buildMeshes(model, imported = []) {
       throw new Error("Sphere 분할은 4~64, 모델당 구체 삼각형은 25만 개 이내로 지정하세요.");
     }
   }
-  if (model.mode === "import") return imported.map(({name,geometry}, i) => ({
-    key: "mesh" + i, name, geometry: transformGeometry(geometry, model.transform)
-  }));
+  if (model.mode === "import") return imported.map(({name,geometry}, i) => {
+    const transformed = transformGeometry(geometry, model.transform);
+    return { key: "mesh" + i, name, repeat: hasWrappedUv(transformed), geometry: transformed };
+  });
   const groups = new Map();
   for (const [index,part] of model.parts.entries()) {
     if (!part.visible) continue;

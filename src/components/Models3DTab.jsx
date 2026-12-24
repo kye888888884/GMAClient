@@ -1,6 +1,7 @@
 import { useWorkspaceSave } from "../utils/useAutoSaveResource";
 import { useEffect, useRef, useState } from "react";
 import { Box, Check, ChevronLeft, ChevronRight, Copy, FileUp, Focus, Hammer, Plus, Redo2, RefreshCw, Save, Trash2, Undo2 } from "lucide-react";
+import { DeferredInput } from "./DeferredInput";
 import PanelResizeHandle from "./PanelResizeHandle";
 import Inspector from "./models3d/Inspector";
 import ModelPreviewThumb from "./models3d/ModelPreviewThumb";
@@ -97,7 +98,20 @@ export default function Models3DTab({active,flushRef,openRequest}) {
     onDrop={event=>{event.preventDefault();setDragging(false);begin(event.dataTransfer.files);}}>
     <div className="m3-top m3-line">
       <button title="모델 목록" aria-pressed={library} onClick={()=>showLibrary(!library)}><ChevronLeft/> Models</button>
-      <strong className="m3-grow" title={model ? model.name+".gmvb" : "3D Models"}>{model?.name || "3D Models"}</strong>
+      {model ? (
+        <DeferredInput
+          key={model.name}
+          className="m3-title-input m3-grow"
+          aria-label="모델 이름"
+          title={model.name+".gmvb · 클릭해서 이름 수정 (Enter 확정, Esc 취소)"}
+          maxLength={80}
+          disabled={busy}
+          value={model.name}
+          onCommit={nextName=>editor.rename(nextName)}
+        />
+      ) : (
+        <strong className="m3-grow" title="3D Models">3D Models</strong>
+      )}
       <small role="status" className={editor.status==="저장 및 빌드됨"?"m3-green":editor.status.endsWith("실패")?"m3-warning":""}>
         {busy && editor.status!=="빌드 중..." ? "처리 중…" : editor.status}
       </small>

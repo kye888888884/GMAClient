@@ -260,6 +260,16 @@ export function regenerateModelPreview(name, buildVersion = Date.now(), upAxis =
   drainQueue();
 }
 
+export function forgetModelPreview(name) {
+  if (!name) return;
+  const prev = memoryUrls.get(name);
+  if (prev?.url?.startsWith("blob:")) URL.revokeObjectURL(prev.url);
+  memoryUrls.delete(name);
+  for (const key of failedKeys) {
+    if (key.startsWith(name + ":")) failedKeys.delete(key);
+  }
+}
+
 export function subscribeModelPreview(name, listener) {
   if (!name) return () => {};
   let set = listeners.get(name);

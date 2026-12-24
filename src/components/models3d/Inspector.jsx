@@ -161,7 +161,7 @@ export default function Inspector({ upAxis, model, change, meshes, sprites, spri
             <Toggle value={props.texRepeat} onChange={texRepeat=>update({texRepeat})}>Texture Repeat</Toggle>
           </div>
           {mesh.repeat && !props.texRepeat && <div className="m3-warning">
-            <span><TriangleAlert/>파츠에 UV 타일링이 켜져 있습니다. 반복하려면 Texture Repeat도 켜세요.</span>
+            <span><TriangleAlert/>{model.mode === "import" ? "UV가 0~1 범위를 벗어납니다. 반복하려면 Texture Repeat도 켜세요." : "파츠에 UV 타일링이 켜져 있습니다. 반복하려면 Texture Repeat도 켜세요."}</span>
           </div>}
           {sprite && !sprite.For3D && <div className="m3-warning">
             <span><TriangleAlert/>{props.texRepeat ? "반복 사용 시 텍스처가 섞일 수 있습니다." : "아틀라스 UV가 다를 수 있습니다."}</span>

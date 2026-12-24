@@ -2,12 +2,12 @@ import { useAgentChanges } from "../../utils/agentChanges";
 import { resourceItems } from "../../utils/resourceItems";
 import { hasEditingFocus } from "../../utils/editorKeys";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { buildMeshes, compileMeshes, editable, mapping, newPart } from "./geometry";
+import { buildMeshes, compileMeshes, editable, hasWrappedUv, mapping, newPart } from "./geometry";
 import { extractSmfTextures, importMeshes, prepareFiles, readArchive, smfTextureToPng } from "./importer";
 import { smfSpriteName } from "./smfParser.ts";
 import { toEditable } from "./editableMesh.js";
 import { notifyModelBuilt } from "./buildEvents";
-import { regenerateModelPreview } from "./modelPreview";
+import { forgetModelPreview, regenerateModelPreview } from "./modelPreview";
 
 const objectSelection = objects => ({objects,editing:false,kind:"Vertex",items:[]});
 
@@ -368,7 +368,8 @@ async function syncSmfTextures(modelName, files, importedMeshes, existingMateria
       }
       spriteByTexture.set(tex, spriteName);
     }
-    materials[key] = { ...mapping(materials, { key }), spriteName, subimg: 0, texRepeat: false };
+    const texRepeat = materials[key]?.texRepeat ?? hasWrappedUv(importedMeshes[i]?.geometry);
+    materials[key] = { ...mapping(materials, { key }), spriteName, subimg: 0, texRepeat };
     mappedCount++;
   }
   if (!mappedCount && !createdCount) return null;
@@ -443,9 +444,45 @@ async function syncSmfTextures(modelName, files, importedMeshes, existingMateria
       setMessage(`내장 텍스처 ${synced.createdCount ? synced.createdCount + "장 생성 · " : ""}서브메시 ${synced.mappedCount}개 자동 매핑`);
     }
   });
+  const rename = newName => perform(async () => {
+    const current = doc.current;
+    if (!current) return;
+    const oldName = current.name;
+    const nextName = String(newName ?? "").trim();
+    if (!nextName || nextName === oldName) return;
+    const result = await request(pathFor(oldName) + "/rename", "POST", { name: nextName });
+    const renamed = editable(result.model);
+    const wasBuilt = doc.built === current;
+    const prevSelection = doc.selection;
+    const prevUndo = doc.undo.map(item =>
+      item.model?.name === oldName ? { ...item, model: { ...item.model, name: renamed.name } } : item
+    );
+    const prevRedo = doc.redo.map(item =>
+      item.model?.name === oldName ? { ...item, model: { ...item.model, name: renamed.name } } : item
+    );
+    select(renamed, doc.imported, wasBuilt);
+    doc.undo = prevUndo;
+    doc.redo = prevRedo;
+    setSelection(prevSelection);
+    forgetModelPreview(oldName);
+    notifyModelBuilt(oldName);
+    notifyModelBuilt(renamed.name);
+    await list();
+    const extras = [];
+    if (result.updatedMappings > 0) extras.push(`오브젝트 매핑 ${result.updatedMappings}개 갱신`);
+    const warning = result.affectedRooms?.length
+      ? ` · 룸 참조 확인 필요: ${result.affectedRooms.join(", ")}`
+      : "";
+    setMessage(
+      `${oldName} → ${renamed.name} 이름 변경 완료` +
+      (extras.length ? ` (${extras.join(", ")})` : "") +
+      warning
+    );
+  });
   const remove = name => perform(async()=>{
     if (!window.confirm(name+" 모델과 원본, 컴파일 파일을 삭제할까요?")) return;
     await request(pathFor(name),"DELETE");
+    forgetModelPreview(name);
     notifyModelBuilt(name);
     if (doc.current?.name === name) select(null);
     await list();
@@ -469,7 +506,7 @@ async function syncSmfTextures(modelName, files, importedMeshes, existingMateria
     select(editable(await request(base+"/unit_cube")),[],true);
     await list();
   });
-  return { model,models,meshes,open,create,remove,compile,enable,install,sample,change,sprites,spriteFolders,runtime,
+  return { model,models,meshes,open,create,rename,remove,compile,enable,install,sample,change,sprites,spriteFolders,runtime,
     canApplySmfTextures,applySmfTextures,
     selection,setSelection,mode,objectSelection,
     status,busy,message,error,part,setPart,flush,history,undo:doc.undo.length,redo:doc.redo.length,reload:()=>perform(reload) };

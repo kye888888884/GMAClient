@@ -276,6 +276,7 @@ export function registerModels3d(app, { projectRoot, requireProjectYyp, getProje
       file(cacheRelative("backup"));
       for (const [file, data] of result) if (file.endsWith(".yy") && data !== null) checkGmYyWrite(file, data);
       const saved = commit(projectRoot, result, ctx.buildFile);
+      if (ctx.afterCommit) ctx.afterCommit();
       if (saved.changed && result.has(yyp)) await refresh(req.path.endsWith("/install-runtime"));
       res.json({ ok: true, ...saved, ...ctx.response });
     } catch (error) {
@@ -436,6 +437,110 @@ export function registerModels3d(app, { projectRoot, requireProjectYyp, getProje
         JSON.stringify(body.files ?? []) !== JSON.stringify(previous.files ?? [])) conflict("모델 원본이 일치하지 않습니다.");
     const model = validateModel(body, body.mode === "import" ? fs.statSync(dest.archive).size : 0);
     return new Map([[dest.metadata, JSON.stringify(model, null, 2) + "\n"]]);
+  }));
+  app.post(base + "/:name/rename", route((ctx, body, req) => {
+    const { file, project, yyp } = ctx;
+    const oldName = modelName(req.params.name);
+    const newName = modelName(body?.name);
+    const previous = loadModel(file, oldName);
+    if (oldName === newName) {
+      return { ok: true, changed: 0, backups: [], model: previous, oldName, name: newName, updatedMappings: 0, affectedRooms: [] };
+    }
+    const oldPaths = paths(file, oldName);
+    const newPaths = paths(file, newName);
+    const sameInsensitive = lower(oldName) === lower(newName);
+    if (!sameInsensitive && (Object.values(newPaths).some(p => fs.existsSync(p)) || included(project, newName + ".gmvb"))) {
+      conflict("이미 존재하는 모델입니다.");
+    }
+    const updatedModel = validateModel(
+      { ...previous, name: newName },
+      previous.mode === "import" ? fs.statSync(oldPaths.archive).size : 0
+    );
+    const changes = new Map();
+    changes.set(oldPaths.metadata, null);
+    changes.set(newPaths.metadata, JSON.stringify(updatedModel, null, 2) + "\n");
+    const caseRenames = [];
+    for (const key of ["archive", "binary", "preview"]) {
+      const from = oldPaths[key];
+      const to = newPaths[key];
+      if (!fs.existsSync(from)) continue;
+      if (sameInsensitive) {
+        if (from !== to) caseRenames.push([from, to]);
+      } else {
+        changes.set(from, null);
+        changes.set(to, fs.readFileSync(from));
+      }
+    }
+    const target = included(project, oldName + ".gmvb");
+    if (target) {
+      const { text, removed } = removeJsonArrayObjects(read(yyp), "IncludedFiles",
+        item => item.filePath === target.filePath && item.name === target.name);
+      const expected = project.IncludedFiles.filter(item => item !== target);
+      if (!removed || JSON.stringify(parseGmJson(text).IncludedFiles) !== JSON.stringify(expected)) {
+        conflict("Included Files를 안전하게 수정할 수 없습니다.");
+      }
+      const nextFilename = newName + ".gmvb";
+      changes.set(yyp, append(text, "IncludedFiles", { ...target, "%Name": nextFilename, name: nextFilename }));
+    }
+    let updatedMappings = 0;
+    const mappingsFile = file(objectMappingsPath);
+    if (fs.existsSync(mappingsFile)) {
+      try {
+        const parsed = JSON.parse(read(mappingsFile));
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          let dirty = false;
+          for (const entry of Object.values(parsed)) {
+            if (entry && typeof entry === "object" && entry.model === oldName) {
+              entry.model = newName;
+              updatedMappings++;
+              dirty = true;
+            }
+          }
+          if (dirty) changes.set(mappingsFile, JSON.stringify(parsed, null, 2) + "\n");
+        }
+      } catch {
+        // Leave unreadable mapping cache untouched.
+      }
+    }
+    const affectedRooms = [];
+    const oldToken = JSON.stringify(oldName);
+    for (const entry of project.resources ?? []) {
+      const rel = entry?.id?.path;
+      if (typeof rel !== "string" || !rel.startsWith("rooms/")) continue;
+      const roomFile = file(rel);
+      if (!fs.existsSync(roomFile)) continue;
+      try {
+        const raw = read(roomFile);
+        if (!raw.includes('"model"') || !raw.includes(oldToken)) continue;
+        const room = parseGmJson(raw);
+        const used = (room.layers ?? []).some(layer =>
+          (layer.instances ?? []).some(inst =>
+            (inst.properties ?? []).some(prop => prop.propertyId?.name === "model" && prop.value === oldName)
+          )
+        );
+        if (used) affectedRooms.push(entry.id.name || rel);
+      } catch {
+        // Skip unreadable room files.
+      }
+    }
+    if (caseRenames.length) {
+      ctx.afterCommit = () => {
+        const done = [];
+        try {
+          for (const [from, to] of caseRenames) {
+            fs.renameSync(from, to);
+            done.push([from, to]);
+          }
+        } catch (err) {
+          for (const [from, to] of done.reverse()) {
+            try { fs.renameSync(to, from); } catch { /* best-effort rollback */ }
+          }
+          throw err;
+        }
+      };
+    }
+    ctx.response = { model: updatedModel, oldName, name: newName, updatedMappings, affectedRooms };
+    return changes;
   }));
   app.delete(base + "/:name", route(({ file, project, yyp }, _, req) => {
     const name = req.params.name;
