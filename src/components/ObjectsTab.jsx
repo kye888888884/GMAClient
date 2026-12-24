@@ -291,15 +291,6 @@ export default function ObjectsTab({ active, openRequest }) {
     }
   }, [active]);
 
-  useEffect(() => subscribeFloatingCodeSaved(({ target, source }) => {
-    if (source !== "floating" || target.kind !== "object-event") return;
-    if (target.objectName !== selectedNameRef.current) return;
-    const buffer = eventBuffersRef.current[target.fileName];
-    if (!buffer) return;
-    const isDirty = Boolean(buffer.loaded && buffer.code !== buffer.originalCode);
-    if (!isDirty) fetchEventCode(target.objectName, target.fileName, { force: true });
-  }), [fetchEventCode]);
-
   useEffect(() => {
     if (!selectedName) {
       abortAllEventFetches();
@@ -451,6 +442,15 @@ export default function ObjectsTab({ active, openRequest }) {
         }
       });
   }, [showNotice]);
+
+  useEffect(() => subscribeFloatingCodeSaved(({ target, source }) => {
+    if (source !== "floating" || target.kind !== "object-event") return;
+    if (target.objectName !== selectedNameRef.current) return;
+    const buffer = eventBuffersRef.current[target.fileName];
+    if (!buffer) return;
+    const isDirty = Boolean(buffer.loaded && buffer.code !== buffer.originalCode);
+    if (!isDirty) fetchEventCode(target.objectName, target.fileName, { force: true });
+  }), [fetchEventCode]);
 
   useEffect(() => {
     if (!selectedName || !openFileNamesKey) return;
