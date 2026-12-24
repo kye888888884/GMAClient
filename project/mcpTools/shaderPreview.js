@@ -5,7 +5,7 @@ import { imageResult } from "../agentVisual.js";
 
 const shaderPreviewTool = tool(
   "shader_preview",
-  "셰이더를 브라우저 WebGL(2D 또는 가상 3D 씬: 컬러·G-Buffer·그림자 맵)에서 직접 렌더링해 PNG 이미지와 컴파일 오류·밝기 통계를 반환한다. 이미지는 사용자 채팅에도 표시된다. 조명·그림자·SSAO는 mode='3d'를 쓴다.",
+  "셰이더를 브라우저 WebGL(2D 또는 가상 3D 씬: 컬러·G-Buffer·그림자 맵)에서 직접 렌더링해 PNG 이미지와 컴파일 오류·밝기 통계를 반환한다. 이미지는 사용자 채팅에도 표시된다. 조명·그림자·SSAO는 mode='3d'를 쓴다. 단, 가상 WebGL 씬이므로 프로젝트 Draw_*.gml의 DX11 투영 행렬·섀도우 맵 Y반전·깊이 버퍼 동작은 검증하지 못한다.",
   {
     name: z.string().min(1).max(128).describe("프로젝트 셰이더 리소스 이름 (예: shdSSAO)"),
     mode: z.enum(["auto", "2d", "3d"]).optional().describe("미리보기 뷰 모드 (기본 auto: 조명/G-Buffer/노멀 셰이더는 3d)"),
@@ -54,7 +54,10 @@ const shaderPreviewTool = tool(
       composite: response.composite,
       width: response.width,
       height: response.height,
-      stats: response.stats
+      stats: response.stats,
+      ...(response.mode === "3d"
+        ? { note: "가상 WebGL 3D 씬 검증 결과입니다. 프로젝트 Draw_*.gml의 실제 DX11 투영 행렬·섀도우 맵 Y반전·깊이 버퍼는 검증하지 못하므로 프리뷰만으로 런타임 버그를 단정하지 마세요." }
+        : {})
     };
     if (typeof response.pngBase64 === "string" && response.pngBase64) {
       const pngBuffer = Buffer.from(response.pngBase64, "base64");

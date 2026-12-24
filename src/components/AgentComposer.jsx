@@ -43,7 +43,7 @@ function ContextMeter({ playtest, planOnly, planRevision, history, paths, prompt
       className="flex items-center gap-1.5 rounded px-1.5 py-2 text-[11px] tabular-nums text-[#bcbcbc] hover:bg-[#333]">
       <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
         <circle cx="8" cy="8" r="6" fill="none" stroke="#555" strokeWidth="2.5"/>
-        <circle cx="8" cy="8" r="6" fill="none" stroke={percent >= 80 ? "#F0C66B" : "#5CD68D"} strokeWidth="2.5"
+        <circle cx="8" cy="8" r="6" fill="none" stroke={percent >= 50 ? "#F0C66B" : "#5CD68D"} strokeWidth="2.5"
           pathLength="100" strokeDasharray={Math.min(percent, 100) + " 100"} transform="rotate(-90 8 8)"/>
       </svg>
       {used == null ? "컨텍스트" : `${actual ? "" : "≈"}${number(used)} / 1M · ${percent.toFixed(1)}%`}
@@ -55,13 +55,15 @@ function ContextMeter({ playtest, planOnly, planRevision, history, paths, prompt
         <p>대화 {number(estimate.history)} · 첨부 {number(estimate.attachments)} · 입력 {number(draft)}</p>
         <p>시스템 지침과 도구 명세도 포함한 추정치입니다.</p>
       </>}
-      <p className="text-[#98DDB3]">/compact 명령으로 대화를 요약할 수 있습니다.</p>
+      <p className={percent >= 50 ? "text-[#F0C66B]" : "text-[#98DDB3]"}>
+        {percent >= 50 ? "50% 이상 사용 중 · /compact로 대화를 요약하는 것을 권장합니다." : "/compact 명령으로 대화를 요약할 수 있습니다."}
+      </p>
     </div>}
   </div>;
 }
 
 export default function AgentComposer({ playtest, planOnly, planRevision, prompt, setPrompt, history, paths, liveTokens, onSend, onSettings,
-  onMessage, ready, busy, applying, model, setModel, thinkingLevel, setThinkingLevel }) {
+  onMessage, onPasteImages, hasImages = false, ready, busy, busyOtherSession = false, applying, model, setModel, thinkingLevel, setThinkingLevel }) {
   const [open, setOpen] = useState(false);
   const [hidden, setHidden] = useState(false);
   const [index, setIndex] = useState(0);
@@ -120,11 +122,20 @@ export default function AgentComposer({ playtest, planOnly, planRevision, prompt
       </div>}
       <textarea ref={input} value={prompt} rows={2} disabled={!ready || busy}
         onFocus={() => setHidden(false)}
+        onPaste={event => {
+          const files = [...(event.clipboardData?.items || [])]
+            .filter(item => item.kind === "file" && item.type.startsWith("image/"))
+            .map(item => item.getAsFile())
+            .filter(Boolean);
+          if (!files.length) return;
+          if (!event.clipboardData?.getData("text/plain")) event.preventDefault();
+          onPasteImages?.(files);
+        }}
         aria-label="Project Agent 요청" aria-autocomplete="list" aria-controls={matches.length ? "agent-commands" : undefined}
         aria-activedescendant={matches.length ? "agent-cmd-" + selected : undefined}
         className="min-h-[44px] max-h-[160px] w-full resize-none overflow-y-auto rounded-[4px] border border-[#424242] bg-[#2B2B2B] px-3 py-2.5 text-sm text-[#DCDCDC] outline-none focus:border-[#5A8A70]"
         onChange={event => { setPrompt(event.target.value); setIndex(0); setHidden(false); setOpen(false); }}
-        onKeyDown={onKeyDown} placeholder={planOnly ? "어떤 게임을 만들고 싶나요? 예) 방향키로 공을 굴려 결승점에 도달하는 3D 게임" : "예: objPlayer의 이동 속도를 5로 바꿔줘 · / 명령어"} />
+        onKeyDown={onKeyDown} placeholder={hasImages ? "이미지에 대해 물어볼 내용을 입력하세요 (Enter로 바로 전송)" : planOnly ? "어떤 게임을 만들고 싶나요? 예) 방향키로 공을 굴려 결승점에 도달하는 3D 게임" : "예: objPlayer의 이동 속도를 5로 바꿔줘 · 이미지 붙여넣기/드롭 · / 명령어"} />
     </div>
     <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
       <div className="flex flex-wrap items-center gap-1">
@@ -139,7 +150,9 @@ export default function AgentComposer({ playtest, planOnly, planRevision, prompt
         <ContextMeter playtest={playtest} planOnly={planOnly} planRevision={planRevision} history={history} paths={paths} prompt={prompt} busy={busy} liveTokens={liveTokens} open={open} setOpen={setOpen}/>
         <button type="button" onClick={() => submit(matches[selected]?.[0] || query)} disabled={!ready || busy || applying}
           className="primary-button disabled:cursor-not-allowed disabled:opacity-70">
-          {busy ? <><Loader2 size={16} className="animate-spin" /> 응답 생성 중...</> : <><Bot size={16} /> 요청 보내기 <span className="ml-1 text-[10px] opacity-60">Enter</span></>}
+          {busyOtherSession ? <><Loader2 size={16} className="animate-spin" /> 에이전트가 다른 작업을 진행중입니다</>
+            : busy ? <><Loader2 size={16} className="animate-spin" /> 응답 생성 중...</>
+            : <><Bot size={16} /> 요청 보내기 <span className="ml-1 text-[10px] opacity-60">Enter</span></>}
         </button>
       </div>
     </div>

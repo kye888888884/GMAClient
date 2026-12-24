@@ -239,7 +239,7 @@ function recordGeminiUsageAndLog({
   env
 }) {
   const usage = extractGeminiUsageMetadata(data);
-  const weightedTokens = weightedAIAgentTokens("gemini", usage.totalTokens);
+  const weightedTokens = weightedAIAgentTokens("gemini", usage.totalTokens, usage);
   const effective = getEffectiveWeeklyLimits({ usageStore, userKey, env });
   const weeklyCreditLimit = effective.agent.isUnlimited
     ? -1
@@ -259,7 +259,7 @@ function recordGeminiUsageAndLog({
         "gemini",
         feature,
         model,
-        usage.totalTokens,
+        weightedTokens,
         { weeklyCreditLimit }
       )
     : null;

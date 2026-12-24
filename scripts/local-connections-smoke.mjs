@@ -202,19 +202,22 @@ test("dependency graph distinguishes local IDs, inferred symbols, stale models a
   assert.equal(pass,2);
 });
 
-test("specialist groups expand on request without bypassing plan-only restrictions", async () => {
+test("allowed tools stay fixed upfront for caching without bypassing plan-only restrictions", async () => {
   for (const planOnly of [false,true]) {
+    let firstNames;
+    let firstPrompt;
     await runAgent(agentFixture(),{prompt:"룸 구성 조회. 파일 변경 금지",planOnly},()=>{},async ({contents,tools,systemPrompt})=>{
       const names = tools[0].functionDeclarations.map(t=>t.name);
-      assert.ok(names.includes("room_inspect") && !names.includes("sound_list"));
-      if (contents.length===1) {
-        assert.ok(!names.includes("model3d_list"));
-        assert.doesNotMatch(systemPrompt,/GmaCamera3D/);
-        return modelResponse([{functionCall:{name:"load_tool_group",args:{groups:["model","code"]}}}]);
-      }
-      assert.ok(names.includes("model3d_list"));
+      assert.ok(names.includes("room_inspect") && names.includes("model3d_list") && names.includes("sound_list"));
       assert.equal(names.includes("script_upsert"),!planOnly);
       assert.match(systemPrompt,/GmaCamera3D/);
+      if (contents.length===1) {
+        firstNames = names;
+        firstPrompt = systemPrompt;
+        return modelResponse([{functionCall:{name:"load_tool_group",args:{groups:["model","code"]}}}]);
+      }
+      assert.deepEqual(names, firstNames);
+      assert.equal(systemPrompt, firstPrompt);
       return modelResponse([{text:"확인"}]);
     });
   }

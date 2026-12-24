@@ -21,13 +21,13 @@ function preview(value, limit = 2400) {
 
 function readTargetKey(name, args = {}) {
   if (name === "resource_get" && args?.type && args?.name) {
-    return `res:${args.type}:${args.name}:${args.file ?? "*"}:${args.startLine ?? ""}-${args.endLine ?? ""}`;
+    return `res:${args.type}:${args.name}:${args.file ?? "*"}:${args.startLine ?? ""}-${args.endLine ?? ""}:${args.offset ?? 0}:${args.includeMetadata ?? ""}`;
   }
   if (name === "room_inspect" && args?.roomName) {
     return `room:${args.roomName}:${args.layerName ?? "*"}`;
   }
   if (name === "project_overview") return "overview";
-  if (name === "resource_list") return `list:${args?.type ?? "*"}:${args?.query ?? ""}`;
+  if (name === "resource_list") return `list:${args?.type ?? "*"}:${args?.query ?? ""}:${args?.offset ?? 0}:${args?.limit ?? ""}`;
   if (name === "project_dependency_graph") return `graph:${args?.name ?? "*"}`;
   return null;
 }
@@ -42,15 +42,38 @@ function writeTargetPrefix(name, args = {}) {
   return null;
 }
 
-// Keep model turns (and thoughtSignature) completely intact. Only compact old user
-// tool-response payloads beyond the most recent 2 round-trips to curb O(N^2) token growth.
-export function compactContentsForRequest(contents) {
-  if (!Array.isArray(contents) || contents.length <= 4) return contents;
+const COMPACT_THRESHOLD_TOKENS = 500_000; // Matches Gemini CLI model.compressionThreshold (0.5 of 1M)
+const COMPACT_FALLBACK_CHARS = 1_750_000;
+
+function estimateContentsChars(contents) {
+  let total = 0;
+  for (const turn of contents) {
+    for (const part of turn?.parts || []) {
+      if (part?.inlineData?.data) continue;
+      const raw = JSON.stringify(part);
+      if (raw) total += raw.length;
+    }
+  }
+  return total;
+}
+
+// Keep history append-only so Gemini implicit prefix caching stays warm and files aren't
+// evicted mid-task. Only compact once in a batch when context reaches the 50% (500k) threshold.
+export function compactContentsForRequest(contents, {
+  lastPromptTokens = 0,
+  thresholdTokens = COMPACT_THRESHOLD_TOKENS,
+  thresholdChars = COMPACT_FALLBACK_CHARS
+} = {}) {
+  if (!Array.isArray(contents) || contents.length <= 6) return contents;
+  const overThreshold = lastPromptTokens > 0
+    ? lastPromptTokens >= thresholdTokens
+    : estimateContentsChars(contents) > thresholdChars;
+  if (!overThreshold) return contents;
   const recentCutoff = contents.length - 4;
-  const oldCutoff = contents.length - 6;
   const laterReads = new Set();
   const laterWrites = new Set();
   const result = contents.slice();
+  let anyChanged = false;
 
   for (let i = contents.length - 1; i >= 1; i--) {
     const turn = contents[i];
@@ -65,7 +88,7 @@ export function compactContentsForRequest(contents) {
       if (part?.inlineData) {
         if (i < recentCutoff) {
           changed = true;
-          return { text: "[이전 턴 미리보기 이미지 생략]" };
+          return { text: "[이전 턴 미리보기 이미지 정리됨]" };
         }
         return part;
       }
@@ -98,13 +121,13 @@ export function compactContentsForRequest(contents) {
                 compacted: true,
                 tool: fr.name,
                 originalChars: raw.length,
-                note: "이후 턴에서 갱신되거나 재조회됨. 필요 시 다시 조회하세요."
+                note: "이후 턴에서 갱신되거나 재조회됨."
               }
             }
           }
         };
       }
-      if (i < oldCutoff && raw.length > 6000) {
+      if (raw.length > 16_000) {
         const summary = {};
         if (typeof payload === "object" && !Array.isArray(payload)) {
           for (const k of ["name", "total", "totalLines", "startLine", "endLine", "file", "roomName"]) {
@@ -125,7 +148,7 @@ export function compactContentsForRequest(contents) {
                 compacted: true,
                 tool: fr.name,
                 originalChars: raw.length,
-                note: "이전 턴의 대용량 조회 결과를 압축했습니다. 필요한 구간만 file/startLine/endLine 또는 paths로 다시 조회하세요."
+                note: "컨텍스트 한도 보호를 위해 이전 턴의 대용량 조회 결과를 정리했습니다. 꼭 필요한 구간만 file/startLine/endLine으로 확인하세요."
               }
             }
           }
@@ -133,11 +156,14 @@ export function compactContentsForRequest(contents) {
       }
       return part;
     });
-    if (changed) result[i] = { ...turn, parts: nextParts };
+    if (changed) {
+      result[i] = { ...turn, parts: nextParts };
+      anyChanged = true;
+    }
     for (const k of currentReads) laterReads.add(k);
     for (const w of currentWrites) laterWrites.add(w);
   }
-  return result;
+  return anyChanged ? result : contents;
 }
 
 function describeToolActivity(name, args = {}) {
@@ -198,6 +224,38 @@ function summarizeStepTools(calls) {
     counts.set(label, (counts.get(label) || 0) + 1);
   }
   return [...counts.entries()].slice(0, 3).map(([label, n]) => n > 1 ? `${label} ${n}건` : label).join(" · ");
+}
+
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const MAX_USER_IMAGES = 4;
+const MAX_USER_IMAGE_CHARS = 360_000;
+
+function extractUserImages(body) {
+  if (!Array.isArray(body?.attachedImages) || !body.attachedImages.length) return [];
+  if (body.attachedImages.length > MAX_USER_IMAGES) {
+    throw new Error(`이미지는 한 번에 최대 ${MAX_USER_IMAGES}장까지 첨부할 수 있습니다.`);
+  }
+  const out = [];
+  let total = 0;
+  for (const item of body.attachedImages) {
+    const raw = typeof item === "string" ? item : item?.data;
+    if (typeof raw !== "string" || !raw) throw new Error("잘못된 이미지 첨부 데이터입니다.");
+    const data = raw.replace(/^data:image\/png;base64,/i, "").trim();
+    if (!data || data.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(data)) {
+      throw new Error("PNG base64 형식이 올바르지 않습니다.");
+    }
+    const head = Buffer.from(data.slice(0, 12), "base64");
+    if (head.length < 8 || !head.subarray(0, 8).equals(PNG_SIGNATURE)) {
+      throw new Error("지원하지 않는 이미지 형식입니다. PNG로 변환해 첨부하세요.");
+    }
+    total += data.length;
+    if (total > MAX_USER_IMAGE_CHARS) {
+      throw new Error("첨부 이미지 총 용량이 너무 큽니다. 크기를 줄이거나 장수를 줄여 주세요.");
+    }
+    const name = typeof item?.name === "string" ? item.name.replace(/[\r\n]/g, " ").trim().slice(0, 80) : `image-${out.length + 1}.png`;
+    out.push({ name: name || `image-${out.length + 1}.png`, data });
+  }
+  return out;
 }
 
 function historyOf(body) {
@@ -280,11 +338,18 @@ export async function runAgent(ctx, body, emit, generate = callGeminiGenerateCon
   const selectedModel = normalizeGeminiCodeModel(body.model);
   const thinkingLevel = normalizeGeminiThinkingLevel(body.thinkingLevel ?? body.reasoningEffort).toUpperCase();
   const allowStepPlan = !(selectedModel === "gemini-3.1-flash-lite" && thinkingLevel === "LOW");
+  const userImages = extractUserImages(body);
   const input = await prepareAgent(ctx,body);
+  if (userImages.length) input.attachedImageNames = userImages.map(img => img.name);
   if (input.gamePlan?.tasks?.length) input.taskProgress = await taskProgress(ctx,input.gamePlan.tasks);
   const groups = chooseGroups(body,input);
   let playStarted = false;
-  const contents = [{ role: "user", parts: [{ text: JSON.stringify(input) }] }];
+  const firstParts = [{ text: JSON.stringify(input) }];
+  if (ctx.vision !== false && userImages.length) {
+    for (const img of userImages) firstParts.push({ inlineData: { mimeType: "image/png", data: img.data } });
+  }
+  let contents = [{ role: "user", parts: firstParts }];
+  const activeReads = new Set();
   const trace = [];
   const progressLog = [];
   const pushProgress = (phase, text) => {
@@ -297,8 +362,10 @@ export async function runAgent(ctx, body, emit, generate = callGeminiGenerateCon
     emit("status", entry);
   };
   const rejectedTextures = new Set();
-  let imageBytes = 0;
+  let imageBytes = userImages.reduce((sum, img) => sum + img.data.length, 0);
+  let inlineImageCount = ctx.vision !== false ? userImages.length : 0;
   let validation, checkedRevision, manualValidation = null, repairs = 0;
+  let lastPromptTokens = 0;
   let currentStepPlan = null;
   const onStepPlan = (steps) => {
     currentStepPlan = steps;
@@ -308,9 +375,25 @@ export async function runAgent(ctx, body, emit, generate = callGeminiGenerateCon
   for (let step = 1; ; step++) {
     ctx.signal.throwIfAborted();
     emit("status", { phase: "thinking", message: step === 1 ? "요청과 첨부 파일을 확인하고 있습니다." : "실행 결과를 확인하고 있습니다." });
+    const compacted = compactContentsForRequest(contents, { lastPromptTokens });
+    if (compacted !== contents) {
+      contents = compacted;
+      activeReads.clear();
+      lastPromptTokens = 0;
+      inlineImageCount = 0;
+      imageBytes = 0;
+      for (const turn of contents) {
+        for (const part of turn?.parts || []) {
+          if (part?.inlineData?.data) {
+            inlineImageCount++;
+            imageBytes += part.inlineData.data.length;
+          }
+        }
+      }
+    }
     const { data, usage: tokens } = await generate({
       usageStore: ctx.usageStore, userKey: ctx.owner, feature: "general_agent", model: selectedModel,
-      ...instructions(groups,{...input,allowStepPlan}), contents: compactContentsForRequest(contents),
+      ...instructions(groups,{...input,allowStepPlan}), contents,
       generationConfig: { thinkingConfig: { thinkingLevel } }, signal: ctx.signal, timeoutMs: 90_000
     });
     ctx.signal.throwIfAborted();
@@ -319,7 +402,10 @@ export async function runAgent(ctx, body, emit, generate = callGeminiGenerateCon
     usage.completionTokens += tokens.outputTokens;
     usage.thoughtsTokens += tokens.thoughtsTokens || 0;
     usage.totalTokens += tokens.totalTokens;
-    if (tokens.promptTokens > 0) emit("context", { tokens: tokens.promptTokens });
+    if (tokens.promptTokens > 0) {
+      lastPromptTokens = tokens.promptTokens;
+      emit("context", { tokens: tokens.promptTokens });
+    }
     const candidate = data.candidates?.[0];
     const content = candidate?.content;
     if (!content?.parts?.length || (candidate.finishReason && candidate.finishReason !== "STOP")) {
@@ -416,32 +502,51 @@ export async function runAgent(ctx, body, emit, generate = callGeminiGenerateCon
           pushProgress("play", "임시 프로젝트에서 Windows VM 플레이 검사를 실행했습니다.");
           emit("status",{phase:"play",message:"임시 프로젝트에서 Windows VM 실행 및 두 프레임 검사 중…"});
         }
-        const previous = ctx.tx.revision;
-        const result = await tool.handler(group==="play" ? {...ctx,playtestAuthorized:true} : {...ctx,onStepPlan}, call.args);
-        if (call.name==="model3d_assign_textures" || call.name==="model3d_compile_and_inspect") {
-          rejectedTextures.delete(call.name+" · "+call.args.name);
-        }
-        if (call.name==="project_validate") {
-          manualValidation = {
-            revision: ctx.tx.revision,
-            files: Array.isArray(call.args?.files) ? new Set(call.args.files) : null,
-            result
+        const readKey = tool.readOnly ? readTargetKey(call.name, call.args) : null;
+        if (readKey && activeReads.has(readKey)) {
+          response = {
+            ok: true,
+            result: {
+              alreadyRead: true,
+              note: "이미 이번 요청에서 동일한 내용을 조회했고 이후 변경되지 않았습니다. 앞선 도구 결과를 바로 사용하세요. 다른 파일이나 구간이 필요하면 file/startLine/endLine을 변경하세요."
+            }
           };
+        } else {
+          const previous = ctx.tx.revision;
+          const result = await tool.handler(group==="play" ? {...ctx,playtestAuthorized:true} : {...ctx,onStepPlan}, call.args);
+          if (readKey) activeReads.add(readKey);
+          const writePrefix = writeTargetPrefix(call.name, call.args);
+          if (writePrefix) {
+            for (const key of activeReads) {
+              if (key.startsWith(writePrefix)) activeReads.delete(key);
+            }
+          }
+          if (call.name==="model3d_assign_textures" || call.name==="model3d_compile_and_inspect") {
+            rejectedTextures.delete(call.name+" · "+call.args.name);
+          }
+          if (call.name==="project_validate") {
+            manualValidation = {
+              revision: ctx.tx.revision,
+              files: Array.isArray(call.args?.files) ? new Set(call.args.files) : null,
+              result
+            };
+          }
+          const image = result?.[previewImage];
+          if (image && inlineImageCount < 6 && imageBytes + image.data.length <= 400000) {
+            imageBytes += image.data.length;
+            inlineImageCount++;
+            item.image = image;
+            if (ctx.vision) images.push({inlineData:{mimeType:"image/png",data:image.data}});
+          }
+          if (tool === loadTools) for (const group of result.groups) groups.add(group);
+          if (ctx.tx.revision !== previous) {
+            item.saved = true;
+            emit("checkpoint", { transactionId: ctx.tx.id, changedPaths: ctx.tx.paths });
+          }
+          if (tool === gamePlanUpdate && result.updated) ctx.planChanged?.();
+          const text = JSON.stringify(result);
+          response = { ok: true, result: text.length > 48000 ? { truncated: true, excerpt: text.slice(0,48000) } : result };
         }
-        const image = result?.[previewImage];
-        if (image && imageBytes + image.data.length <= 400000) {
-          imageBytes += image.data.length;
-          item.image = image;
-          if (ctx.vision) images.push({inlineData:{mimeType:"image/png",data:image.data}});
-        }
-        if (tool === loadTools) for (const group of result.groups) groups.add(group);
-        if (ctx.tx.revision !== previous) {
-          item.saved = true;
-          emit("checkpoint", { transactionId: ctx.tx.id, changedPaths: ctx.tx.paths });
-        }
-        if (tool === gamePlanUpdate && result.updated) ctx.planChanged?.();
-        const text = JSON.stringify(result);
-        response = { ok: true, result: text.length > 48000 ? { truncated: true, excerpt: text.slice(0,48000) } : result };
       } catch (error) {
         if (error.rollbackFailed) throw error;
         if (error.textureIssue) {

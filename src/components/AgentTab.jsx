@@ -317,6 +317,7 @@ function formatTurnForCopy(turn) {
     level ? level.toUpperCase() : "",
     `${Number(turn.elapsed || 0).toFixed(1)}초`,
     data.totalUsage?.totalTokens > 0 ? formatTokenCount(data.totalUsage.totalTokens) : "",
+    data.totalUsage?.cachedTokens > 0 ? `캐시 ${formatTokenCount(data.totalUsage.cachedTokens)}` : "",
     data.totalUsage?.thoughtsTokens > 0 ? `사고 ${formatTokenCount(data.totalUsage.thoughtsTokens)}` : ""
   ].filter(Boolean).join(" · ");
   const restored = data.rolledBack || (data.mode === "error" && data.reply?.includes("변경을 자동 복원했습니다."));
@@ -341,6 +342,72 @@ function formatTurnForCopy(turn) {
   return parts.join("\n\n");
 }
 
+const MAX_ATTACHED_IMAGES = 4;
+const MAX_TOTAL_IMAGE_B64 = 350_000;
+const MAX_SINGLE_IMAGE_B64 = 175_000;
+
+async function decodeImageFile(file) {
+  if (typeof createImageBitmap === "function") {
+    try {
+      const bitmap = await createImageBitmap(file);
+      return { source: bitmap, width: bitmap.width, height: bitmap.height, dispose: () => bitmap.close?.() };
+    } catch {
+      // Fallback to HTMLImageElement below
+    }
+  }
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error("이미지를 불러올 수 없습니다."));
+      el.src = url;
+    });
+    return { source: img, width: img.naturalWidth || img.width, height: img.naturalHeight || img.height, dispose: () => URL.revokeObjectURL(url) };
+  } catch (error) {
+    URL.revokeObjectURL(url);
+    throw error;
+  }
+}
+
+async function encodeImageFileToPng(file, maxChars) {
+  const loaded = await decodeImageFile(file);
+  try {
+    const { source, width, height } = loaded;
+    if (!width || !height) throw new Error("유효하지 않은 이미지 크기입니다.");
+    const canvas = document.createElement("canvas");
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("이미지 변환 캔버스를 만들 수 없습니다.");
+    const maxDims = [1024, 800, 640, 512, 384, 256, 192];
+    let last = null;
+    for (const maxDim of maxDims) {
+      const scale = Math.min(1, maxDim / Math.max(width, height));
+      const w = Math.max(1, Math.round(width * scale));
+      const h = Math.max(1, Math.round(height * scale));
+      canvas.width = w;
+      canvas.height = h;
+      ctx.clearRect(0, 0, w, h);
+      ctx.drawImage(source, 0, 0, w, h);
+      const dataUrl = canvas.toDataURL("image/png");
+      const data = dataUrl.replace(/^data:image\/png;base64,/i, "");
+      last = { data, width: w, height: h };
+      if (data.length <= maxChars) break;
+    }
+    if (!last || last.data.length > maxChars) {
+      throw new Error("이미지가 너무 커서 전송 제한 용량에 맞출 수 없습니다.");
+    }
+    return {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      name: file.name && file.name !== "image.png" ? file.name : "pasted-image.png",
+      data: last.data,
+      width: last.width,
+      height: last.height
+    };
+  } finally {
+    loaded.dispose();
+  }
+}
+
 function summarizeTurnTitle(text) {
   const clean = String(text || "").replace(/\s+/g, " ").trim();
   if (!clean) return "(빈 메시지)";
@@ -349,20 +416,37 @@ function summarizeTurnTitle(text) {
 
 function ChatJumpRail({ turns, activeId, onJump }) {
   const [hovered, setHovered] = useState(false);
+  const closeTimerRef = useRef(0);
+
+  const openMenu = () => {
+    window.clearTimeout(closeTimerRef.current);
+    setHovered(true);
+  };
+
+  const scheduleClose = () => {
+    window.clearTimeout(closeTimerRef.current);
+    closeTimerRef.current = window.setTimeout(() => setHovered(false), 120);
+  };
+
+  useEffect(() => () => window.clearTimeout(closeTimerRef.current), []);
+
   if (!turns?.length) return null;
   return (
     <nav
       aria-label="대화 바로가기"
       className="pointer-events-none absolute inset-y-3 right-3 z-20 flex items-center"
-      onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => setHovered(false)}
     >
-      <div className="pointer-events-auto relative flex max-h-full items-center">
+      <div
+        className="pointer-events-auto relative flex max-h-full items-center"
+        onMouseEnter={openMenu}
+        onMouseLeave={scheduleClose}
+      >
         {hovered && (
+          <div className="pointer-events-auto absolute right-full top-1/2 -translate-y-1/2 pr-2">
           <div
             role="menu"
             aria-label="지난 대화 목록"
-            className="absolute right-full top-1/2 mr-2 max-h-[60vh] w-[260px] -translate-y-1/2 overflow-y-auto rounded-[6px] border border-[#454545] bg-[#1F1F1F]/95 p-1.5 shadow-2xl backdrop-blur-sm"
+            className="max-h-[60vh] w-[260px] overflow-y-auto rounded-[6px] border border-[#454545] bg-[#1F1F1F]/95 p-1.5 shadow-2xl backdrop-blur-sm"
           >
             <div className="mb-1 px-2 py-0.5 text-[10px] font-semibold text-[#8E9E94]">
               대화 이동 ({turns.length})
@@ -377,6 +461,7 @@ function ChatJumpRail({ turns, activeId, onJump }) {
                     role="menuitem"
                     onClick={() => {
                       onJump(turn.id);
+                      window.clearTimeout(closeTimerRef.current);
                       setHovered(false);
                     }}
                     className={`flex w-full items-center gap-2 rounded-[4px] px-2 py-1.5 text-left text-[11px] transition-colors ${
@@ -394,6 +479,7 @@ function ChatJumpRail({ turns, activeId, onJump }) {
               })}
             </div>
           </div>
+          </div>
         )}
         <div className="flex max-h-full flex-col items-center gap-1.5 overflow-y-auto rounded-full border border-[#363636]/80 bg-[#1B1B1B]/75 px-1.5 py-2 backdrop-blur-sm">
           {turns.map((turn, index) => {
@@ -406,6 +492,7 @@ function ChatJumpRail({ turns, activeId, onJump }) {
                 aria-current={active ? "true" : undefined}
                 onClick={() => {
                   onJump(turn.id);
+                  window.clearTimeout(closeTimerRef.current);
                   setHovered(false);
                 }}
                 className={`shrink-0 rounded-full transition-all ${
@@ -553,6 +640,49 @@ export default function AgentTab({ planOnly, setPlanOnly, planRevision, initialP
     if (recentlyModified) setRecentFiles(recentlyModified);
   });
   const [attachedPaths, setAttachedPaths] = useState([]);
+  const [attachedImages, setAttachedImages] = useState([]);
+  const [imageDragOver, setImageDragOver] = useState(false);
+  const imageDragDepthRef = useRef(0);
+  const attachedImagesRef = useRef([]);
+  useEffect(() => { attachedImagesRef.current = attachedImages; }, [attachedImages]);
+
+  async function addImageFiles(fileList) {
+    const files = [...(fileList || [])].filter((file) => file && typeof file.type === "string" && file.type.startsWith("image/"));
+    if (!files.length) return;
+    const current = attachedImagesRef.current;
+    const slots = MAX_ATTACHED_IMAGES - current.length;
+    if (slots <= 0) {
+      setMessage(`이미지는 최대 ${MAX_ATTACHED_IMAGES}장까지 첨부할 수 있습니다.`);
+      return;
+    }
+    let usedChars = current.reduce((sum, img) => sum + img.data.length, 0);
+    const added = [];
+    const errors = [];
+    for (const file of files.slice(0, slots)) {
+      const remaining = MAX_TOTAL_IMAGE_B64 - usedChars;
+      if (remaining < 16_000) {
+        errors.push("총 이미지 용량 제한에 도달했습니다.");
+        break;
+      }
+      try {
+        const encoded = await encodeImageFileToPng(file, Math.min(MAX_SINGLE_IMAGE_B64, remaining));
+        usedChars += encoded.data.length;
+        added.push(encoded);
+      } catch (err) {
+        errors.push(err?.message || "이미지 변환 실패");
+      }
+    }
+    if (added.length) {
+      setAttachedImages((prev) => [...prev, ...added].slice(0, MAX_ATTACHED_IMAGES));
+      setMessage(`이미지 ${added.length}장을 첨부했습니다.`);
+    } else if (errors.length) {
+      setMessage(errors[0]);
+    }
+  }
+
+  function removeAttachedImage(id) {
+    setAttachedImages((prev) => prev.filter((img) => img.id !== id));
+  }
   const [suggestion, setSuggestion] = useState(null);
   const [conversation, setConversation] = useState([]);
   const [liveTokens, setLiveTokens] = useState(0);
@@ -579,6 +709,14 @@ export default function AgentTab({ planOnly, setPlanOnly, planRevision, initialP
   const [projectChatKey, setProjectChatKey] = useState(null);
   const [sessions, setSessions] = useState([]);
   const [activeSessionId, setActiveSessionId] = useState(null);
+  const [runningSessionId, setRunningSessionId] = useState(null);
+  const activeSessionIdRef = useRef(null);
+  const runningSessionIdRef = useRef(null);
+  const originMessagesRef = useRef(null);
+  useEffect(() => { activeSessionIdRef.current = activeSessionId; }, [activeSessionId]);
+  useEffect(() => { runningSessionIdRef.current = runningSessionId; }, [runningSessionId]);
+  const viewingRunningSession = isLoading && activeSessionId === runningSessionId;
+  const viewingOtherBusySession = isLoading && activeSessionId !== runningSessionId;
   const [sessionsOpen, setSessionsOpen] = useState(() => localStorage.getItem("gm_agent_sessions_open") !== "false");
   const [sessionHydrated, setSessionHydrated] = useState(false);
   const [applyStates, setApplyStates] = useState({});
@@ -802,8 +940,9 @@ export default function AgentTab({ planOnly, setPlanOnly, planRevision, initialP
   useEffect(() => () => requestControllerRef.current?.abort(), []);
 
   useTabEffect(() => {
+    if (viewingOtherBusySession) return;
     feedEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-  }, [conversation, isLoading, liveStepTrace.length, liveProgressLog.length]);
+  }, [conversation, viewingRunningSession, viewingOtherBusySession, liveStepTrace.length, liveProgressLog.length]);
 
   function updateExplorerPosition() {
     if (!explorerButtonRef.current) return;
@@ -827,7 +966,7 @@ export default function AgentTab({ planOnly, setPlanOnly, planRevision, initialP
     });
   }
 
-  function applyLoadedSession(messages) {
+  function applyLoadedSession(messages, { preserveLive = false } = {}) {
     const windowed = Array.isArray(messages) ? chatWindow(messages) : [];
     const restoredStates = {};
     for (const turn of windowed) {
@@ -840,16 +979,19 @@ export default function AgentTab({ planOnly, setPlanOnly, planRevision, initialP
     setApplyError(null);
     setApplySuccess(null);
     setAttachedPaths([]);
+    setAttachedImages([]);
     setPrompt("");
-    setLiveTokens(0);
-    setLiveProgressLog([]);
-    setLiveStepPlan([]);
-    setLiveStepTrace([]);
+    if (!preserveLive) {
+      setLiveTokens(0);
+      setLiveProgressLog([]);
+      setLiveStepPlan([]);
+      setLiveStepTrace([]);
+    }
     setMessage("");
   }
 
   async function createSession() {
-    if (isLoading || isApplying) return;
+    if (isApplying) return;
     try {
       await pendingHistory.current;
       const response = await fetch("/api/local/chat-sessions", {
@@ -861,15 +1003,15 @@ export default function AgentTab({ planOnly, setPlanOnly, planRevision, initialP
       if (!response.ok) throw new Error(data.error || "새 세션을 만들지 못했습니다.");
       setSessions(Array.isArray(data.sessions) ? data.sessions : []);
       setActiveSessionId(data.activeSessionId || data.session?.id || null);
-      applyLoadedSession([]);
-      setMessage("새 대화 세션을 만들었습니다.");
+      applyLoadedSession([], { preserveLive: isLoading });
+      setMessage(isLoading ? "새 대화 세션을 만들었습니다. 에이전트가 다른 작업을 진행중입니다." : "새 대화 세션을 만들었습니다.");
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "새 세션을 만들지 못했습니다.");
     }
   }
 
   async function selectSession(id) {
-    if (!id || id === activeSessionId || isLoading || isApplying) return;
+    if (!id || id === activeSessionId || isApplying) return;
     try {
       await pendingHistory.current;
       const response = await fetch(`/api/local/chat-sessions/${encodeURIComponent(id)}`, {
@@ -880,8 +1022,12 @@ export default function AgentTab({ planOnly, setPlanOnly, planRevision, initialP
       const data = await fetchJsonResponse(response);
       if (!response.ok) throw new Error(data.error || "세션을 불러오지 못했습니다.");
       setSessions(Array.isArray(data.sessions) ? data.sessions : []);
-      setActiveSessionId(data.activeSessionId || id);
-      applyLoadedSession(data.messages);
+      const nextActiveId = data.activeSessionId || id;
+      setActiveSessionId(nextActiveId);
+      const loadedMessages = isLoading && nextActiveId === runningSessionIdRef.current && Array.isArray(originMessagesRef.current)
+        ? originMessagesRef.current
+        : data.messages;
+      applyLoadedSession(loadedMessages, { preserveLive: isLoading });
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "세션을 불러오지 못했습니다.");
     }
@@ -889,7 +1035,7 @@ export default function AgentTab({ planOnly, setPlanOnly, planRevision, initialP
 
   async function deleteSession(id, event) {
     event?.stopPropagation();
-    if (!id || isLoading || isApplying) return;
+    if (!id || isApplying || (isLoading && id === runningSessionIdRef.current)) return;
     try {
       await pendingHistory.current;
       const response = await fetch(`/api/local/chat-sessions/${encodeURIComponent(id)}`, {
@@ -901,7 +1047,12 @@ export default function AgentTab({ planOnly, setPlanOnly, planRevision, initialP
       const nextActiveId = data.activeSessionId || null;
       const deletedActive = id === activeSessionId;
       setActiveSessionId(nextActiveId);
-      if (deletedActive) applyLoadedSession(data.messages);
+      if (deletedActive) {
+        const loadedMessages = isLoading && nextActiveId === runningSessionIdRef.current && Array.isArray(originMessagesRef.current)
+          ? originMessagesRef.current
+          : data.messages;
+        applyLoadedSession(loadedMessages, { preserveLive: isLoading });
+      }
       setMessage("세션을 삭제했습니다.");
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "세션을 삭제하지 못했습니다.");
@@ -1026,8 +1177,14 @@ export default function AgentTab({ planOnly, setPlanOnly, planRevision, initialP
   }
 
   async function assist(requestOverride = null) {
-    if (!sessionHydrated || isLoading || isApplying) return;
-    const requestText = typeof requestOverride === "string" ? requestOverride.trim() : prompt.trim();
+    if (!sessionHydrated || isApplying) return;
+    if (isLoading) {
+      setMessage("에이전트가 다른 작업을 진행중입니다");
+      return;
+    }
+    const requestText = typeof requestOverride === "string"
+      ? requestOverride.trim()
+      : (prompt.trim() || (attachedImages.length > 0 ? "첨부한 이미지를 확인해줘." : ""));
     const compact = requestText === "/compact";
     if (compact && (!chatHistory.length || (chatHistory.length === 1 && conversation.at(-1)?.data?.mode === "compact"))) {
       return setMessage("새로 압축할 대화가 없습니다.");
@@ -1042,12 +1199,26 @@ export default function AgentTab({ planOnly, setPlanOnly, planRevision, initialP
     const files = requestOverride == null ? requestAttachments : [...new Set([
       ...attachedPaths, ...extractFollowupFilePaths(requestText, activeTurns(conversation))
     ])];
+    const outgoingImages = compact ? [] : attachedImages.map(({ name, data, width, height, id }) => ({ id, name, data, width, height }));
     if (!compact && files.length > 20) return setMessage("첨부 파일은 한 번에 20개까지 선택할 수 있습니다.");
+    const originSessionId = activeSessionId;
     const userId = `${Date.now()}-user`;
+    const nextOriginMessages = compact
+      ? [...conversation]
+      : [...conversation, {
+          role: "user",
+          content: requestText,
+          attachments: files,
+          ...(outgoingImages.length ? { images: outgoingImages.map(({ id, name, data }) => ({ id, name, data })) } : {}),
+          planOnly,
+          id: userId
+        }];
+    originMessagesRef.current = nextOriginMessages;
     if (!compact) {
       setCompile(false);
       setPlaytest(false);
-      setConversation(current => [...current, { role: "user", content: requestText, attachments: files, planOnly, id: userId }]);
+      setConversation(nextOriginMessages);
+      setAttachedImages([]);
       setSuggestion(null);
     }
     setPrompt("");
@@ -1059,6 +1230,7 @@ export default function AgentTab({ planOnly, setPlanOnly, planRevision, initialP
     setSavedCount(0);
     requestStartedAtRef.current = Date.now();
     setElapsed(0);
+    setRunningSessionId(originSessionId);
     setIsLoading(true);
     setLiveStatus({ phase: "thinking", message: "프로젝트 맥락을 확인하고 있습니다..." });
     setLiveStepTrace([]);
@@ -1079,7 +1251,22 @@ export default function AgentTab({ planOnly, setPlanOnly, planRevision, initialP
           "Accept": "text/event-stream",
           ...(personalSoundKey ? { "X-GMA-ElevenLabs-Key": personalSoundKey } : {})
         },
-        body: JSON.stringify({ model, thinkingLevel, chatHistory, ...(!compact && { prompt: requestText, attachedPaths: files, planOnly, compile:compile && !planOnly, playtest:playtest && !planOnly, allowPaidAuto, userMessageId: userId, sessionId: activeSessionId }) }),
+        body: JSON.stringify({
+          model,
+          thinkingLevel,
+          chatHistory,
+          ...(!compact && {
+            prompt: requestText,
+            attachedPaths: files,
+            ...(outgoingImages.length ? { attachedImages: outgoingImages.map(({ name, data }) => ({ name, data })) } : {}),
+            planOnly,
+            compile: compile && !planOnly,
+            playtest: playtest && !planOnly,
+            allowPaidAuto,
+            userMessageId: userId,
+            sessionId: activeSessionId
+          })
+        }),
         signal: controller.signal
       });
       if (!response.ok) throw new Error((await fetchJsonResponse(response)).error || "요청을 시작하지 못했습니다.");
@@ -1159,19 +1346,25 @@ export default function AgentTab({ planOnly, setPlanOnly, planRevision, initialP
       if (!result?.reply) throw new Error("응답이 비어 있습니다.");
       controller.signal.throwIfAborted();
       addReply(result);
-      setMessage(compact ? "다음 요청부터 요약을 사용합니다. 원래 대화와 롤백 기록은 유지됩니다."
-        : planOnly ? (result.transactionId ? "기획을 저장했습니다." : "이번 답변에서 기획은 변경되지 않았습니다.")
-        : result.transactionId ? "변경 사항을 저장했습니다." : "");
+      if (activeSessionIdRef.current === originSessionId) {
+        setMessage(compact ? "다음 요청부터 요약을 사용합니다. 원래 대화와 롤백 기록은 유지됩니다."
+          : planOnly ? (result.transactionId ? "기획을 저장했습니다." : "이번 답변에서 기획은 변경되지 않았습니다.")
+          : result.transactionId ? "변경 사항을 저장했습니다." : "");
+      } else {
+        setMessage("진행 중이던 다른 세션의 작업이 완료되었습니다.");
+      }
     } catch (error) {
       let reply = error.name === "AbortError" ? "요청을 취소했습니다." : error.message;
       if (!receivedError && checkpoint.transactionId) reply += " 마지막으로 확인된 저장 내역을 표시합니다.";
       if (!compact) addReply({ mode: "error", reply, model, thinkingLevel, ...checkpoint, progressLog, ...(currentStepPlan ? { stepPlan: currentStepPlan } : {}), toolTrace: trace });
-      setMessage(reply);
+      setMessage(activeSessionIdRef.current === originSessionId ? reply : "진행 중이던 다른 세션의 작업이 중단되거나 오류가 발생했습니다.");
     } finally {
       window.dispatchEvent(new Event("ai-credits-refresh"));
       if (requestControllerRef.current === controller) {
         requestControllerRef.current = null;
         requestIdRef.current = null;
+        originMessagesRef.current = null;
+        setRunningSessionId(null);
         setIsLoading(false);
         setLiveStatus(null);
         setLiveProgressLog([]);
@@ -1181,7 +1374,25 @@ export default function AgentTab({ planOnly, setPlanOnly, planRevision, initialP
     }
     function addReply(data) {
       const elapsed = (Date.now() - requestStartedAtRef.current) / 1000;
-      setConversation(current => [...current, { role: "assistant", data, elapsed, id: userId + "-reply" }]);
+      const replyTurn = { role: "assistant", data, elapsed, id: userId + "-reply" };
+      const updated = [...(Array.isArray(originMessagesRef.current) ? originMessagesRef.current : []), replyTurn];
+      originMessagesRef.current = updated;
+      if (activeSessionIdRef.current === originSessionId) {
+        setConversation(current => [...current, replyTurn]);
+      } else if (originSessionId) {
+        const windowed = chatWindow(updated);
+        pendingHistory.current = pendingHistory.current.then(async () => {
+          const response = await fetch(`/api/local/chat-sessions/${encodeURIComponent(originSessionId)}/messages`, {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ messages: windowed })
+          });
+          if (response.ok) {
+            const saved = await response.json().catch(() => null);
+            if (Array.isArray(saved?.sessions)) setSessions(saved.sessions);
+          }
+        }).catch(() => {});
+      }
     }
   }
 
@@ -1418,7 +1629,7 @@ export default function AgentTab({ planOnly, setPlanOnly, planRevision, initialP
               >
                 {copiedKey === "all" ? <><Check size={13} className="text-[#5CD68D]" /> 복사됨</> : <><Copy size={13} /> 대화 복사</>}
               </button>
-              <button type="button" disabled={isLoading || isApplying} onClick={clearConversation} className="flex h-8 items-center gap-1.5 rounded-[3px] px-2 text-xs text-[#9E9E9E] hover:bg-[#333333] hover:text-[#DCDCDC]">
+              <button type="button" disabled={viewingRunningSession || isApplying} onClick={clearConversation} className="flex h-8 items-center gap-1.5 rounded-[3px] px-2 text-xs text-[#9E9E9E] hover:bg-[#333333] hover:text-[#DCDCDC]">
                 <Trash2 size={13} /> 지우기
               </button>
             </>
@@ -1436,7 +1647,39 @@ export default function AgentTab({ planOnly, setPlanOnly, planRevision, initialP
         </div>
       </header>
       <div className="flex flex-1 min-h-0 min-w-0">
-      <div className="flex flex-1 min-h-0 min-w-0 flex-col">
+      <div
+        className="relative flex flex-1 min-h-0 min-w-0 flex-col"
+        onDragEnter={(event) => {
+          if (![...(event.dataTransfer?.types || [])].includes("Files")) return;
+          event.preventDefault();
+          imageDragDepthRef.current++;
+          setImageDragOver(true);
+        }}
+        onDragOver={(event) => {
+          if (![...(event.dataTransfer?.types || [])].includes("Files")) return;
+          event.preventDefault();
+          event.dataTransfer.dropEffect = "copy";
+        }}
+        onDragLeave={() => {
+          if (imageDragDepthRef.current <= 0) return;
+          imageDragDepthRef.current--;
+          if (imageDragDepthRef.current === 0) setImageDragOver(false);
+        }}
+        onDrop={(event) => {
+          if (!event.dataTransfer?.files?.length) return;
+          event.preventDefault();
+          imageDragDepthRef.current = 0;
+          setImageDragOver(false);
+          void addImageFiles(event.dataTransfer.files);
+        }}
+      >
+      {imageDragOver && (
+        <div className="pointer-events-none absolute inset-3 z-40 flex items-center justify-center rounded-xl border-2 border-dashed border-[#5CD68D]/80 bg-[#18221D]/70 backdrop-blur-md">
+          <div className="rounded-lg bg-[#1F2A24]/90 px-4 py-2.5 text-sm font-medium text-[#DFF5E8] shadow-xl">
+            여기에 이미지를 놓아 첨부하세요 (최대 {MAX_ATTACHED_IMAGES}장)
+          </div>
+        </div>
+      )}
       <div className="relative flex flex-1 min-h-0 min-w-0">
       <main
         ref={chatScrollRef}
@@ -1462,7 +1705,7 @@ export default function AgentTab({ planOnly, setPlanOnly, planRevision, initialP
         )}
 
         <div className="mx-auto max-w-4xl px-4 py-4">
-          {conversation.length === 0 && !isLoading && (
+          {conversation.length === 0 && !viewingRunningSession && (
             <div className="grid h-full place-items-center rounded-[4px] border border-dashed border-[#424242] text-xs text-[#6E6E6E]">
               리소스를 조회하거나 편집할 수 있습니다. 변경 내용은 즉시 저장되며 요청별로 전체 복원할 수 있습니다.
             </div>
@@ -1498,6 +1741,19 @@ export default function AgentTab({ planOnly, setPlanOnly, planRevision, initialP
                   {copiedKey === turn.id ? <Check size={12} className="text-[#5CD68D]" /> : <Copy size={12} />}
                 </button>
                 {turn.planOnly && <p className="mb-1 text-[11px] text-[#98ddb3]">기획만</p>}
+                {turn.images?.length > 0 && (
+                  <div className="mb-2 flex flex-wrap justify-end gap-2">
+                    {turn.images.map((img, i) => (
+                      <img
+                        key={img.id || `${turn.id}-img-${i}`}
+                        src={`data:image/png;base64,${img.data}`}
+                        alt={img.name || "첨부 이미지"}
+                        title={img.name || "첨부 이미지"}
+                        className="max-h-36 max-w-[220px] rounded-lg border border-[#4E5C68]/80 object-cover shadow"
+                      />
+                    ))}
+                  </div>
+                )}
                 <p className="whitespace-pre-wrap text-sm text-[#E6E6E6]">{turn.content}</p>
                 {turn.attachments.length > 0 && (
                   <div className="mt-2 flex flex-wrap justify-end gap-1">
@@ -1879,7 +2135,7 @@ export default function AgentTab({ planOnly, setPlanOnly, planRevision, initialP
                 )}
               </article>
             ))}
-            {isLoading && (
+            {viewingRunningSession && (
               <article className="max-w-[94%] rounded-[4px] border border-[#3C3C3C] bg-[#242424] p-4">
                 <div className="flex items-center gap-3">
                   <Loader2 className="shrink-0 animate-spin text-[#36A364]" size={18} />
@@ -1932,7 +2188,46 @@ export default function AgentTab({ planOnly, setPlanOnly, planRevision, initialP
       </main>
       <ChatJumpRail turns={userTurns} activeId={activeJumpId} onJump={jumpToUserTurn} />
       </div>
-      <footer className="shrink-0 border-t border-[#141414] bg-[#222222] px-4 py-3">
+      <footer className="relative shrink-0 border-t border-[#141414] bg-[#222222] px-4 py-3">
+        {attachedImages.length > 0 && (
+          <div className="pointer-events-none absolute inset-x-4 bottom-full z-20 mb-2">
+            <div className="pointer-events-auto mx-auto max-w-4xl rounded-xl border border-[#3E4E45]/85 bg-[#1D2320]/75 p-2.5 shadow-2xl backdrop-blur-md">
+              <div className="mb-2 flex items-center justify-between px-0.5 text-[10px] text-[#A8C4B4]">
+                <span>첨부 이미지 {attachedImages.length}/{MAX_ATTACHED_IMAGES} · 자동 PNG 최적화</span>
+                {attachedImages.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => setAttachedImages([])}
+                    className="rounded px-1.5 py-0.5 text-[#C6C6C6] hover:bg-white/10 hover:text-white"
+                  >
+                    모두 제거
+                  </button>
+                )}
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {attachedImages.map((img) => (
+                  <div key={img.id} className="group relative shrink-0">
+                    <img
+                      src={`data:image/png;base64,${img.data}`}
+                      alt={img.name}
+                      title={`${img.name} (${img.width}×${img.height})`}
+                      className="h-20 w-20 rounded-lg border border-[#4B5F54]/80 bg-[#141816] object-cover shadow-md"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => removeAttachedImage(img.id)}
+                      aria-label={`${img.name} 제거`}
+                      title="이미지 제거"
+                      className="absolute -right-1.5 -top-1.5 grid h-5 w-5 place-items-center rounded-full border border-[#5A5A5A] bg-[#222222]/90 text-[#E0E0E0] shadow hover:border-[#FF8A8A] hover:bg-[#5E2828] hover:text-white"
+                    >
+                      <X size={11} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
         <div className="mx-auto max-w-4xl">
           <div className="mb-2 flex flex-wrap items-center gap-1.5">
             {attachedPaths.map((filePath) => (
@@ -1970,9 +2265,27 @@ export default function AgentTab({ planOnly, setPlanOnly, planRevision, initialP
             </button>
           </div>
           {playtest && !planOnly && <p className="mb-2 text-xs text-[#e2b678]">신뢰하는 게임만 선택하세요. 변경된 코드가 PC에서 실행되며 게임 저장 데이터에 영향을 줄 수 있습니다. 축소된 화면 2장은 채팅에 저장되며 이미지와 측정값을 Gemini에 보냅니다.</p>}
+          {viewingOtherBusySession && (
+            <div role="status" className="mb-2 flex items-center justify-between gap-2 rounded-[4px] border border-[#80683A] bg-[#2F281B] px-3 py-1.5 text-[11px] text-[#F0C66B]">
+              <span className="flex items-center gap-1.5">
+                <Loader2 size={12} className="animate-spin" />
+                에이전트가 다른 작업을 진행중입니다
+              </span>
+              {runningSessionId && (
+                <button
+                  type="button"
+                  onClick={() => selectSession(runningSessionId)}
+                  className="rounded-[3px] border border-[#8C713E] px-2 py-0.5 text-[10px] text-[#F5DFA9] hover:bg-[#3D3321]"
+                >
+                  작업 중인 세션으로 이동
+                </button>
+              )}
+            </div>
+          )}
           <AgentComposer playtest={playtest} planOnly={planOnly} planRevision={planRevision} prompt={prompt} setPrompt={setPrompt} history={chatHistory} paths={requestAttachments}
             liveTokens={liveTokens} onSend={assist} onSettings={onConnectionSettings} onMessage={setMessage}
-            ready={sessionHydrated} busy={isLoading} applying={isApplying}
+            onPasteImages={addImageFiles} hasImages={attachedImages.length > 0}
+            ready={sessionHydrated} busy={isLoading} busyOtherSession={viewingOtherBusySession} applying={isApplying}
             model={model} setModel={setModel} thinkingLevel={thinkingLevel} setThinkingLevel={setThinkingLevel} />
           <p role="status" className="mt-2 min-h-4 text-[11px] text-[#aaa]">{message || (planOnly ? "기획만 저장합니다. 게임을 구현하려면 ‘기획만’을 꺼 주세요." : "편집 요청은 즉시 저장됩니다. 답변에서 요청 전체를 되돌릴 수 있습니다.")}</p>
         </div>
@@ -1987,7 +2300,7 @@ export default function AgentTab({ planOnly, setPlanOnly, planRevision, initialP
             <button
               type="button"
               onClick={createSession}
-              disabled={isLoading || isApplying || !sessionHydrated}
+              disabled={isApplying || !sessionHydrated}
               className="flex h-6 items-center gap-1 rounded-[3px] border border-[#3F5C4A] bg-[#24352B] px-2 text-[10px] font-medium text-[#98DDB3] hover:border-[#5CD68D] hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
               title="새 대화 세션 추가"
             >
@@ -1999,14 +2312,16 @@ export default function AgentTab({ planOnly, setPlanOnly, planRevision, initialP
               <p className="px-2 py-4 text-center text-[11px] text-[#777]">세션이 없습니다.</p>
             ) : sessions.map((session) => {
               const active = session.id === activeSessionId;
-              const disabled = isLoading || isApplying;
+              const isRunning = isLoading && session.id === runningSessionId;
+              const switchDisabled = isApplying;
+              const deleteDisabled = isApplying || isRunning;
               return (
                 <div
                   key={session.id}
                   role="button"
-                  tabIndex={disabled ? -1 : 0}
+                  tabIndex={switchDisabled ? -1 : 0}
                   aria-current={active ? "true" : undefined}
-                  title={disabled ? "작업 완료 후 세션을 전환할 수 있습니다." : session.title}
+                  title={isRunning ? "에이전트가 작업 중입니다." : session.title}
                   onClick={() => selectSession(session.id)}
                   onKeyDown={(event) => {
                     if (event.key === "Enter" || event.key === " ") {
@@ -2014,24 +2329,31 @@ export default function AgentTab({ planOnly, setPlanOnly, planRevision, initialP
                       selectSession(session.id);
                     }
                   }}
-                  className={`group flex items-start gap-2 rounded-[3px] border px-2.5 py-2 text-left transition-colors ${
-                    active
-                      ? "border-[#46805A] bg-[#24332A] text-[#EAEAEA]"
-                      : "border-transparent bg-[#232323] text-[#BDBDBD] hover:border-[#3A3A3A] hover:bg-[#2A2A2A] hover:text-[#EAEAEA]"
-                  } ${disabled && !active ? "cursor-not-allowed opacity-55" : "cursor-pointer"}`}
+                  className={`group flex items-start gap-2 rounded-[3px] border px-2.5 py-2 text-left transition-all ${
+                    isRunning
+                      ? active
+                        ? "border-[#4A8B63]/90 bg-[#23352B] text-[#EAEAEA] shadow-[0_0_12px_rgba(92,214,141,0.18)]"
+                        : "border-[#3C6F51]/80 bg-[#202E26] text-[#DCDCDC] shadow-[0_0_10px_rgba(92,214,141,0.14)] hover:border-[#4E8B67] hover:bg-[#24342B]"
+                      : active
+                        ? "border-[#46805A] bg-[#24332A] text-[#EAEAEA]"
+                        : "border-transparent bg-[#232323] text-[#BDBDBD] hover:border-[#3A3A3A] hover:bg-[#2A2A2A] hover:text-[#EAEAEA]"
+                  } ${switchDisabled && !active ? "cursor-not-allowed opacity-55" : "cursor-pointer"}`}
                 >
                   <div className="min-w-0 flex-1">
-                    <div className="truncate text-[11px] font-medium leading-4">{session.title || "새 대화"}</div>
+                    <div className="flex items-center gap-1.5">
+                      {isRunning && <Loader2 size={11} className="shrink-0 animate-spin text-[#5CD68D]" aria-label="작업 중" />}
+                      <span className="truncate text-[11px] font-medium leading-4">{session.title || "새 대화"}</span>
+                    </div>
                     <div className="mt-0.5 text-[10px] text-[#888]">
-                      메시지 {session.messageCount ?? 0}개
+                      메시지 {session.messageCount ?? 0}개{isRunning ? " · 작업 중" : ""}
                     </div>
                   </div>
                   <button
                     type="button"
-                    disabled={disabled}
+                    disabled={deleteDisabled}
                     onClick={(event) => deleteSession(session.id, event)}
                     className="grid h-5 w-5 shrink-0 place-items-center rounded-[2px] text-[#888] opacity-60 hover:bg-[#3A2626] hover:text-[#F2A6A6] hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-30"
-                    title="세션 삭제"
+                    title={isRunning ? "작업 중인 세션은 삭제할 수 없습니다." : "세션 삭제"}
                     aria-label={`${session.title || "새 대화"} 삭제`}
                   >
                     <Trash2 size={11} />

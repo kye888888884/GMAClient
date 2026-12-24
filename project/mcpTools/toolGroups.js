@@ -75,35 +75,15 @@ export function toolAllowedByGroups(name, selected) {
 }
 
 export function chooseGroups(body, message) {
-  const selected = new Set();
-  const prompt = String(body.prompt ?? "");
-  const resume = /이어서|계속|다음 작업|남은 작업|진행해|continue|resume/i.test(prompt);
-  const attached = Array.isArray(body.attachedPaths) ? body.attachedPaths.slice(0,20) : [];
-  const text = [prompt,...attached,
-    ...(resume ? [JSON.stringify(message.gamePlan),...message.history.slice(-4).map(m=>m.content)] : [])].join(" ");
-  for (const [group,re] of Object.entries(groups)) {
-    if (group === "assets") continue;
-    if (re.test(text)) selected.add(group);
-  }
-  // Load only the matching asset subgroup(s) implicitly to avoid sending all 21 asset schemas every step.
-  let matchedAssetSub = false;
-  for (const [sub, re] of Object.entries(assetSubgroups)) {
-    if (re.test(text)) {
-      selected.add(sub);
-      matchedAssetSub = true;
-    }
-  }
-  if (!matchedAssetSub && /에셋|asset/i.test(text)) selected.add("assets");
-  if (message.planOnly || resume) selected.add("plan");
-  if (selected.has("model")) selected.add("room");
-  if (message.rendererMode==="existing") {
+  // Keep all allowed groups fixed from step 1 so `systemInstruction + tools` never changes
+  // mid-turn and Gemini implicit prefix caching stays intact across every step.
+  const selected = new Set(["code", "room", "model", "assets", "plan"]);
+  if (message.rendererMode === "existing") {
     selected.delete("model");
-    selected.add("code");
-    selected.add("room");
-    if (message.renderer3d?.calls?.includes("sprite_get_texture")) selected.add("assets_media");
   }
-  if (!selected.size && !message.planOnly) selected.add("code");
-  if (!message.planOnly && body.playtest===true) selected.add("play");
+  if (!message.planOnly && body.playtest === true) {
+    selected.add("play");
+  }
   return selected;
 }
 

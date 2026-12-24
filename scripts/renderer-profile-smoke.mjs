@@ -109,7 +109,7 @@ test("explicit override lasts one turn, respects planning mode, and cannot persi
       const names=tools[0].functionDeclarations.map(t=>t.name);
       assert.equal(names.includes("model3d_list"),gma);
       assert.equal(names.includes("model3d_ensure_runtime"),gma && !planOnly);
-      assert.equal(names.includes("object_upsert"),!planOnly && !gma);
+      assert.equal(names.includes("object_upsert"),!planOnly);
       assert.equal(systemPrompt.includes("GmaCamera3D"),gma);
       return response([{text:"확인"}]);
     });

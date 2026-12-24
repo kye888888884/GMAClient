@@ -1,4 +1,6 @@
 export const GEMINI_TOKENS_PER_CREDIT = 10_000;
+// Gemini 2.5 / 3.x implicit context caching bills cached input tokens at 0.1x (90% discount).
+export const GEMINI_CACHE_TOKEN_WEIGHT = 0.1;
 const agentLimit = env => String(env?.GEMINI_WEEKLY_CREDIT_LIMIT ?? "").trim() || String(env?.AI_AGENT_WEEKLY_CREDIT_LIMIT ?? "").trim();
 const soundLimit = env => String(env?.SOUND_WEEKLY_CREDIT_LIMIT ?? "").trim() || String(env?.ELEVENLABS_WEEKLY_CREDIT_LIMIT ?? "").trim();
 
@@ -81,10 +83,23 @@ export function getCreditUserKey(req) {
   return ip ? `ip:${ip}` : "local";
 }
 
-export function weightedAIAgentTokens(_provider, rawTokens) {
+export function weightedAIAgentTokens(provider, rawTokens, usage = null) {
   const raw = Number(rawTokens);
-  const normalized = Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 0;
-  return normalized;
+  const total = Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 0;
+  if (provider === "gemini" && usage && Number(usage.cachedTokens) > 0) {
+    const prompt = Number.isFinite(Number(usage.promptTokens)) && Number(usage.promptTokens) > 0
+      ? Math.floor(Number(usage.promptTokens))
+      : 0;
+    const output = Number.isFinite(Number(usage.outputTokens)) && Number(usage.outputTokens) > 0
+      ? Math.floor(Number(usage.outputTokens))
+      : 0;
+    const cached = Math.min(prompt || total, Math.floor(Number(usage.cachedTokens)));
+    const nonCachedInput = prompt > 0
+      ? Math.max(0, prompt - cached)
+      : Math.max(0, total - cached - output);
+    return nonCachedInput + Math.ceil(cached * GEMINI_CACHE_TOKEN_WEIGHT) + output;
+  }
+  return total;
 }
 
 export function calculateElevenLabsEstimatedCredits(durationSeconds, candidateCount) {
