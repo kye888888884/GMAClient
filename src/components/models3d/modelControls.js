@@ -15,10 +15,15 @@ function guides(scene) {
     scene.add(line);
   }
   return {
-    show(keys,pivot,length) {
+    show(keys,pivot,length,quat=null) {
       for (const [key,line] of Object.entries(lines)) {
         line.visible=keys.includes(key);
-        if (line.visible) {line.position.copy(pivot);line.scale.setScalar(length);}
+        if (line.visible) {
+          line.position.copy(pivot);
+          if (quat) line.quaternion.copy(quat);
+          else line.quaternion.identity();
+          line.scale.setScalar(length);
+        }
       }
     },
     dispose() {
@@ -29,7 +34,7 @@ function guides(scene) {
   };
 }
 
-export function bindModelControls(view,editor,hud,toolRef) {
+export function bindModelControls(view,editor,hud,toolRef,spaceRef) {
   const {model,selection,part,setSelection,change}=editor;
   const {scene,canvas,controls,objects,request}=view;
   const {parts}=model;
@@ -55,7 +60,7 @@ export function bindModelControls(view,editor,hud,toolRef) {
     modal.delta=modal.operation.update(mouse);
     modal.dirty=true;
     hud.textContent=modal.delta.hud;
-    guide.show(modal.delta.guide,modal.target.pivot,view.camera.far/2);
+    guide.show(modal.delta.guide,modal.target.pivot,view.camera.far/2,modal.delta.guideQuat);
     request();
   }
   function start(mode) {
@@ -68,7 +73,8 @@ export function bindModelControls(view,editor,hud,toolRef) {
     controls.enabled=false;
     press=null;
     const normal=mode==="e" ? extrusionNormal(parts[part],selection) : null;
-    modal={target,mode,topology,operation:createTransform(target,mode,view.camera,rect,{...mouse},normal),
+    const space=spaceRef?.current==="local" ? "local" : "world";
+    modal={target,mode,topology,operation:createTransform(target,mode,view.camera,rect,{...mouse},normal,space),
       preview:topology ? topologyPreview(view,cage,parts[part],part,selection,mode) : beginPreview(target,objects,cages)};
     hud.dataset.mode=mode;
     canvas.style.cursor="crosshair";

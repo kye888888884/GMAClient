@@ -4114,14 +4114,36 @@ export default function RoomsTab({ active, flushRef }) {
     }
   };
 
-  const spatialPick = (instance,layer) => {
+  const spatialPick = (instance,layer,shiftKey=false) => {
     if (!instance) {
-      setSelectedInstanceIds([]);
-      setSelectedInstanceName("");
+      if (!shiftKey) {
+        setSelectedInstanceIds([]);
+        setSelectedInstanceName("");
+      }
       return;
     }
-    activateInstanceSelection({instance,layerName:layer.name,layerUid:layer[layerKey]},false);
+    activateInstanceSelection({instance,layerName:layer.name,layerUid:layer[layerKey]},shiftKey);
     setResourcePaletteCollapsed(false);
+  };
+
+  const spatialBoxSelect = (names,shiftKey=false) => {
+    setSelectedAssetIds([]);
+    setSelectedAssetName("");
+    setSelectedInstanceIds((currentIds) => {
+      const next = shiftKey
+        ? [...new Set([...currentIds, ...names])]
+        : names;
+      setSelectedInstanceName(next[0] || "");
+      if (next.length && (!shiftKey || !currentIds.length)) {
+        const firstLayer = draftRef.current?.layers?.find((l) => l.instances?.some((i) => i.name === next[0]));
+        if (firstLayer) {
+          setSelectedLayerName(firstLayer.name);
+          setSelectedLayerUid(firstLayer[layerKey] || "");
+        }
+      }
+      return next;
+    });
+    if (names.length) setResourcePaletteCollapsed(false);
   };
 
   const placeSpatial = (point,free,onFloor=false) => {
@@ -4177,18 +4199,20 @@ export default function RoomsTab({ active, flushRef }) {
     });
   };
 
-  const editSpatial = (name,patch) => {
-    const before = draftRef.current;
-    const layer = before.layers.find(l=>l.instances?.some(i=>i.name===name));
-    const instance = layer?.instances.find(i=>i.name===name);
-    if (!instance || instance.frozen || layer.hierarchyFrozen) return;
+  const applySpatialPatch = (before, nextLayers, nextTransforms, name, patch) => {
+    let layer = null;
+    let instance = null;
+    for (const l of nextLayers) {
+      const found = l.instances?.find(i => i.name === name);
+      if (found) { layer = l; instance = found; break; }
+    }
+    if (!instance || instance.frozen || layer.hierarchyFrozen) return null;
     if (!isSpatial(instance)) {
       const directKeys = new Set(["x","y","scaleX","scaleY","rotation"]);
       const extraKeys = new Set(["z","rotX","rotY","scaleZ"]);
       const nextInstance = { ...instance };
       let instanceChanged = false;
-      const prevTransforms = before.instanceTransforms ?? {};
-      const prevExtra = prevTransforms[name] ?? { z: 0, rotX: 0, rotY: 0, scaleZ: 1 };
+      const prevExtra = nextTransforms[name] ?? { z: 0, rotX: 0, rotY: 0, scaleZ: 1 };
       const nextExtra = {
         z: Number.isFinite(Number(prevExtra.z)) ? Number(prevExtra.z) : 0,
         rotX: Number.isFinite(Number(prevExtra.rotX)) ? Number(prevExtra.rotX) : 0,
@@ -4206,26 +4230,54 @@ export default function RoomsTab({ active, flushRef }) {
           extraChanged = true;
         }
       }
-      if (!instanceChanged && !extraChanged) return;
-      let nextTransforms = prevTransforms;
+      if (!instanceChanged && !extraChanged) return null;
+      const updatedTransforms = extraChanged ? { ...nextTransforms } : nextTransforms;
       if (extraChanged) {
-        nextTransforms = { ...prevTransforms };
         if (nextExtra.z === 0 && nextExtra.rotX === 0 && nextExtra.rotY === 0 && nextExtra.scaleZ === 1) {
-          delete nextTransforms[name];
+          delete updatedTransforms[name];
         } else {
-          nextTransforms[name] = nextExtra;
+          updatedTransforms[name] = nextExtra;
         }
       }
-      const nextLayers = instanceChanged
-        ? before.layers.map(l => l === layer ? { ...layer, instances: layer.instances.map(i => i === instance ? nextInstance : i) } : l)
-        : before.layers;
-      commitDraft({ ...before, layers: nextLayers, instanceTransforms: nextTransforms });
-      return;
+      const updatedLayers = instanceChanged
+        ? nextLayers.map(l => l === layer ? { ...layer, instances: layer.instances.map(i => i === instance ? nextInstance : i) } : l)
+        : nextLayers;
+      return { layers: updatedLayers, instanceTransforms: updatedTransforms };
     }
     const changed = patchSpatial(instance,patch,false,zUp);
-    if (changed === instance) return;
+    if (changed === instance) return null;
     const updated = {...layer,instances:layer.instances.map(i=>i===instance ? changed : i)};
-    commitDraft({...before,layers:before.layers.map(l=>l===layer ? updated : l)});
+    return {
+      layers: nextLayers.map(l=>l===layer ? updated : l),
+      instanceTransforms: nextTransforms
+    };
+  };
+
+  const editSpatial = (name,patch) => {
+    const before = draftRef.current;
+    const res = applySpatialPatch(before, before.layers, before.instanceTransforms ?? {}, name, patch);
+    if (!res) return;
+    commitDraft({ ...before, layers: res.layers, instanceTransforms: res.instanceTransforms });
+  };
+
+  const editSpatialBatch = (patchMap) => {
+    if (!patchMap) return;
+    const entries = Object.entries(patchMap);
+    if (!entries.length) return;
+    const before = draftRef.current;
+    let nextLayers = before.layers;
+    let nextTransforms = before.instanceTransforms ?? {};
+    let changedAny = false;
+    for (const [name, patch] of entries) {
+      const res = applySpatialPatch(before, nextLayers, nextTransforms, name, patch);
+      if (res) {
+        nextLayers = res.layers;
+        nextTransforms = res.instanceTransforms;
+        changedAny = true;
+      }
+    }
+    if (!changedAny) return;
+    commitDraft({ ...before, layers: nextLayers, instanceTransforms: nextTransforms });
   };
 
   const onCanvasPointerDown = (event) => {
@@ -6592,11 +6644,11 @@ export default function RoomsTab({ active, flushRef }) {
                     ))}
                   </div>
                 )}
-                <button type="button" onClick={() => setGridSettings((value) => ({ ...value, visible: !value.visible }))}
-                  className={`secondary-button !h-8 !min-h-8 shrink-0 whitespace-nowrap !px-2 ${gridSettings.visible ? "text-[#70D697]" : ""}`}><Grid3X3 size={12} /> 그리드</button>
-                <button type="button" onClick={() => setSnapEnabled((value) => !value)}
+                <button type="button" aria-pressed={gridSettings.visible} onClick={() => setGridSettings((value) => ({ ...value, visible: !value.visible }))}
+                  className={`secondary-button !h-8 !min-h-8 shrink-0 whitespace-nowrap !px-2 ${gridSettings.visible ? "!border-[#479e71] !bg-[#254936] !text-[#9de6bb]" : "!text-[#9e9e9e]"}`}><Grid3X3 size={12} /> 그리드</button>
+                <button type="button" aria-pressed={snapEnabled} onClick={() => setSnapEnabled((value) => !value)}
                   title={selectedLayer?.resourceType === "GMRAssetLayer" ? "에셋 배치·이동 중 Alt 또는 Ctrl로 스냅 해제" : "Alt 배치 또는 중심 피벗 · Ctrl 스냅 해제 · Alt+Shift 겹침 허용"}
-                  className={`secondary-button !h-8 !min-h-8 shrink-0 whitespace-nowrap !px-2 ${snapEnabled && !controlPressed ? "text-[#70D697]" : controlPressed ? "text-[#F0C267]" : ""}`}><Magnet size={12} /> Snap{controlPressed ? " (Ctrl 자유)" : ""}</button>
+                  className={`secondary-button !h-8 !min-h-8 shrink-0 whitespace-nowrap !px-2 ${snapEnabled && !controlPressed ? "!border-[#479e71] !bg-[#254936] !text-[#9de6bb]" : controlPressed ? "!border-[#b88b3b] !bg-[#3d3018] !text-[#f0c267]" : "!text-[#9e9e9e]"}`}><Magnet size={12} /> Snap{controlPressed ? " (Ctrl 자유)" : ""}</button>
                 <button
                   ref={gridButtonRef}
                   type="button"
@@ -6624,10 +6676,10 @@ export default function RoomsTab({ active, flushRef }) {
                     <RoomViewport3D key={selectedName} active={active} draft={draft} models={models3d}
                       objectMappings={objectMappings3d}
                       gameView={detail?.viewSettings?.enableViews ? detail.views?.[0] : null}
-                      sprites={spriteItems} objects={objectItems} selected={selectedInstanceName} placement={layer3d && placement3d}
+                      sprites={spriteItems} objects={objectItems} selected={selectedInstanceName} selectedIds={selectedInstanceIds} placement={layer3d && placement3d}
                       grid={gridSettings} snap={snapEnabled} initialCamera={camera3d.current}
                       onPlane={floorPlane=>commitDraft({...draftRef.current,floorPlane})}
-                      onCamera={cameraChanged} onSelect={spatialPick} onPlace={placeSpatial} onEdit={editSpatial}
+                      onCamera={cameraChanged} onSelect={spatialPick} onBoxSelect={spatialBoxSelect} onPlace={placeSpatial} onEdit={editSpatial} onEditBatch={editSpatialBatch}
                       blocked={!!creationCodeModal || createOpen} floorLayers={renderLayers} tilesets={tileSetItems}
                       image={getSpriteImage} revision={imageRevision} abgrToCss={abgrToCss}/>
                   </Suspense>}
@@ -7169,9 +7221,9 @@ export default function RoomsTab({ active, flushRef }) {
                     <div className="border-b border-[#171717] p-2">
                       <div className="flex items-center gap-1">
                         <label className="relative min-w-0 flex-1">
-                          <Search size={12} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[#777]" />
+                          <Search size={12} className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-[#777]" />
                           <input
-                            className="field h-8 w-full pl-9"
+                            className="field !h-7 !min-h-7 w-full !pl-7 !pr-2 !text-[11px]"
                             value={paletteSearch}
                             onChange={(event) => setPaletteSearch(event.target.value)}
                             placeholder="이름 검색"
@@ -7181,7 +7233,7 @@ export default function RoomsTab({ active, flushRef }) {
                           <button
                             type="button"
                             onClick={toggleAllVisiblePaletteFolders}
-                            className="secondary-button !h-8 !min-h-8 shrink-0 whitespace-nowrap px-1.5 text-[9px]"
+                            className="secondary-button !h-7 !min-h-7 shrink-0 whitespace-nowrap !px-2 !text-[10px]"
                             title={allVisibleFoldersExpanded ? "표시 폴더 모두 접기" : "표시 폴더 모두 펼침"}
                           >
                             {allVisibleFoldersExpanded ? "모두 접기" : "모두 펼침"}
@@ -7522,7 +7574,7 @@ export default function RoomsTab({ active, flushRef }) {
                                 <button
                                   type="button"
                                   onClick={() => openInstanceCreationCode(selectedInstance.name)}
-                                  className="secondary-button h-7 min-h-7 flex-1 !px-2"
+                                  className="secondary-button inline-flex !h-7 !min-h-7 flex-1 items-center justify-center gap-1 whitespace-nowrap !px-2 !text-[10px]"
                                 >
                                   Creation Code 편집
                                   {instanceCreationCodeExists[selectedInstance.name] && (
@@ -7533,7 +7585,7 @@ export default function RoomsTab({ active, flushRef }) {
                                   type="button"
                                   title="인스턴스 삭제"
                                   onClick={deleteSelectedInstances}
-                                  className="danger-button h-7 min-h-7 shrink-0 !px-2"
+                                  className="danger-button inline-flex !h-7 !min-h-7 shrink-0 items-center justify-center gap-1 whitespace-nowrap !px-2 !text-[10px]"
                                 >
                                   <Trash2 size={11} /> 삭제
                                 </button>

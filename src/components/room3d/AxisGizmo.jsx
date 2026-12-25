@@ -36,6 +36,66 @@ function projectAxes(quaternion, zUp) {
   }).sort((a, b) => a.sz - b.sz);
 }
 
+export const OPPOSITE_AXIS = {
+  "+X": "-X", "-X": "+X",
+  "+Y": "-Y", "-Y": "+Y",
+  "+Z": "-Z", "-Z": "+Z"
+};
+
+export function createAxisTransition(durationMs = 240) {
+  let state = null;
+  const dir = new THREE.Vector3();
+  const up = new THREE.Vector3();
+  const q = new THREE.Quaternion();
+  return {
+    get active() { return !!state; },
+    start({ fromDir, fromUp, toDir, toUp, dist, target }) {
+      const a = fromDir.clone().normalize();
+      const b = toDir.clone().normalize();
+      const dot = THREE.MathUtils.clamp(a.dot(b), -1, 1);
+      const angle = Math.acos(dot);
+      let rotAxis = new THREE.Vector3().crossVectors(a, b);
+      if (rotAxis.lengthSq() < 1e-6) {
+        rotAxis.copy(fromUp).normalize();
+        if (Math.abs(rotAxis.dot(a)) > 0.99) rotAxis.set(1, 0, 0);
+        rotAxis.cross(a).normalize();
+      } else {
+        rotAxis.normalize();
+      }
+      state = {
+        startTime: performance.now(),
+        fromDir: a,
+        fromUp: fromUp.clone().normalize(),
+        toDir: b,
+        toUp: toUp.clone().normalize(),
+        rotAxis,
+        angle,
+        dist,
+        target: target.clone()
+      };
+    },
+    cancel() { state = null; },
+    step(now) {
+      if (!state) return null;
+      const rawT = Math.min(1, Math.max(0, (now - state.startTime) / durationMs));
+      const ease = 1 - Math.pow(1 - rawT, 3);
+      if (rawT >= 1) {
+        const done = { dir: state.toDir.clone(), up: state.toUp.clone(), dist: state.dist, target: state.target.clone(), done: true };
+        state = null;
+        return done;
+      }
+      q.setFromAxisAngle(state.rotAxis, state.angle * ease);
+      dir.copy(state.fromDir).applyQuaternion(q).normalize();
+      up.copy(state.fromUp).lerp(state.toUp, ease);
+      // Orthogonalize up against current view direction to avoid roll singularity.
+      up.addScaledVector(dir, -up.dot(dir));
+      if (up.lengthSq() < 1e-6) up.copy(state.toUp);
+      else up.normalize();
+      return { dir: dir.clone(), up: up.clone(), dist: state.dist, target: state.target.clone(), done: false };
+    }
+  };
+}
+
 const AxisGizmo = forwardRef(function AxisGizmo({ zUp, projection, onSelectAxis, onToggleOrtho }, ref) {
   const [items, setItems] = useState(() => projectAxes(new THREE.Quaternion(), zUp));
   const [hovered, setHovered] = useState(null);

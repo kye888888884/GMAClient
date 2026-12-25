@@ -1,11 +1,20 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import { Focus, Frame, Move3d, Rotate3d, Scaling, Camera, Layers, Box } from "lucide-react";
+import { Focus, Frame, Globe, Camera, Layers, Box } from "lucide-react";
 import { createScene } from "./createScene";
 import { isCamera } from "./instances";
 import AxisGizmo from "./AxisGizmo";
 
 export default function RoomViewport3D(props) {
   const [mode,setMode]=useState("translate");
+  const [space,setSpace]=useState(()=>{
+    try { return localStorage.getItem("gma_room3d_space")==="local"?"local":"world"; }
+    catch { return "world"; }
+  });
+  const toggleSpace = () => setSpace(prev => {
+    const next = prev === "local" ? "world" : "local";
+    try { localStorage.setItem("gma_room3d_space", next); } catch {}
+    return next;
+  });
   const [reference,setReference]=useState(true);
   const [wireframe,setWireframe]=useState(false);
   const [colliders,setColliders]=useState(false);
@@ -14,17 +23,25 @@ export default function RoomViewport3D(props) {
   const [showCamera,setShowCamera]=useState(false);
   const [error,setError]=useState("");
   const host=useRef(null), scene=useRef(null), current=useRef(null);
-  const hud=useRef(null), marker=useRef(null), gizmo=useRef(null);
+  const hud=useRef(null), marker=useRef(null), gizmo=useRef(null), marquee=useRef(null);
   const [projection,setProjection]=useState({ortho:false,axis:null});
   const available=props.draft.layers.some(layer=>layer.visible!==false && layer.instances?.some(isCamera));
   const preview=available && showCamera;
-  const selectedCamera=props.draft.layers.some(l=>l.instances?.some(i=>i.name===props.selected && isCamera(i)));
+  const selIds=Array.isArray(props.selectedIds) && props.selectedIds.length
+    ? props.selectedIds
+    : (props.selected ? [props.selected] : []);
+  const selectedIdSet=new Set(selIds);
+  const selectedInstances=[];
+  for (const l of props.draft.layers) {
+    for (const i of l.instances ?? []) if (selectedIdSet.has(i.name)) selectedInstances.push(i);
+  }
+  const selectedCamera=selectedInstances.length>0 && selectedInstances.every(isCamera);
   const activeMode=selectedCamera && mode==="scale" ? "translate" : mode;
-  current.current={...props,mode:activeMode,reference,colliders,wireframe,preview};
+  current.current={...props,mode:activeMode,space,reference,colliders,wireframe,preview};
   useLayoutEffect(()=>{
     setProjection({ortho:false,axis:null});
     try {
-      const view=createScene(host.current,current,setMode,setError,hud.current,marker.current,gizmo,setProjection);
+      const view=createScene(host.current,current,setMode,setError,hud.current,marker.current,gizmo,setProjection,marquee.current);
       scene.current=view;
       return ()=>{scene.current=null;view.dispose();};
     } catch (err) {setError("WebGL 2를 시작할 수 없습니다. "+err.message);}
@@ -34,9 +51,11 @@ export default function RoomViewport3D(props) {
   const button="flex h-7 shrink-0 items-center gap-1 rounded border border-[#484e51] bg-[#303337] px-2 text-[10px] text-[#ddd] hover:bg-[#42464b] aria-pressed:border-[#479e71] aria-pressed:bg-[#254936] aria-pressed:text-[#9de6bb] disabled:opacity-40";
   return <section className="absolute inset-0 flex flex-col bg-[#191e23]">
     <header className="flex shrink-0 flex-wrap gap-1 border-b border-[#151515] bg-[#242627] p-1.5">
-      {[[Move3d,"translate","G","이동"],[Rotate3d,"rotate","R","회전"],[Scaling,"scale","S","크기"]].map(([Icon,id,key,title])=>
-        <button type="button" className={button} key={id} title={title+" ("+key+")"} aria-pressed={activeMode===id}
-          disabled={preview || (selectedCamera && id==="scale")} onClick={()=>setMode(id)}><Icon size={14}/>{key}</button>)}
+      <button type="button" className={button} aria-pressed={space==="local"} disabled={preview}
+        title={space==="local"?"로컬 축 기준 (클릭 시 글로벌 전환 · 변환 중 축 키 두 번으로 전환)":"글로벌 축 기준 (클릭 시 로컬 전환 · 변환 중 축 키 두 번으로 전환)"}
+        onClick={toggleSpace}>
+        <Globe size={13}/>{space==="local"?"Local":"Global"}
+      </button>
       <button type="button" className={button} title="선택 항목 맞추기 (F)" disabled={preview} onClick={()=>scene.current?.focus()}><Focus size={13}/>F</button>
       <button type="button" className={button} title="룸과 배치된 모델 전체 맞추기 (Shift+F)" disabled={preview} onClick={()=>scene.current?.focus(true)}>전체 맞춤</button>
       <div className="flex gap-0.5">
@@ -67,13 +86,14 @@ export default function RoomViewport3D(props) {
         Vertex Snap (V): 기준 정점을 클릭해 대상 정점으로 드래그
       </div>
       <div ref={marker} hidden className="pointer-events-none absolute left-0 top-0 size-3 rounded-sm border-2 border-white shadow-[0_0_0_2px_#15191d]"/>
+      <div ref={marquee} hidden className="pointer-events-none absolute z-20 box-border"/>
     </div>
     {!preview && <div className="pointer-events-none absolute bottom-10 left-3 flex gap-2 font-mono text-[11px]">
       <b className="text-[#ff7777]">+X</b><b className="text-[#6fdb95]">{zUp?"−Y Front":"−Y Up"}</b><b className="text-[#76abff]">{zUp?"+Z Up":"−Z Front"}</b>
     </div>}
     <div className="pointer-events-none absolute inset-x-2 bottom-2 flex justify-center text-[10px] text-[#c7d0d7]">
       <span className="rounded bg-[#15191dd9] px-2 py-1">{error || (preview?"Camera Preview":props.placement?
-        (props.placement.model || props.placement.object || "3D Camera")+" · "+plane+" 클릭 배치 · Esc 해제":"G 이동 · R 회전 · S 크기 · V 정점 스냅 · WASD/Space/Shift 이동(Ctrl 10배 · 모델 선택 시 S=크기, 우클릭+S=후진) · 휠클릭 회전 · 우클릭 이동 · 휠 줌")}</span>
+        (props.placement.model || props.placement.object || "3D Camera")+" · "+plane+" 클릭 배치 · Esc 해제":"드래그 선택(우하: 포함 / 좌상: 걸침) · Shift+클릭 다중 · G/R/S 변환 · V 정점 스냅 · WASD/Space/Shift 이동(Ctrl 10배)")}</span>
     </div>
   </section>;
 }

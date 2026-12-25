@@ -56,7 +56,7 @@ export function lazyPanel(load, label, root = false) {
         "Particle Systems": /^gm_particle_(.*width|meta_.*)$/,
         Sequences: /^gm_sequence_(.*width|.*height|timeline_zoom|track_folded|hidden_tracks|meta_.*)$/,
         Rooms: /^gm_rooms?_(grid_settings|.*width|.*height|.*ratio|.*collapsed|resource_palette_expanded)$/,
-        "3D Models": /^gm3d\.(left|right)$/
+        "3D Models": /^gm3d\.(left|right|space)$/
       }[label];
       try {
         if (prefix) for (const key of Object.keys(localStorage)) {

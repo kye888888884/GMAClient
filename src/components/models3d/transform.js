@@ -16,17 +16,20 @@ export function transformTarget(parts,selection) {
   if (!indices.length) return null;
   const pivot=vec();
   let ids;
+  let localQuat = new THREE.Quaternion();
   if (selection.editing) {
     const part=parts[indices[0]];
     ids=vertexIds(part.editableMesh,selection);
     if (!ids.size) return null;
+    localQuat.setFromRotationMatrix(partMatrix(part));
     for (const id of ids) pivot.add(vec().fromArray(part.editableMesh.vertices[id]));
     pivot.divideScalar(ids.size).applyMatrix4(partMatrix(part));
   } else {
+    localQuat.setFromRotationMatrix(partMatrix(parts[indices[0]]));
     for (const i of indices) pivot.add(vec().set(parts[i].x,parts[i].y,parts[i].z));
     pivot.divideScalar(indices.length);
   }
-  return {indices,ids,pivot,parts};
+  return {indices,ids,pivot,parts,localQuat};
 }
 
 function localDelta(part,delta) {
@@ -43,9 +46,14 @@ export function movedVertices(part,ids,matrix) {
   return {...part,editableMesh:{...mesh,vertices}};
 }
 
-function scalePart(part,scale) {
+function scalePart(part,scale,scaleBasis=null) {
   const rotation=partMatrix(part).setPosition(0,0,0);
-  const local=rotation.clone().transpose().multiply(new THREE.Matrix4().makeScale(...scale.toArray())).multiply(rotation);
+  let worldScale=new THREE.Matrix4().makeScale(...scale.toArray());
+  if (scaleBasis) {
+    const basis=new THREE.Matrix4().makeRotationFromQuaternion(scaleBasis);
+    worldScale=basis.clone().multiply(worldScale).multiply(basis.transpose());
+  }
+  const local=rotation.clone().transpose().multiply(worldScale).multiply(rotation);
   const e=local.elements;
   const next={...part};
   const diagonal=[1,2,4,6,8,9].every(i=>Math.abs(e[i])<1e-10);
@@ -79,7 +87,7 @@ export function transformedParts(target,delta) {
       continue;
     }
     const pos=vec().set(part.x,part.y,part.z).applyMatrix4(delta.matrix);
-    const next=delta.scale ? scalePart(part,delta.scale) : {...part};
+    const next=delta.scale ? scalePart(part,delta.scale,delta.scaleBasis) : {...part};
     Object.assign(next,{x:pos.x,y:pos.y,z:pos.z});
     if (delta.rotation) {
       const rotation=delta.rotation.clone().multiply(partMatrix(part));
@@ -93,8 +101,11 @@ export function transformedParts(target,delta) {
 
 const names={g:"Grab",r:"Rotate",s:"Scale",e:"Extrude",i:"Inset",b:"Bevel"};
 const fmt=n=>Number(n.toFixed(4)).toString();
-export function createTransform(target,mode,camera,rect,start,normalAxis=null) {
+export function createTransform(target,mode,camera,rect,start,normalAxis=null,space="world") {
   const {pivot}=target;
+  const primarySpace=space==="local" ? "local" : "world";
+  const localQuat=target.localQuat ?? new THREE.Quaternion();
+  const identityQuat=new THREE.Quaternion();
   camera.updateMatrixWorld();
   const convert=v=>displayPoint(v,camera.userData.zUp);
   const view=convert(camera.getWorldDirection(vec())).negate();
@@ -105,16 +116,26 @@ export function createTransform(target,mode,camera,rect,start,normalAxis=null) {
   const up=convert(vec().setFromMatrixColumn(camera.matrixWorld,1));
   const unit=2*Math.tan(THREE.MathUtils.degToRad(camera.fov/2))*
     Math.abs(convert(camera.position.clone()).sub(pivot).dot(view))/rect.height;
-  let axis="",plane=false,input="",alongNormal=!!normalAxis,segments=1;
+  let axis="",axisSpace=primarySpace,plane=false,input="",alongNormal=!!normalAxis,segments=1;
+  const basisQuat=()=>axisSpace==="local" ? localQuat : identityQuat;
+  const axisVec=k=>axes[k].clone().applyQuaternion(basisQuat()).normalize();
   function scroll(step) { segments=THREE.MathUtils.clamp(segments+step,1,8); }
   function key(k,shift) {
     if (mode==="b" && k==="s") segments=segments%8+1;
     else if (mode==="e" && k==="n" && normalAxis) {
-      alongNormal=!alongNormal;axis="";plane=false;
+      alongNormal=!alongNormal;axis="";plane=false;axisSpace=primarySpace;
     } else if (Object.hasOwn(axes,k) && mode!=="b" && mode!=="i") {
       alongNormal=false;
-      if (axis===k && plane===shift) {axis="";plane=false;}
-      else {axis=k;plane=shift;}
+      const nextPlane=!!shift;
+      if (axis===k && plane===nextPlane) {
+        if (axisSpace===primarySpace) {
+          axisSpace=primarySpace==="local" ? "world" : "local";
+        } else {
+          axis="";plane=false;axisSpace=primarySpace;
+        }
+      } else {
+        axis=k;plane=nextPlane;axisSpace=primarySpace;
+      }
     } else if (k==="backspace") input=input.slice(0,-1);
     else if (k==="-") input=input.startsWith("-") ? input.slice(1) : "-"+input;
     else if (k==="." && !input.includes(".")) input+=".";
@@ -129,14 +150,16 @@ export function createTransform(target,mode,camera,rect,start,normalAxis=null) {
       const width=numeric ? (Number.isFinite(value)?Math.max(0,value):0) : Math.hypot(dx,dy)*unit;
       const suffix=mode==="b" ? "  |  Segments "+segments+" · 휠 / S" : "";
       const label=mode==="b" ? "Bevel · Width " : "Inset · Thickness ";
-      return {width,segments,guide:[],identity:width===0,hud:label+(input || fmt(width))+suffix,
+      return {width,segments,guide:[],guideQuat:identityQuat,identity:width===0,hud:label+(input || fmt(width))+suffix,
         widthLabel:actual=>label+fmt(actual)+" (제한)"+suffix};
     }
-    const locked=alongNormal ? normalAxis : axes[axis];
+    const guideQuat=basisQuat();
+    const locked=alongNormal ? normalAxis : (axis ? axisVec(axis) : null);
     const guide=axis ? (plane ? Object.keys(axes).filter(k=>k!==axis) : [axis]) : [];
-    const label=names[mode]+" ["+(alongNormal ? "Normal" : axis ? (plane?"Shift+":"")+axis.toUpperCase() : "Free")+"]  ";
+    const spaceLabel=axisSpace==="local" ? "Local" : "Global";
+    const label=names[mode]+" ["+(alongNormal ? "Normal" : axis ? spaceLabel+" "+(plane?"Shift+":"")+axis.toUpperCase() : "Free")+"]  ";
     const matrix=new THREE.Matrix4();
-    let amount,rotation,scale,identity,display;
+    let amount,rotation,scale,scaleBasis,identity,display;
     if (mode==="g" || mode==="e") {
       const motion=vec().addScaledVector(right,dx*unit).addScaledVector(up,dy*unit);
       if (locked && !plane) {
@@ -149,10 +172,10 @@ export function createTransform(target,mode,camera,rect,start,normalAxis=null) {
         if (plane) {
           const dot=view.dot(locked);
           if (Math.abs(dot)>0.05) motion.addScaledVector(view,-motion.dot(locked)/dot);
-          motion[axis]=0;
+          motion.addScaledVector(locked,-motion.dot(locked));
         }
         if (numeric) {
-          if (!motion.lengthSq()) motion.copy(plane ? axes[guide[0]] : right);
+          if (!motion.lengthSq()) motion.copy(plane ? axisVec(guide[0]) : right);
           motion.normalize().multiplyScalar(Number.isFinite(value)?value:0);
         }
       }
@@ -176,13 +199,19 @@ export function createTransform(target,mode,camera,rect,start,normalAxis=null) {
         if (numeric) amount=Number.isFinite(value)?value:1;
         scale=vec().setScalar(1);
         for (const k of axis ? guide : Object.keys(axes)) scale[k]=amount;
-        matrix.makeScale(scale.x,scale.y,scale.z);
+        scaleBasis=axisSpace==="local" ? guideQuat : null;
+        if (scaleBasis) {
+          const basis=new THREE.Matrix4().makeRotationFromQuaternion(scaleBasis);
+          matrix.copy(basis).multiply(new THREE.Matrix4().makeScale(scale.x,scale.y,scale.z)).multiply(basis.transpose());
+        } else {
+          matrix.makeScale(scale.x,scale.y,scale.z);
+        }
         identity=Math.abs(amount-1)<1e-10;
         display=input || fmt(amount);
       }
       matrix.setPosition(pivot.clone().sub(pivot.clone().applyMatrix4(matrix)));
     }
-    return {matrix,scale,rotation,identity,guide,hud:label+display};
+    return {matrix,scale,scaleBasis,rotation,identity,guide,guideQuat,hud:label+display};
   }
   return {key,update,scroll};
 }

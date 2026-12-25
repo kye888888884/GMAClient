@@ -1,6 +1,6 @@
 import { useWorkspaceSave } from "../utils/useAutoSaveResource";
 import { useEffect, useRef, useState } from "react";
-import { Box, Check, ChevronLeft, ChevronRight, Copy, FileUp, Focus, Hammer, LayoutGrid, Plus, Redo2, RefreshCw, Save, Trash2, Undo2 } from "lucide-react";
+import { Box, Check, ChevronLeft, ChevronRight, Copy, FileUp, Focus, Globe, Hammer, LayoutGrid, Plus, Redo2, RefreshCw, Save, Trash2, Undo2 } from "lucide-react";
 import { DeferredInput } from "./DeferredInput";
 import PanelResizeHandle from "./PanelResizeHandle";
 import Inspector from "./models3d/Inspector";
@@ -56,6 +56,15 @@ export default function Models3DTab({active,flushRef,openRequest}) {
   const [right,setRight] = useState(()=>Math.min(520,Math.max(245,Number(localStorage.getItem("gm3d.right")) || 286)));
   const [library,showLibrary] = useState(true), [inspector,showInspector] = useState(true);
   const [options,setOptions] = useState({wireframe:false,normals:false,bounds:false,grid:true,lit:true});
+  const [space,setSpace] = useState(()=>{
+    try { return localStorage.getItem("gm3d.space")==="local" ? "local" : "world"; }
+    catch { return "world"; }
+  });
+  const toggleSpace = () => setSpace(prev=>{
+    const next=prev==="local" ? "world" : "local";
+    try { localStorage.setItem("gm3d.space",next); } catch {}
+    return next;
+  });
   const [uvOpen,setUvOpen] = useState(false);
   const [draft,setDraft] = useState({});
   const [filter,setFilter] = useState("");
@@ -181,16 +190,22 @@ export default function Models3DTab({active,flushRef,openRequest}) {
                   <small>{k.toUpperCase()}</small>{title}
                 </button>)}
             </div>}
+            {block && <button
+              type="button"
+              aria-pressed={space==="local"}
+              title={space==="local" ? "로컬 축 기준 (클릭 시 글로벌 전환 · 변환 중 축 키 두 번으로 전환)" : "글로벌 축 기준 (클릭 시 로컬 전환 · 변환 중 축 키 두 번으로 전환)"}
+              onClick={toggleSpace}
+            ><Globe/> {space==="local" ? "Local" : "Global"}</button>}
             <button title="카메라 리셋 (F)" onClick={()=>resetRef.current?.()}><Focus/> F</button>
             <button title="UV Map 에디터 열기" aria-pressed={uvOpen} disabled={!model} onClick={()=>setUvOpen(true)}><LayoutGrid/> UV Map</button>
             {Object.entries(switches).map(([key,label])=><button key={key} aria-pressed={options[key]}
               onClick={()=>setOptions({...options,[key]:!options[key]})}>{key==="lit" && !options.lit?"Unlit":label}</button>)}
           </div>
           <div className="m3-stage">
-            <Viewport {...{active,meshes,resetRef,options,editor,toolRef}} name={model?.name} materials={model?.materials ?? empty} spriteVersions={sprites}/>
+            <Viewport {...{active,meshes,resetRef,options,editor,toolRef,space}} name={model?.name} materials={model?.materials ?? empty} spriteVersions={sprites}/>
             {block && <div className="m3-context">
               <strong>{editing ? kind+" · "+items.length : "Object · "+objects.length}</strong>
-              <span>Tab 모드 · A 전체 · G 이동 · R 회전 · S 크기</span>
+              <span>Tab 모드 · A 전체 · G 이동 · R 회전 · S 크기 (축 두 번: Global↔Local)</span>
             </div>}
             {!model && <div className="m3-empty">
               <Box size={32}/><strong>모델을 선택하거나 파일을 놓으세요</strong>

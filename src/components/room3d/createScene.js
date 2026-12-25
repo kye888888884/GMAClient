@@ -8,6 +8,9 @@ import { colliderOverlays, frustum, makeFloor, roomGrid, sceneAssets } from "./s
 import { displayPoint, gmSpace } from "../models3d/gmSpace";
 import { bindViewportNavigation } from "../models3d/viewportNavigation";
 import { createVertexSnap } from "./vertexSnap";
+import { createGuideLines, createModalTransform } from "./modalTransform";
+import { createAxisTransition, OPPOSITE_AXIS } from "./AxisGizmo";
+import { boxMatchesMarquee } from "./boxSelect";
 
 const rad=THREE.MathUtils.degToRad, deg=THREE.MathUtils.radToDeg;
 const clean=n=>Math.round(n*1e6)/1e6;
@@ -70,7 +73,7 @@ function release(obj) {
   obj?.material.dispose();
 }
 
-export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProjection) {
+export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProjection,marqueeEl) {
   const renderer=new THREE.WebGLRenderer({antialias:true});
   const canvas=renderer.domElement;
   canvas.style.cssText="display:block;width:100%;height:100%;touch-action:none";
@@ -95,6 +98,7 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
   const cameraRef={current:persp};
   let isOrtho=false, orthoAxis=null, orthoHalfHeight=320, aligning=false;
   const orthoDir=new THREE.Vector3();
+  const axisAnim=createAxisTransition(240);
   const transform=new TransformControls(camera,canvas);
   transform.setSize(0.78);
   const orbit=new OrbitControls(camera,canvas);
@@ -103,24 +107,31 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
   axes.setColors(0xff4646,0x48e97b,0x388aff);
   const light=new THREE.DirectionalLight(0xfff6e8,2);
   light.position.set(3,4,6);
-  const highlight=new THREE.BoxHelper(undefined,0x69f5ba);
-  highlight.visible=false;
+  const highlights=new Map();
   const mappedBoxWire=new THREE.Mesh(
     new THREE.BoxGeometry(32,32,32),
     new THREE.MeshBasicMaterial({wireframe:true,color:0xffa86a,transparent:true,opacity:0.75})
   );
   if (zUp) axes.scale.y=-1;
-  scene.add(axes,light,new THREE.AmbientLight(0xffffff,1.4),transform.getHelper(),highlight);
+  scene.add(axes,light,new THREE.AmbientLight(0xffffff,1.4),transform.getHelper());
   const entries=new Map(), fly=new Set(), ray=new THREE.Raycaster();
-  const snap=createVertexSnap({canvas,cameraRef,world,entries,hud,marker,updateVisual:overlays.transform,request});
+  const guides=createGuideLines(world);
+  const snap=createVertexSnap({
+    canvas,cameraRef,world,entries,hud,marker,
+    updateVisual:overlays.transform,
+    guides,
+    getSpace:()=>props.current.space,
+    request
+  });
+  const lastMouse={x:0,y:0};
+  let hasMouse=false;
   const ground=new THREE.Plane();
   let horizontal;
   const assets=sceneAssets(request,report);
   const sizeRef={current:host.getBoundingClientRect()};
   let active=false,dead=false,preview=false,blocked=false,dirtySize=true;
-  let frame=0,flyTime=0,ctrlDown=false,ctrlShiftTimer=0,rightDown=false,press=null,drag=null;
-  let floor,grid,lastGrid,extent="",gameEntry,selected;
-  let width,height,aspect,originSet=false,versions=new Map(),spriteMeta=new Map(),previousSprites,objectSprites=new Map(),previousObjects;
+  let frame=0,flyTime=0,ctrlDown=false,ctrlShiftTimer=0,rightDown=false,press=null,marquee=null,drag=null,modal=null;
+  let floor,grid,lastGrid,extent="",gameEntry,selected,selectedEntries=[];
   const direction=new THREE.Vector3(),flyForward=new THREE.Vector3(),flyRight=new THREE.Vector3(),flyDesired=new THREE.Vector3(),flyVelocity=new THREE.Vector3(),flyStep=new THREE.Vector3();
   function isFlyActive(name) {
     for (const code of fly) if (FLY_CODE_MAP[code]===name) return true;
@@ -134,8 +145,62 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
     flyTime=0;
   }
   function canScaleSelected() {
-    return !!(selected && transform.enabled && !selected.cam && !selected.layer?.hierarchyFrozen && !selected.instance?.frozen);
+    return selectedEntries.some(e=>!e.cam && !e.layer?.hierarchyFrozen && !e.instance?.frozen);
   }
+  function hideMarquee() {
+    if (marqueeEl) marqueeEl.hidden=true;
+  }
+  function drawMarquee() {
+    if (!marqueeEl || !marquee) { hideMarquee(); return; }
+    const left=Math.min(marquee.startX,marquee.endX);
+    const top=Math.min(marquee.startY,marquee.endY);
+    const w=Math.abs(marquee.endX-marquee.startX);
+    const h=Math.abs(marquee.endY-marquee.startY);
+    const crossing=marquee.endX<marquee.startX;
+    marqueeEl.hidden=false;
+    marqueeEl.style.left=`${left}px`;
+    marqueeEl.style.top=`${top}px`;
+    marqueeEl.style.width=`${w}px`;
+    marqueeEl.style.height=`${h}px`;
+    marqueeEl.style.border=crossing?"1.5px dashed #4ade80":"1.5px solid #38bdf8";
+    marqueeEl.style.background=crossing?"rgba(74, 222, 128, 0.12)":"rgba(56, 189, 248, 0.12)";
+  }
+  function cancelMarquee() {
+    if (marquee) {
+      const pid=marquee.pointerId;
+      marquee=null;
+      try { if (canvas.hasPointerCapture?.(pid)) canvas.releasePointerCapture(pid); } catch {}
+    }
+    hideMarquee();
+  }
+  function syncHighlights(p) {
+    const show=!preview && !p.placement;
+    const activeNames=new Set(show ? selectedEntries.map(e=>e.instance.name) : []);
+    for (const [name,helper] of highlights) {
+      if (!activeNames.has(name)) {
+        release(helper);
+        highlights.delete(name);
+      }
+    }
+    if (!show) return;
+    const primaryName=selected?.instance?.name;
+    for (const entry of selectedEntries) {
+      const name=entry.instance.name;
+      let helper=highlights.get(name);
+      if (!helper) {
+        helper=new THREE.BoxHelper(entry.visual,0x69f5ba);
+        helper.material.transparent=true;
+        scene.add(helper);
+        highlights.set(name,helper);
+      }
+      const isPrimary=name===primaryName;
+      helper.visible=true;
+      helper.material.color.set(p.colliders?0xffc365:0x69f5ba);
+      helper.material.opacity=entry?.overlay?.box ? 0.3 : (isPrimary ? 1 : 0.72);
+      helper.setFromObject(entry.visual);
+    }
+  }
+  let width,height,aspect,originSet=false,versions=new Map(),spriteMeta=new Map(),previousSprites,objectSprites=new Map(),previousObjects;
   const observer=new ResizeObserver(([entry])=>{
     sizeRef.current=entry.contentRect;
     dirtySize=true;
@@ -190,10 +255,13 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
       "+Y":[0,1,0],"-Y":[0,-1,0],
       "+Z":[0,0,1],"-Z":[0,0,-1]
     };
-    const raw=map[axisId];
+    const nextAxis=(isOrtho && orthoAxis===axisId) ? OPPOSITE_AXIS[axisId] : axisId;
+    const raw=map[nextAxis];
     if (!raw) return;
     const viewDir=convert(new THREE.Vector3(raw[0],raw[1],raw[2])).normalize();
     const curDist=Math.max(1,camera.position.distanceTo(orbit.target));
+    const fromDir=camera.position.clone().sub(orbit.target).normalize();
+    const fromUp=camera.up.clone().normalize();
     if (!isOrtho) {
       orthoHalfHeight=curDist*Math.tan(rad(persp.fov/2));
     } else {
@@ -202,12 +270,12 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
     const up=defaultUp.clone();
     if (Math.abs(viewDir.dot(up))>0.999) {
       if (zUp) convert(up.set(0,-1,0));
-      else up.set(0,0,axisId==="+Y"?-1:1);
+      else up.set(0,0,nextAxis==="+Y"?-1:1);
       up.normalize();
     }
     aligning=true;
-    ortho.up.copy(up);
-    ortho.position.copy(orbit.target).addScaledVector(viewDir,curDist);
+    ortho.up.copy(fromUp);
+    ortho.position.copy(orbit.target).addScaledVector(fromDir,curDist);
     ortho.lookAt(orbit.target);
     ortho.zoom=1;
     orthoDir.copy(viewDir);
@@ -216,10 +284,11 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
     orbit.object=ortho;
     transform.camera=ortho;
     isOrtho=true;
-    orthoAxis=axisId;
+    orthoAxis=nextAxis;
     syncOrthoFrustum();
     orbit.update();
     aligning=false;
+    axisAnim.start({ fromDir, fromUp, toDir: viewDir, toUp: up, dist: curDist, target: orbit.target });
     emitProjection();
     request();
   }
@@ -268,7 +337,20 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
       syncOrthoFrustum();
       dirtySize=false;
     }
-    const canFly=!preview && !blocked && !snap.source && !drag;
+    if (axisAnim.active) {
+      const stepState=axisAnim.step(time);
+      if (stepState) {
+        aligning=true;
+        ortho.up.copy(stepState.up);
+        ortho.position.copy(stepState.target).addScaledVector(stepState.dir,stepState.dist);
+        ortho.lookAt(stepState.target);
+        orbit.target.copy(stepState.target);
+        orbit.update();
+        aligning=false;
+        if (!stepState.done) request();
+      }
+    }
+    const canFly=!preview && !blocked && !modal && !snap.source && !drag;
     if (!canFly) {
       resetFlyMotion();
     } else {
@@ -305,6 +387,7 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
           flyStep.copy(flyVelocity).multiplyScalar(dt);
           camera.position.add(flyStep);
           orbit.target.add(flyStep);
+          axisAnim.cancel();
           orbit.update();
           request();
         }
@@ -313,7 +396,10 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
       }
     }
     snap.draw();
-    if (highlight.visible && selected) highlight.setFromObject(selected.visual);
+    for (const [name,helper] of highlights) {
+      const entry=entries.get(name);
+      if (helper.visible && entry) helper.setFromObject(entry.visual);
+    }
     if (preview && gameEntry) {
       const entry=gameEntry, values=entry.values;
       convert(game.position.copy(entry.root.position));
@@ -337,7 +423,11 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
     resetFlyMotion();
     const box=new THREE.Box3();
     if (target) {
-      box.setFromObject(target);
+      if (Array.isArray(target)) {
+        for (const obj of target) box.expandByObject(obj);
+      } else {
+        box.setFromObject(target);
+      }
     } else {
       // Include the floor and every visible placement, even while meshes are loading.
       const p=props.current,point=new THREE.Vector3();
@@ -385,6 +475,11 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
   }
   function removeEntry(entry) {
     if (entry===selected) transform.detach();
+    const helper=highlights.get(entry.instance.name);
+    if (helper) {
+      release(helper);
+      highlights.delete(entry.instance.name);
+    }
     release(entry.cone);
     disposeOwned(entry);
     overlays.remove(entry);
@@ -526,19 +621,26 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
       }
     }
     for (const [name,entry] of entries) if (!live.has(name)) removeEntry(entry);
-    selected=entries.get(p.selected);
+    const idList=Array.isArray(p.selectedIds) && p.selectedIds.length
+      ? p.selectedIds
+      : (p.selected ? [p.selected] : []);
+    selectedEntries=[];
+    const seen=new Set();
+    for (const id of idList) {
+      if (seen.has(id)) continue;
+      const e=entries.get(id);
+      if (e) { seen.add(id); selectedEntries.push(e); }
+    }
+    selected=entries.get(p.selected) ?? selectedEntries[0];
     if (snap.source && (snap.source!==selected || p.placement)) snap.cancel();
+    if (modal && (p.placement || modal.entries.some(e=>!entries.has(e.instance.name)))) finishModal(false);
     gameEntry=selected?.cam ? selected : cameras.find(c=>c.values.autoApply || c.values.useSurface)??cameras[0];
     preview=!!(p.preview && gameEntry);
     for (const entry of cameras) entry.root.visible=!preview;
     axes.visible=!preview;
     grid.visible=!preview && p.grid.visible;
-    highlight.visible=!!selected && !preview && !p.placement;
-    // Leave the green box legible when the selection bounds coincide with it.
-    highlight.material.opacity=selected?.overlay?.box ? 0.3 : 1;
-    highlight.material.transparent=true;
-    highlight.material.color.set(p.colliders?0xffc365:0x69f5ba);
-    const enabled=highlight.visible && !blocked && !selected.layer.hierarchyFrozen && !selected.instance.frozen;
+    syncHighlights(p);
+    const enabled=!!selected && !preview && !p.placement && !blocked && !selected.layer.hierarchyFrozen && !selected.instance.frozen;
     if (!drag) {
       if (enabled) {
         transform.setMode(selected.cam && mode==="scale" ? "translate" : mode);
@@ -553,10 +655,103 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
     syncControls();
   }
   function syncControls() {
-    orbit.enabled=!blocked && !preview && !drag && !snap.source;
-    transform.enabled=!!transform.object && !blocked && !preview && !snap.source;
-    transform.getHelper().visible=transform.enabled;
-    canvas.style.cursor=(snap.source || props.current.placement) && !preview?"crosshair":"default";
+    orbit.enabled=!blocked && !preview && !drag && !modal && !snap.source;
+    // Transform handles are intentionally hidden; all transforms use G/R/S shortcuts or inspector inputs.
+    transform.enabled=false;
+    transform.getHelper().visible=false;
+    canvas.style.cursor=(snap.source || modal || props.current.placement) && !preview?"crosshair":"default";
+  }
+  function updateModalHud(res) {
+    if (!hud) return;
+    hud.hidden=false;
+    hud.textContent=`${res.hud} · X/Y/Z 축 · 클릭/Enter 확정 · 우클릭/Esc 취소`;
+  }
+  function startModal(keyMode) {
+    if (modal || drag || blocked || preview) return;
+    const candidates=selectedEntries.filter(e=>!e.layer?.hierarchyFrozen && !e.instance?.frozen && !(keyMode==="s" && e.cam));
+    if (!candidates.length) return;
+    // Keep primary entry first so its local orientation drives Local mode.
+    if (selected && candidates.includes(selected)) {
+      candidates.splice(candidates.indexOf(selected),1);
+      candidates.unshift(selected);
+    }
+    cancelCtrlShift();
+    cancelMarquee();
+    fly.clear();
+    resetFlyMotion();
+    const rect=canvas.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    if (!hasMouse) {
+      const pWorld=new THREE.Vector3();
+      candidates[0].root.getWorldPosition(pWorld);
+      const ndc=pWorld.project(camera);
+      lastMouse.x=(ndc.x+1)*rect.width*0.5;
+      lastMouse.y=(1-ndc.y)*rect.height*0.5;
+    }
+    const primaryEntry=candidates[0];
+    const spatial=isSpatial(primaryEntry.instance);
+    const p=props.current;
+    const can3d=spatial || p.draft.layer3dNames.includes(primaryEntry.layer?.name) || !!p.draft.instanceTransforms?.[primaryEntry.instance.name];
+    press=null;
+    const space=p.space==="local"?"local":"world";
+    const op=createModalTransform({entries:candidates,entry:primaryEntry,mode:keyMode,space,camera,world,rect,startMouse:lastMouse,zUp,can3d});
+    modal={
+      entry:primaryEntry,
+      entries:op.entries,
+      mode:keyMode,
+      op,
+      mouse:{x:lastMouse.x,y:lastMouse.y},
+      cursor:{x:lastMouse.x,y:lastMouse.y},
+      locked:false
+    };
+    const res=op.update(modal.mouse,false);
+    for (const item of modal.entries) overlays.transform(item);
+    guides.show(res.guides,res.pivot,res.guideQuat,Math.max(1000,(camera.far||10000)*0.25));
+    updateModalHud(res);
+    syncControls();
+    try {
+      const req=canvas.requestPointerLock?.();
+      if (req?.catch) req.catch(()=>{});
+    } catch {}
+    request();
+  }
+  function drawModalCursor() {
+    if (!marker) return;
+    if (!modal || !modal.locked) {
+      if (!snap.source) marker.hidden=true;
+      return;
+    }
+    marker.hidden=false;
+    marker.style.width="10px";
+    marker.style.height="10px";
+    marker.style.background="#ffdf85";
+    marker.style.transform=`translate(${modal.cursor.x}px,${modal.cursor.y}px) translate(-50%,-50%)`;
+  }
+  function finishModal(commit=false) {
+    if (!modal) return;
+    const {entries:modalEntries,op}=modal;
+    modal=null;
+    if (document.pointerLockElement===canvas) {
+      try { document.exitPointerLock?.(); } catch {}
+    }
+    if (marker && !snap.source) marker.hidden=true;
+    const patches=commit ? op.buildPatches() : null;
+    if (!commit) op.restore();
+    for (const item of modalEntries) overlays.transform(item);
+    guides.hide();
+    if (hud) {hud.hidden=true;hud.textContent="";}
+    syncControls();
+    if (commit && patches && Object.keys(patches).length) {
+      if (props.current.onEditBatch) props.current.onEditBatch(patches);
+      else for (const [name,patch] of Object.entries(patches)) props.current.onEdit(name,patch);
+    }
+    request();
+  }
+  function pointerLockChange() {
+    if (!modal) return;
+    modal.locked=document.pointerLockElement===canvas;
+    drawModalCursor();
+    request();
   }
 
   function update(p) {
@@ -672,11 +867,12 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
     request();
   }
   function stopInput() {
-    rightDown=false;ctrlDown=false;cancelCtrlShift();fly.clear();resetFlyMotion();press=null;
+    rightDown=false;ctrlDown=false;cancelCtrlShift();cancelMarquee();fly.clear();resetFlyMotion();press=null;
     if (snap.source) {
       snap.cancel();
       syncControls();
     }
+    if (modal) finishModal(false);
     if (drag) {
       const {entry,position,rotation,scale}=drag;
       drag=null;
@@ -700,6 +896,18 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
   }
   function down(event) {
     if (blocked || preview) return;
+    axisAnim.cancel();
+    const rect=canvas.getBoundingClientRect();
+    lastMouse.x=event.clientX-rect.left;
+    lastMouse.y=event.clientY-rect.top;
+    hasMouse=true;
+    if (modal) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (event.button===2) finishModal(false);
+      else if (event.button===0) finishModal(true);
+      return;
+    }
     if (snap.source) {
       event.preventDefault();
       event.stopImmediatePropagation();
@@ -708,14 +916,67 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
       return;
     }
     modifiers(event);
-    if (event.button===2) rightDown=true;
-    if (event.button===0) press={x:event.clientX,y:event.clientY};
+    if (event.button===2) {
+      if (marquee) { cancelMarquee(); press=null; return; }
+      rightDown=true;
+    }
+    if (event.button===0) press={x:event.clientX,y:event.clientY,lx:lastMouse.x,ly:lastMouse.y,shiftKey:event.shiftKey,pointerId:event.pointerId};
   }
   function move(event) {
+    const rect=canvas.getBoundingClientRect();
+    if (modal) {
+      if (document.pointerLockElement===canvas) {
+        modal.locked=true;
+        const dx=event.movementX||0, dy=event.movementY||0;
+        modal.mouse.x+=dx;
+        modal.mouse.y+=dy;
+        const w=Math.max(1,rect.width), h=Math.max(1,rect.height);
+        modal.cursor.x=(((modal.cursor.x+dx)%w)+w)%w;
+        modal.cursor.y=(((modal.cursor.y+dy)%h)+h)%h;
+        drawModalCursor();
+      } else {
+        modal.locked=false;
+        const nx=event.clientX-rect.left, ny=event.clientY-rect.top;
+        lastMouse.x=nx; lastMouse.y=ny; hasMouse=true;
+        modal.mouse.x=nx; modal.mouse.y=ny;
+        modal.cursor.x=nx; modal.cursor.y=ny;
+        drawModalCursor();
+      }
+      const res=modal.op.update(modal.mouse,event.shiftKey);
+      for (const item of modal.entries) overlays.transform(item);
+      guides.show(res.guides,res.pivot,res.guideQuat,Math.max(1000,(camera.far||10000)*0.25));
+      updateModalHud(res);
+      request();
+      return;
+    }
+    const nx=event.clientX-rect.left, ny=event.clientY-rect.top;
+    lastMouse.x=nx;
+    lastMouse.y=ny;
+    hasMouse=true;
     if (snap.dragging && (event.buttons&2)) {stopInput();return;}
     snap.track(event);
     if (snap.source) return;
     modifiers(event);
+    if (marquee && marquee.pointerId===event.pointerId) {
+      marquee.endX=nx;
+      marquee.endY=ny;
+      drawMarquee();
+      return;
+    }
+    if (press && !props.current.placement && !drag && (event.buttons&1) && Math.hypot(event.clientX-press.x,event.clientY-press.y)>4) {
+      marquee={
+        startX:press.lx,
+        startY:press.ly,
+        endX:nx,
+        endY:ny,
+        shiftKey:press.shiftKey,
+        pointerId:press.pointerId
+      };
+      press=null;
+      try { canvas.setPointerCapture?.(marquee.pointerId); } catch {}
+      drawMarquee();
+      return;
+    }
     if (press && Math.hypot(event.clientX-press.x,event.clientY-press.y)>4) press=null;
   }
   function up(event) {
@@ -729,7 +990,36 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
       }
       return;
     }
+    if (marquee && event.button===0 && marquee.pointerId===event.pointerId) {
+      const boxState=marquee;
+      cancelMarquee();
+      if (preview || blocked || props.current.placement) return;
+      const rect=canvas.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      camera.updateMatrixWorld();
+      camera.updateProjectionMatrix();
+      const selRect={
+        minX:Math.min(boxState.startX,boxState.endX),
+        maxX:Math.max(boxState.startX,boxState.endX),
+        minY:Math.min(boxState.startY,boxState.endY),
+        maxY:Math.max(boxState.startY,boxState.endY)
+      };
+      const isCrossing=boxState.endX<boxState.startX;
+      const matched=[];
+      const itemBox=new THREE.Box3();
+      for (const entry of entries.values()) {
+        if (!entry.root.visible || entry.layer?.visible===false || entry.layer?.hierarchyFrozen || entry.instance?.frozen) continue;
+        entry.root.updateWorldMatrix(true,true);
+        itemBox.setFromObject(entry.visual);
+        if (boxMatchesMarquee(itemBox,camera,selRect,rect.width,rect.height,isCrossing)) {
+          matched.push(entry.instance.name);
+        }
+      }
+      props.current.onBoxSelect?.(matched,boxState.shiftKey);
+      return;
+    }
     if (!press || event.button!==0 || drag || preview || blocked) return;
+    const shiftKey=press.shiftKey || event.shiftKey;
     press=null;
     const rect=canvas.getBoundingClientRect();
     if (!rect.width || !rect.height) return;
@@ -748,7 +1038,7 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
     let hit=ray.intersectObjects(roots,true)[0]?.object;
     while (hit && hit.parent!==world) hit=hit.parent;
     const entry=entries.get(hit?.name);
-    p.onSelect(entry?.instance,entry?.layer);
+    p.onSelect(entry?.instance,entry?.layer,shiftKey);
   }
   function keyDown(event) {
     if (hasEditingFocus(event)) return;
@@ -756,8 +1046,29 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
       event.target.closest?.("input,select,textarea,[contenteditable]:not([contenteditable=false]),[role=dialog]") || document.querySelector("dialog[open]")) return;
     ctrlDown=!!event.ctrlKey;
     const key=event.key.toLowerCase();
+    if (modal) {
+      if (key==="escape") {finishModal(false);event.preventDefault();event.stopImmediatePropagation();return;}
+      if (key==="enter") {finishModal(true);event.preventDefault();event.stopImmediatePropagation();return;}
+      if (modal.op.key(key,event.shiftKey)) {
+        const res=modal.op.update(modal.mouse,event.shiftKey);
+        for (const item of modal.entries) overlays.transform(item);
+        guides.show(res.guides,res.pivot,res.guideQuat,Math.max(1000,(camera.far||10000)*0.25));
+        updateModalHud(res);
+        request();
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }
+      return;
+    }
+    if (marquee && key==="escape") {
+      cancelMarquee();
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      return;
+    }
     if (snap.source) {
-      if (key==="escape") stopInput();
+      if (key==="escape") {stopInput();event.preventDefault();event.stopImmediatePropagation();return;}
+      if (snap.key(key)) {event.preventDefault();event.stopImmediatePropagation();return;}
       if (snap.dragging || (!event.ctrlKey && !event.metaKey && ["v","escape","g","r","s","f"].includes(key))) {
         event.preventDefault();event.stopImmediatePropagation();
       }
@@ -782,7 +1093,7 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
           cancelCtrlShift();
           ctrlShiftTimer=window.setTimeout(()=>{
             ctrlShiftTimer=0;
-            if (!dead && active && !blocked && !preview && !snap.source && !drag && ctrlDown) {
+            if (!dead && active && !blocked && !preview && !modal && !snap.source && !drag && ctrlDown) {
               fly.add(flyToken);
               if (!flyTime) flyTime=performance.now();
               request();
@@ -823,7 +1134,10 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
     }
     if (flyName==="s") {
       if (!rightDown && canScaleSelected()) {
-        if (!event.repeat) setMode("scale");
+        if (!event.repeat) {
+          setMode("scale");
+          startModal("s");
+        }
         event.preventDefault();
         event.stopImmediatePropagation();
         return;
@@ -850,9 +1164,13 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
       return;
     }
     if (rightDown || event.repeat) return;
-    if (key==="v" && transform.enabled && selected?.visual.userData.uniqueLocalVertices?.length) {
+    if (key==="v" && selected && !selected.layer?.hierarchyFrozen && !selected.instance?.frozen && !blocked && !preview && selected?.visual.userData.uniqueLocalVertices?.length) {
       press=null;
       transform.axis=null;
+      if (hasMouse) {
+        const rect=canvas.getBoundingClientRect();
+        snap.seedCursor(rect.left+lastMouse.x,rect.top+lastMouse.y);
+      }
       snap.start(selected);
       syncControls();
     } else if (key==="f") {
@@ -860,8 +1178,11 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
       fly.delete("ShiftLeft");
       fly.delete("ShiftRight");
       focus(event.shiftKey);
-    } else if (["g","r"].includes(key)) setMode({g:"translate",r:"rotate"}[key]);
-    else return;
+    } else if (["g","r"].includes(key)) {
+      if (!selectedEntries.some(e=>!e.layer?.hierarchyFrozen && !e.instance?.frozen)) return;
+      setMode({g:"translate",r:"rotate"}[key]);
+      startModal(key);
+    } else return;
     event.preventDefault();
     event.stopImmediatePropagation();
   }
@@ -890,6 +1211,7 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
   }
   function lostCapture() {if (snap.dragging) stopInput();}
   function changed() {
+    if (axisAnim.active && !aligning) axisAnim.cancel();
     if (isOrtho && !aligning) {
       const curDir=ortho.position.clone().sub(orbit.target).normalize();
       if (curDir.lengthSq()>1e-6 && curDir.dot(orthoDir)<0.9999) {
@@ -902,8 +1224,13 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
     if (originSet) saveCamera();
     request();
   }
-  function focus(all=false) {if (!preview) fit(all?null:selected?.visual);}
-  function wheel(event) {if (active) event.preventDefault();}
+  function focus(all=false) {
+    if (preview) return;
+    if (all) { fit(null); return; }
+    if (selectedEntries.length>1) fit(selectedEntries.map(e=>e.visual));
+    else fit(selected?.visual);
+  }
+  function wheel(event) {axisAnim.cancel();if (active) event.preventDefault();}
   transform.addEventListener("dragging-changed",beginDrag);
   transform.addEventListener("objectChange",objectChange);
   transform.addEventListener("change",request);
@@ -918,6 +1245,7 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
   window.addEventListener("keydown",keyDown,true);
   window.addEventListener("keyup",keyUp);
   window.addEventListener("blur",stopInput);
+  document.addEventListener("pointerlockchange",pointerLockChange);
   return {update,focus,alignAxis,toggleOrtho,dispose(){
     dead=true;
     stopInput();
@@ -926,6 +1254,7 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
     window.removeEventListener("keydown",keyDown,true);
     window.removeEventListener("keyup",keyUp);
     window.removeEventListener("blur",stopInput);
+    document.removeEventListener("pointerlockchange",pointerLockChange);
     canvas.removeEventListener("pointerdown",down,true);
     canvas.removeEventListener("mousedown",mouseDown,true);
     canvas.removeEventListener("lostpointercapture",lostCapture);
@@ -941,10 +1270,14 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
     transform.removeEventListener("change",request);
     for (const entry of entries.values()) removeEntry(entry);
     transform.dispose();
-    release(axes);release(highlight);release(grid);
+    for (const helper of highlights.values()) release(helper);
+    highlights.clear();
+    release(axes);release(grid);
     floor?.dispose();
     assets.dispose();
     overlays.dispose();
+    snap.dispose();
+    guides.dispose();
     mappedBoxWire.geometry.dispose();
     mappedBoxWire.material.dispose();
     context.dispose();

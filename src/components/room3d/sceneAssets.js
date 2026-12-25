@@ -22,9 +22,10 @@ export function makeFloor(width,height) {
   let last = [], previousRevision, previousTiles;
   function update({floorLayers,tilesets,image,revision,abgrToCss},show) {
     plane.visible=!!show;
+    if (!show) return;
     const layers = floorLayers.filter(l=>l.resourceType==="GMRBackgroundLayer" || l.resourceType==="GMRTileLayer");
-    if (show && (revision!==previousRevision || previousTiles!==tilesets || last.length!==layers.length ||
-        layers.some((layer,i)=>layer!==last[i]))) {
+    if (revision!==previousRevision || previousTiles!==tilesets || last.length!==layers.length ||
+        layers.some((layer,i)=>layer!==last[i])) {
       last=layers; previousRevision=revision; previousTiles=tilesets;
       const ctx=canvas.getContext("2d");
       ctx.setTransform(canvas.width/width,0,0,canvas.height/height,0,0);
@@ -36,9 +37,9 @@ export function makeFloor(width,height) {
       for (const layer of layers) drawFloorLayer(ctx,layer,props);
       texture.needsUpdate=true;
     }
-    if (!!material.map!==show) {
-      material.map=show?texture:null;
-      material.color.set(show?0xffffff:0x383f46);
+    if (!material.map) {
+      material.map=texture;
+      material.color.set(0xffffff);
       material.needsUpdate=true;
     }
   }
@@ -134,19 +135,27 @@ export function sceneAssets(draw,report) {
       return mesh;
     };
     if (!model) {
-      if (!wireframe && spriteName) {
-        const version=versions.get(spriteName)??0;
-        const matKey=spriteName+":"+version;
-        let material=spriteMaterials.get(matKey);
-        if (!material) {
-          const map=spriteTexture(spriteTextures,spriteName,0,false,version,draw,report).texture;
-          material=new THREE.MeshLambertMaterial({map,side:THREE.DoubleSide,alphaTest:0.01});
-          spriteMaterials.set(matKey,material);
-        }
-        root.add(applyBox(new THREE.Mesh(unitBoxGeo,material)));
-      } else {
-        root.add(applyBox(placeholder.clone()));
-      }
+      const boxMesh = !wireframe && spriteName
+        ? (() => {
+            const version=versions.get(spriteName)??0;
+            const matKey=spriteName+":"+version;
+            let material=spriteMaterials.get(matKey);
+            if (!material) {
+              const map=spriteTexture(spriteTextures,spriteName,0,false,version,draw,report).texture;
+              material=new THREE.MeshLambertMaterial({map,side:THREE.DoubleSide,alphaTest:0.01});
+              spriteMaterials.set(matKey,material);
+            }
+            return applyBox(new THREE.Mesh(unitBoxGeo,material));
+          })()
+        : applyBox(placeholder.clone());
+      root.add(boxMesh);
+      const w=boxInfo?.w??32, h=boxInfo?.h??32, d=boxInfo?.d??32;
+      const cx=boxInfo?.cx??0, cy=boxInfo?.cy??0, cz=boxInfo?.cz??0;
+      const hx=w*0.5, hy=h*0.5, hz=d*0.5;
+      root.userData.uniqueLocalVertices=new Float32Array([
+        cx-hx,cy-hy,cz-hz, cx+hx,cy-hy,cz-hz, cx-hx,cy+hy,cz-hz, cx+hx,cy+hy,cz-hz,
+        cx-hx,cy-hy,cz+hz, cx+hx,cy-hy,cz+hz, cx-hx,cy+hy,cz+hz, cx+hx,cy+hy,cz+hz
+      ]);
       return;
     }
     root.add(applyBox(placeholder.clone()));
