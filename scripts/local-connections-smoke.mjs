@@ -7,7 +7,7 @@ import { EventEmitter } from "node:events";
 import { monitorGame, subscribeProject, pollVisible, backgroundJson } from "../src/utils/localConnections.js";
 import { geminiConnection, callGeminiGenerateContent } from "../project/geminiClient.js";
 import { compactAgent, registerAgent, runAgent } from "../project/projectAgent.js";
-import { TURN_TIMEOUT_MS } from "../project/agentConfig.js";
+import { TURN_TIMEOUT_MS, normalizeGeminiCodeModel } from "../project/agentConfig.js";
 import { registry } from "../project/mcpTools/index.js";
 import { chatWindow, contextHistory } from "../project/agentContext.js";
 
@@ -38,22 +38,26 @@ test("Helium fixes autocomplete at MINIMAL and preserves manual reasoning on bot
       }
     }
   }
-  for (const connection of [{ apiKey: "test" }, { authorization: "Bearer mock" }]) {
-    let request;
-    await callGeminiGenerateContent({
-      ...connection, feature: "script_agent", model: "gemini-3.1-flash-lite", systemPrompt: "test", userPrompt: "test",
-      generationConfig: { thinkingConfig: { thinkingLevel: "LOW" } },
-      fetchImpl: async (url, options) => {
-        request = { url, body: JSON.parse(options.body) };
-        return Response.json({});
+  for (const model of ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite", "gemini-helium"]) {
+    for (const connection of [{ apiKey: "test" }, { authorization: "Bearer mock" }]) {
+      let request;
+      await callGeminiGenerateContent({
+        ...connection, feature: "script_agent", model, systemPrompt: "test", userPrompt: "test",
+        generationConfig: { thinkingConfig: { thinkingLevel: "LOW" } },
+        fetchImpl: async (url, options) => {
+          request = { url, body: JSON.parse(options.body) };
+          return Response.json({});
+        }
+      });
+      if (connection.authorization) {
+        assert.equal(request.body.model, model);
+      } else {
+        assert.equal(request.url, `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`);
       }
-    });
-    if (connection.authorization) {
-      assert.equal(request.body.model, "gemini-3.1-flash-lite");
-    } else {
-      assert.equal(request.url, "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:generateContent");
     }
   }
+  assert.equal(normalizeGeminiCodeModel("gemini-3.8-flash"), "gemini-helium");
+  assert.equal(normalizeGeminiCodeModel("mai-code-2-flash"), "gemini-helium");
 });
 
 test("3D height axis agrees across primitives, editing, import and compiled data", async () => {

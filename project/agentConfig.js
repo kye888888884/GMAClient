@@ -1,8 +1,10 @@
 export const GEMINI_CODE_MODEL = "gemini-helium";
+export const GEMINI_FLASH_LITE_35_MODEL = "gemini-3.5-flash-lite";
 export const GEMINI_FLASH_LITE_MODEL = "gemini-3.1-flash-lite";
 export const GEMINI_CODE_MODELS = [
-  { id: GEMINI_FLASH_LITE_MODEL, description: "쉬운 작업에 좋아요" },
-  { id: GEMINI_CODE_MODEL, description: "복잡한 작업에 좋아요" }
+  { id: GEMINI_FLASH_LITE_MODEL, description: "가장 쉬운 작업" },
+  { id: GEMINI_FLASH_LITE_35_MODEL, description: "쉬운 작업" },
+  { id: GEMINI_CODE_MODEL, description: "어려운 작업" }
 ];
 const ALLOWED_GEMINI_CODE_MODELS = new Set(GEMINI_CODE_MODELS.map((item) => item.id));
 
