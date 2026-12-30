@@ -72,6 +72,8 @@
 .m3-hud:is([data-mode=i],[data-mode=b]):not(:empty)::after {content:"    Enter 확정 · Esc 취소"}
 .m3-hud[data-mode=notice]:not(:empty) {border-left-color:#50b77a;color:#b8f5cf;font-family:sans-serif}
 .m3-hud[data-mode=notice]:not(:empty)::after {content:none}
+.m3-hud[data-mode=snap]:not(:empty) {border-left-color:#28f5e3;color:#ffdf85;font-family:sans-serif}
+.m3-hud[data-mode=snap]:not(:empty)::after {content:none}
 .m3-menu {
   position:absolute;z-index:12;min-width:228px;max-width:280px;padding:6px;
   display:flex;flex-direction:column;gap:2px;
@@ -97,6 +99,7 @@
 .m3-canvas,.m3-canvas canvas {position:absolute;inset:0;width:100%;height:100%;display:block}
 .m3-canvas p,.m3-axes {position:absolute;z-index:1;pointer-events:none;left:12px}
 .m3-marquee {position:absolute;z-index:6;pointer-events:none;box-sizing:border-box}
+.m3-snap-marker {position:absolute;z-index:8;pointer-events:none;left:0;top:0;width:12px;height:12px;border-radius:2px;border:2px solid #fff;box-shadow:0 0 0 2px #15191d;box-sizing:border-box}
 .m3-axes {bottom:10px;word-spacing:5px;font-family:monospace}
 .m3-canvas p {top:12px;color:#ffbc98}
 .m3-empty {position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);display:grid;justify-items:center;gap:8px;text-align:center;width:min(90%,340px);padding:22px 12px;background:#232628ef;border:1px solid var(--border);border-radius:6px}

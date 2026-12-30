@@ -18,6 +18,7 @@ import {
 import { createCage, beginPreview, pick, pickMarquee } from "./meshOverlay.js";
 import { axes, createTransform, transformedParts, transformTarget, vertexIds } from "./transform.js";
 import { extrusionNormal, topologyPreview } from "./topologyPreview.js";
+import { createPartVertexSnap } from "./partVertexSnap.js";
 
 function guides(scene) {
   const lines={};
@@ -49,7 +50,7 @@ function guides(scene) {
   };
 }
 
-export function bindModelControls(view,editor,hud,toolRef,spaceRef,setMenu,marqueeEl) {
+export function bindModelControls(view,editor,hud,toolRef,spaceRef,setMenu,marqueeEl,snapMarkerEl) {
   const {model,selection,part,setSelection,change}=editor;
   const {scene,canvas,controls,objects,request}=view;
   const {parts}=model;
@@ -61,6 +62,7 @@ export function bindModelControls(view,editor,hud,toolRef,spaceRef,setMenu,marqu
   const cage=cages.get(part);
   const guide=guides(scene);
   const mouse=view.mouse;
+  const snap=!editing ? createPartVertexSnap({view,parts,selection,objects,cages,hud,marker:snapMarkerEl,guide,spaceRef,request}) : null;
   let modal=null, press=null, rightPress=null, marquee=null;
   function hideMarquee() {
     if (marqueeEl) marqueeEl.hidden=true;
@@ -245,6 +247,7 @@ export function bindModelControls(view,editor,hud,toolRef,spaceRef,setMenu,marqu
     }
   }
   function renderPreview() {
+    snap?.draw();
     if (!modal?.dirty) return;
     modal.dirty=false;
     const result=modal.preview.update(modal.delta);
@@ -339,6 +342,16 @@ export function bindModelControls(view,editor,hud,toolRef,spaceRef,setMenu,marqu
       if (modal && ["z","y","s"].includes(key)) finish();
       return;
     }
+    if (snap?.active) {
+      if (key==="escape") snap.cancel();
+      else if (snap.key(key)) { /* axis lock toggled */ }
+      else if (snap.dragging || (!ctrl && !event.altKey && ["v","g","r","s"].includes(key))) {
+        /* swallow transform keys while snapping */
+      } else return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      return;
+    }
     if (modal) {
       if (key==="escape" || key==="enter") finish(key==="enter");
       else if (!event.repeat || key==="backspace" || /^[0-9]$/.test(key)) {
@@ -349,6 +362,14 @@ export function bindModelControls(view,editor,hud,toolRef,spaceRef,setMenu,marqu
       cancelMarquee();
     } else if (event.repeat) return;
     else if (key==="tab") { setMenu?.(null); editor.mode(!editing); }
+    else if (key==="v" && !editing && snap) {
+      const rect=canvas.getBoundingClientRect();
+      clearNotice();
+      press=null;
+      rightPress=null;
+      cancelMarquee();
+      if (!snap.start(rect.left+mouse.x,rect.top+mouse.y)) return;
+    }
     else if (key==="a" && event.shiftKey && editing) runEditAction("add_vertex");
     else if (key==="a") all();
     else if (editing && /^[123]$/.test(key)) {
@@ -370,8 +391,20 @@ export function bindModelControls(view,editor,hud,toolRef,spaceRef,setMenu,marqu
     mouse.y=event.clientY-rect.top;
     return rect;
   }
+  function keyup(event) {
+    if (!snap?.active) return;
+    const key=event.code?.startsWith("Key") ? event.code.slice(3).toLowerCase() : event.key.toLowerCase();
+    if (key==="v") snap.release();
+  }
   function down(event) {
-    if (event.target!==canvas) {finish();return;}
+    if (event.target!==canvas) {finish();snap?.cancel();return;}
+    if (snap?.active) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (event.button===2) snap.cancel();
+      else if (event.button===0 && !snap.dragging) snap.begin(event);
+      return;
+    }
     if (modal) {
       event.preventDefault();
       event.stopImmediatePropagation();
@@ -391,6 +424,12 @@ export function bindModelControls(view,editor,hud,toolRef,spaceRef,setMenu,marqu
     }
   }
   function move(event) {
+    if (snap?.active) {
+      pointer(event);
+      if (snap.dragging && (event.buttons&2)) { snap.cancel(); return; }
+      snap.track(event);
+      return;
+    }
     if (!modal && !marquee && event.target!==canvas) return;
     pointer(event);
     if (marquee && marquee.pointerId===event.pointerId) {
@@ -418,6 +457,13 @@ export function bindModelControls(view,editor,hud,toolRef,spaceRef,setMenu,marqu
     if (modal) refresh();
   }
   function up(event) {
+    if (snap?.active) {
+      if (event.button===0 && snap.dragging) {
+        const next=snap.finish(event);
+        if (next) change({parts:next});
+      }
+      return;
+    }
     if (marquee && event.button===0 && marquee.pointerId===event.pointerId) {
       const boxState=marquee;
       const rect=pointer(event);
@@ -455,7 +501,11 @@ export function bindModelControls(view,editor,hud,toolRef,spaceRef,setMenu,marqu
     const rect=pointer(event);
     choose(pick(view.camera,objects,cage,selection,mouse,rect),event.shiftKey);
   }
-  function cancel() {press=null;rightPress=null;cancelMarquee();finish();}
+  function mousedown(event) {
+    if (event.button===2 && snap?.dragging) { event.preventDefault(); snap.cancel(); }
+  }
+  function cancel() {press=null;rightPress=null;cancelMarquee();snap?.cancel();finish();}
+  function lostCapture() {cancelMarquee(); if (snap?.dragging) snap.cancel();}
   function wheel(event) {
     if (modal?.mode!=="b") return;
     event.preventDefault();
@@ -465,16 +515,19 @@ export function bindModelControls(view,editor,hud,toolRef,spaceRef,setMenu,marqu
   }
   toolRef.current=runEditAction;
   canvas.addEventListener("wheel",wheel,{capture:true,passive:false});
-  canvas.addEventListener("lostpointercapture",cancelMarquee);
-  const listeners={keydown,pointerdown:down,pointermove:move,pointerup:up,pointercancel:cancel,blur:cancel};
+  canvas.addEventListener("mousedown",mousedown,true);
+  canvas.addEventListener("lostpointercapture",lostCapture);
+  const listeners={keydown,keyup,pointerdown:down,pointermove:move,pointerup:up,pointercancel:cancel,blur:cancel};
   for (const [type,fn] of Object.entries(listeners)) window.addEventListener(type,fn,type!=="blur");
   request();
   return ()=>{
     toolRef.current=null;
     canvas.removeEventListener("wheel",wheel,true);
-    canvas.removeEventListener("lostpointercapture",cancelMarquee);
+    canvas.removeEventListener("mousedown",mousedown,true);
+    canvas.removeEventListener("lostpointercapture",lostCapture);
     for (const [type,fn] of Object.entries(listeners)) window.removeEventListener(type,fn,type!=="blur");
     cancel();
+    snap?.dispose();
     view.beforeDraw=null;
     guide.dispose();
     cages.forEach(c=>c.dispose());

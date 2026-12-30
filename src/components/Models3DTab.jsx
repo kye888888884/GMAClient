@@ -226,7 +226,7 @@ export default function Models3DTab({active,flushRef,openRequest}) {
               <strong>{editing ? kind+" · "+items.length : "Object · "+objects.length}</strong>
               <span>{editing
                 ? "Tab 모드 · 1/2/3 요소 · F 선/면 · Ctrl+우클릭 정점추가 · J 분할 · M 합치기 · Del 즉시삭제 · X 메뉴 · Ctrl+X 디졸브 · E/I/B · G/R/S"
-                : "Tab 모드 · A 전체 · G 이동 · R 회전 · S 크기 (축 두 번: Global↔Local)"}</span>
+                : "Tab 모드 · A 전체 · G 이동 · R 회전 · S 크기 · V 정점 스냅 (축 두 번: Global↔Local)"}</span>
             </div>}
             {!model && <div className="m3-empty">
               <Box size={32}/><strong>모델을 선택하거나 파일을 놓으세요</strong>

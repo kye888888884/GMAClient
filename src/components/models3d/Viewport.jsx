@@ -270,7 +270,7 @@ function createView(host,zUp,gizmoRef,onProjection) {
 export default function Viewport({ active, meshes, name, materials, options, resetRef, spriteVersions, editor, toolRef, space="world", controlsPaused=false }) {
   const zUp=editor.runtime?.upAxis==="+Z";
   const host = useRef(null), instance = useRef(null), last = useRef(null);
-  const hud = useRef(null), gizmo = useRef(null), marquee = useRef(null), spaceRef = useRef(space);
+  const hud = useRef(null), gizmo = useRef(null), marquee = useRef(null), snapMarker = useRef(null), spaceRef = useRef(space);
   spaceRef.current = space;
   const [error,setError] = useState("");
   const [projection,setProjection] = useState({ ortho:false, axis:null });
@@ -353,7 +353,7 @@ export default function Viewport({ active, meshes, name, materials, options, res
   useLayoutEffect(()=>{
     if (!editor.selection?.editing) setMenu(null);
     if (!instance.current || !active || controlsPaused || editor.busy || editor.model?.mode!=="block") { setMenu(null); return; }
-    return bindModelControls(instance.current,editor,hud.current,toolRef,spaceRef,setMenu,marquee.current);
+    return bindModelControls(instance.current,editor,hud.current,toolRef,spaceRef,setMenu,marquee.current,snapMarker.current);
   },[zUp,active,controlsPaused,editor.busy,editor.model,editor.selection,meshes,options,spriteVersions,toolRef]);
   return <div className="m3-canvas" ref={host}>
     <AxisGizmo
@@ -371,6 +371,7 @@ export default function Viewport({ active, meshes, name, materials, options, res
     />
     {error && <p role="alert">{error}</p>}
     <div className="m3-marquee" ref={marquee} hidden/>
+    <div className="m3-snap-marker" ref={snapMarker} hidden/>
     <output className="m3-hud" ref={hud}/>
     <span className="m3-axes"><b style={{color:"#ff7777"}}>+X</b> <b style={{color:"#6fdb95"}}>{zUp?"−Y Front":"−Y Up"}</b> <b style={{color:"#76abff"}}>{zUp?"+Z Up":"−Z Front"}</b></span>
   </div>;
