@@ -82,16 +82,18 @@ export function createModalTransform({ entries, entry, mode, space, camera, worl
   const initialVec = new THREE.Vector2(startMouse.x - pivotPx.x, pivotPx.y - startMouse.y);
   const initialDist = Math.max(8, initialVec.length());
 
-  const invWorldQuat = new THREE.Quaternion();
-  world.getWorldQuaternion(invWorldQuat).invert();
   const worldRight = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 0).normalize();
   const worldUp = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 1).normalize();
   const viewNormal = new THREE.Vector3();
   camera.getWorldDirection(viewNormal).negate();
 
   // Convert camera basis into GM room space (world's local space).
-  const worldScaleSign = world.scale.y < 0 ? -1 : 1;
-  const toGmDir = (v) => new THREE.Vector3(v.x, v.y * worldScaleSign, v.z).applyQuaternion(invWorldQuat).normalize();
+  // Avoid getWorldQuaternion(): Matrix4.decompose() folds a negative determinant into scale.x,
+  // returning a spurious 180° Z rotation for Z-up's scale.y = -1 reflection.
+  world.updateMatrixWorld();
+  const invWorldMat = world.matrixWorld.clone().invert();
+  const worldScaleSign = world.matrixWorld.determinant() < 0 ? -1 : 1;
+  const toGmDir = (v) => v.clone().transformDirection(invWorldMat);
   const camRightGm = toGmDir(worldRight);
   const camUpGm = toGmDir(worldUp);
   const camViewGm = toGmDir(viewNormal);
