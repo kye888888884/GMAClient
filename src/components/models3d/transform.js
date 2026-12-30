@@ -7,7 +7,7 @@ export const axes = {x:vec().setX(1),y:vec().setY(1),z:vec().setZ(1)};
 export function vertexIds(mesh,{kind,items}) {
   if (kind==="Vertex") return new Set(items);
   const groups = kind==="Face" ? mesh.faces.map(f=>f.indices) : meshEdges(mesh);
-  return new Set(items.flatMap(id=>groups[id]));
+  return new Set(items.flatMap(id=>groups[id] ?? []));
 }
 
 // Keep the pivot and original coordinates fixed for the whole modal operation.

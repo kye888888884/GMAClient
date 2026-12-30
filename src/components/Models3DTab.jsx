@@ -190,22 +190,43 @@ export default function Models3DTab({active,flushRef,openRequest}) {
                   <small>{k.toUpperCase()}</small>{title}
                 </button>)}
             </div>}
+            {editing && <div className="m3-segment" role="group" aria-label="정점·선·면 추가 및 분할">
+              <button disabled={busy} title="정점 추가 (Shift+A · 뷰포트에서 Ctrl+우클릭으로 커서 위치에 추가)"
+                onClick={()=>toolRef.current?.("add_vertex")}><small>+V</small>정점</button>
+              <button disabled={busy || !items.length}
+                title="선/면 생성 (F) · 정점 2개=선, 3개+=면, 1선=주변 채우기, 면 2개+=합치기"
+                onClick={()=>toolRef.current?.("make_edge_face")}><small>F</small>선/면</button>
+              <button disabled={busy || !items.length}
+                title="정점 연결(면 분할) / 선 세분화 (J)"
+                onClick={()=>toolRef.current?.("connect_or_subdivide")}><small>J</small>분할</button>
+            </div>}
+            {editing && <div className="m3-segment" role="group" aria-label="합치기·디졸브·삭제">
+              <button disabled={busy} title="정점 합치기 메뉴 (M · 중앙/첫점/끝점/축소/거리)"
+                onClick={()=>toolRef.current?.("open_merge_menu",{anchor:"toolbar"})}><small>M</small>합치기</button>
+              <button disabled={busy || !items.length}
+                title="선택 요소 디졸브 (Ctrl+X · 정점/선/면 합치기)"
+                onClick={()=>toolRef.current?.("dissolve_context")}><small>^X</small>디졸브</button>
+              <button disabled={busy} title="삭제 및 디졸브 메뉴 (X) · Delete: 현재 요소(점/선만/면만) 즉시 삭제"
+                onClick={()=>toolRef.current?.("open_delete_menu",{anchor:"toolbar"})}><small>X</small>삭제</button>
+            </div>}
             {block && <button
               type="button"
               aria-pressed={space==="local"}
               title={space==="local" ? "로컬 축 기준 (클릭 시 글로벌 전환 · 변환 중 축 키 두 번으로 전환)" : "글로벌 축 기준 (클릭 시 로컬 전환 · 변환 중 축 키 두 번으로 전환)"}
               onClick={toggleSpace}
             ><Globe/> {space==="local" ? "Local" : "Global"}</button>}
-            <button title="카메라 리셋 (F)" onClick={()=>resetRef.current?.()}><Focus/> F</button>
+            <button title={editing ? "카메라 리셋 (선택 없을 때 F)" : "카메라 리셋 (F)"} onClick={()=>resetRef.current?.()}><Focus/> F</button>
             <button title="UV Map 에디터 열기" aria-pressed={uvOpen} disabled={!model} onClick={()=>setUvOpen(true)}><LayoutGrid/> UV Map</button>
             {Object.entries(switches).map(([key,label])=><button key={key} aria-pressed={options[key]}
               onClick={()=>setOptions({...options,[key]:!options[key]})}>{key==="lit" && !options.lit?"Unlit":label}</button>)}
           </div>
           <div className="m3-stage">
-            <Viewport {...{active,meshes,resetRef,options,editor,toolRef,space}} name={model?.name} materials={model?.materials ?? empty} spriteVersions={sprites}/>
+            <Viewport {...{active,meshes,resetRef,options,editor,toolRef,space}} controlsPaused={uvOpen} name={model?.name} materials={model?.materials ?? empty} spriteVersions={sprites}/>
             {block && <div className="m3-context">
               <strong>{editing ? kind+" · "+items.length : "Object · "+objects.length}</strong>
-              <span>Tab 모드 · A 전체 · G 이동 · R 회전 · S 크기 (축 두 번: Global↔Local)</span>
+              <span>{editing
+                ? "Tab 모드 · 1/2/3 요소 · F 선/면 · Ctrl+우클릭 정점추가 · J 분할 · M 합치기 · Del 즉시삭제 · X 메뉴 · Ctrl+X 디졸브 · E/I/B · G/R/S"
+                : "Tab 모드 · A 전체 · G 이동 · R 회전 · S 크기 (축 두 번: Global↔Local)"}</span>
             </div>}
             {!model && <div className="m3-empty">
               <Box size={32}/><strong>모델을 선택하거나 파일을 놓으세요</strong>
@@ -215,7 +236,7 @@ export default function Models3DTab({active,flushRef,openRequest}) {
             </div>}
           </div>
           <footer>{(vertices/3).toLocaleString()} tris · {vertices.toLocaleString()} verts · {meshes.length} submeshes
-            <span>{block && "좌클릭 선택 · Shift 다중 · "}휠클릭 회전 · Shift+휠 / 우클릭 이동 · 휠 줌</span></footer>
+            <span>{block && (editing ? "드래그 영역 선택(우하: 포함 / 좌상: 걸침) · Shift 다중 · " : "좌클릭 선택 · Shift 다중 · ")}휠클릭 회전 · Shift+휠 / 우클릭 이동 · 휠 줌</span></footer>
         </section>
         {inspector && <>
           <Resize side="right" width={right} change={setRight}/>
@@ -239,6 +260,9 @@ export default function Models3DTab({active,flushRef,openRequest}) {
       partIndex={editor.part}
       onSelectPart={editor.setPart}
       onChange={editor.change}
+      onUndo={()=>editor.history(false)}
+      onRedo={()=>editor.history(true)}
+      onSave={()=>editor.flush()}
       uploadTexture={editor.uploadTexture}
     />
     <dialog ref={dialog} onClose={()=>setDraft({})} onCancel={e=>{if(busy)e.preventDefault();}}>

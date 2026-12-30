@@ -205,8 +205,10 @@ export default function useModels(active,flushRef,resetRef) {
     flushRef.current = leave;
     function key(event) {
       if (hasEditingFocus(event)) return;
-      if (event.defaultPrevented || document.querySelector("dialog[open]") || event.target.closest?.("[role=dialog]")) return;
-      const key = event.key.toLowerCase();
+      if (event.defaultPrevented ||
+          document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]') ||
+          event.target.closest?.("[role=dialog]")) return;
+      const key = event.code?.startsWith("Key") ? event.code.slice(3).toLowerCase() : event.key.toLowerCase();
       const ctrl = event.ctrlKey || event.metaKey;
       if (key === "s" && ctrl) {
         event.preventDefault();

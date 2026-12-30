@@ -6,6 +6,7 @@ import { VertexNormalsHelper } from "three/addons/helpers/VertexNormalsHelper.js
 import { boundsOf, mapping } from "./geometry";
 import { spriteTexture } from "./spriteTextures";
 import { bindModelControls } from "./modelControls";
+import MeshActionMenu from "./MeshActionMenu";
 import { displayPoint, gmSpace } from "./gmSpace";
 import { bindViewportNavigation } from "./viewportNavigation";
 import AxisGizmo, { createAxisTransition, OPPOSITE_AXIS } from "../room3d/AxisGizmo";
@@ -266,13 +267,14 @@ function createView(host,zUp,gizmoRef,onProjection) {
   return view;
 }
 
-export default function Viewport({ active, meshes, name, materials, options, resetRef, spriteVersions, editor, toolRef, space="world" }) {
+export default function Viewport({ active, meshes, name, materials, options, resetRef, spriteVersions, editor, toolRef, space="world", controlsPaused=false }) {
   const zUp=editor.runtime?.upAxis==="+Z";
   const host = useRef(null), instance = useRef(null), last = useRef(null);
-  const hud = useRef(null), gizmo = useRef(null), spaceRef = useRef(space);
+  const hud = useRef(null), gizmo = useRef(null), marquee = useRef(null), spaceRef = useRef(space);
   spaceRef.current = space;
   const [error,setError] = useState("");
   const [projection,setProjection] = useState({ ortho:false, axis:null });
+  const [menu,setMenu] = useState(null);
   useLayoutEffect(() => {
     setProjection({ ortho:false, axis:null });
     try {
@@ -349,9 +351,10 @@ export default function Viewport({ active, meshes, name, materials, options, res
     };
   }, [zUp,meshes,materials,options,name,spriteVersions]);
   useLayoutEffect(()=>{
-    if (!instance.current || !active || editor.busy || editor.model?.mode!=="block") return;
-    return bindModelControls(instance.current,editor,hud.current,toolRef,spaceRef);
-  },[zUp,active,editor.busy,editor.model,editor.selection,meshes,options,spriteVersions,toolRef]);
+    if (!editor.selection?.editing) setMenu(null);
+    if (!instance.current || !active || controlsPaused || editor.busy || editor.model?.mode!=="block") { setMenu(null); return; }
+    return bindModelControls(instance.current,editor,hud.current,toolRef,spaceRef,setMenu,marquee.current);
+  },[zUp,active,controlsPaused,editor.busy,editor.model,editor.selection,meshes,options,spriteVersions,toolRef]);
   return <div className="m3-canvas" ref={host}>
     <AxisGizmo
       ref={gizmo}
@@ -360,7 +363,14 @@ export default function Viewport({ active, meshes, name, materials, options, res
       onSelectAxis={(axis)=>instance.current?.alignAxis(axis)}
       onToggleOrtho={()=>instance.current?.toggleOrtho()}
     />
+    <MeshActionMenu
+      menu={menu}
+      selection={editor.selection}
+      onClose={()=>setMenu(null)}
+      onAction={(type,payload)=>{ setMenu(null); toolRef.current?.(type,payload); }}
+    />
     {error && <p role="alert">{error}</p>}
+    <div className="m3-marquee" ref={marquee} hidden/>
     <output className="m3-hud" ref={hud}/>
     <span className="m3-axes"><b style={{color:"#ff7777"}}>+X</b> <b style={{color:"#6fdb95"}}>{zUp?"−Y Front":"−Y Up"}</b> <b style={{color:"#76abff"}}>{zUp?"+Z Up":"−Z Front"}</b></span>
   </div>;

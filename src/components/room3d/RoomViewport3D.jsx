@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import { Focus, Frame, Globe, Camera, Layers, Box } from "lucide-react";
+import { Focus, Frame, Globe, Camera, Layers, Box, Navigation } from "lucide-react";
 import { createScene } from "./createScene";
 import { isCamera } from "./instances";
 import AxisGizmo from "./AxisGizmo";
@@ -18,6 +18,15 @@ export default function RoomViewport3D(props) {
   const [reference,setReference]=useState(true);
   const [wireframe,setWireframe]=useState(false);
   const [colliders,setColliders]=useState(false);
+  const [easyMove,setEasyMove]=useState(()=>{
+    try { return localStorage.getItem("gma_room3d_easy_move")==="1"; }
+    catch { return false; }
+  });
+  const toggleEasyMove = () => setEasyMove(prev => {
+    const next = !prev;
+    try { localStorage.setItem("gma_room3d_easy_move", next ? "1" : "0"); } catch {}
+    return next;
+  });
   const plane=props.draft.floorPlane;
   const zUp=props.draft.upAxis==="+Z";
   const [showCamera,setShowCamera]=useState(false);
@@ -37,7 +46,7 @@ export default function RoomViewport3D(props) {
   }
   const selectedCamera=selectedInstances.length>0 && selectedInstances.every(isCamera);
   const activeMode=selectedCamera && mode==="scale" ? "translate" : mode;
-  current.current={...props,mode:activeMode,space,reference,colliders,wireframe,preview};
+  current.current={...props,mode:activeMode,space,reference,colliders,wireframe,preview,easyMove};
   useLayoutEffect(()=>{
     setProjection({ortho:false,axis:null});
     try {
@@ -68,6 +77,11 @@ export default function RoomViewport3D(props) {
         title="와이어프레임으로 표시"><Frame size={13}/>Wireframe</button>
       <button type="button" className={button} aria-pressed={colliders} onClick={()=>setColliders(!colliders)}
         title="충돌 범위 표시 · 초록 AABB / 청록 Mesh"><Box size={13}/>Colliders</button>
+      <button type="button" className={button} aria-pressed={easyMove} disabled={preview}
+        title={easyMove ? "편한 이동 켜짐 · WASD/Space/Shift(Ctrl 10배) 이동 (클릭 시 기존 마우스 이동으로 전환)" : "편한 이동 꺼짐 · 기존 마우스 이동 (클릭 시 WASD/Space/Shift 이동 켜기)"}
+        onClick={toggleEasyMove}>
+        <Navigation size={13}/>편한 이동
+      </button>
       <button type="button" className={button} aria-pressed={preview} disabled={!available} onClick={()=>setShowCamera(!preview)}
         title={available?"선택한 카메라 또는 첫 자동 적용 카메라":"3D 카메라를 먼저 배치하세요"}><Camera size={13}/>Camera Preview</button>
     </header>
@@ -93,7 +107,8 @@ export default function RoomViewport3D(props) {
     </div>}
     <div className="pointer-events-none absolute inset-x-2 bottom-2 flex justify-center text-[10px] text-[#c7d0d7]">
       <span className="rounded bg-[#15191dd9] px-2 py-1">{error || (preview?"Camera Preview":props.placement?
-        (props.placement.model || props.placement.object || "3D Camera")+" · "+plane+" 클릭 배치 · Esc 해제":"드래그 선택(우하: 포함 / 좌상: 걸침) · Shift+클릭 다중 · G/R/S 변환 · V 정점 스냅 · WASD/Space/Shift 이동(Ctrl 10배)")}</span>
+        (props.placement.model || props.placement.object || "3D Camera")+" · "+plane+" 클릭 배치 · Esc 해제":
+        "드래그 선택(우하: 포함 / 좌상: 걸침) · Shift+클릭 다중 · G/R/S 변환 · V 정점 스냅 · "+(easyMove?"WASD/Space/Shift 이동(Ctrl 10배)":"휠클릭 회전 · 우클릭/Shift+휠 이동"))}</span>
     </div>
   </section>;
 }

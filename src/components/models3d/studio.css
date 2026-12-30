@@ -70,11 +70,33 @@
 .m3-hud:not(:empty)::after {content:"    X/Y/Z 축 · Shift 평면 · Enter 확정 · Esc 취소";font:11px sans-serif;color:#dee2e5}
 .m3-hud[data-mode=e]:not(:empty)::after {content:"    N 법선/자유 · X/Y/Z 축 · Shift 평면 · Enter 확정 · Esc 취소"}
 .m3-hud:is([data-mode=i],[data-mode=b]):not(:empty)::after {content:"    Enter 확정 · Esc 취소"}
+.m3-hud[data-mode=notice]:not(:empty) {border-left-color:#50b77a;color:#b8f5cf;font-family:sans-serif}
+.m3-hud[data-mode=notice]:not(:empty)::after {content:none}
+.m3-menu {
+  position:absolute;z-index:12;min-width:228px;max-width:280px;padding:6px;
+  display:flex;flex-direction:column;gap:2px;
+  background:#222529f5;border:1px solid #4e5259;border-radius:6px;
+  box-shadow:0 12px 32px #000a;backdrop-filter:blur(4px);
+}
+.m3-menu-head {padding:3px 7px 4px;font-size:10px;font-weight:600;letter-spacing:.03em;color:#9ea3aa;text-transform:uppercase}
+.m3-menu-sep {height:1px;margin:4px 2px;background:#3a3d42}
+.m3-menu .m3-menu-item {
+  width:100%;min-height:26px;padding:4px 8px;border:0;border-radius:4px;
+  background:transparent;color:#e5e8ec;font-size:12px;
+  justify-content:space-between;gap:10px;text-align:left;
+}
+.m3-menu .m3-menu-item:hover:not(:disabled) {background:#353a41;color:#fff}
+.m3-menu .m3-menu-item.is-danger:hover:not(:disabled) {background:#522a27;color:#ffd0c8}
+.m3-menu .m3-menu-item small {font-size:10px;color:#8e949d;font-family:monospace}
+.m3-menu-row {display:flex;align-items:center;gap:5px;padding-right:4px}
+.m3-menu-row .m3-menu-item {width:auto}
+.m3-menu .m3-menu-num {width:56px;min-height:24px;padding:2px 5px;font-size:11px;text-align:right;flex:none}
 .m3-canvas:has(.m3-hud:not(:empty)) + .m3-context {display:none}
 .m3-canvas canvas:focus {outline:none}
 .m3-stage {flex:1;position:relative;min-height:0;background:radial-gradient(ellipse at 50% 40%,#2c3035,#17191d)}
 .m3-canvas,.m3-canvas canvas {position:absolute;inset:0;width:100%;height:100%;display:block}
 .m3-canvas p,.m3-axes {position:absolute;z-index:1;pointer-events:none;left:12px}
+.m3-marquee {position:absolute;z-index:6;pointer-events:none;box-sizing:border-box}
 .m3-axes {bottom:10px;word-spacing:5px;font-family:monospace}
 .m3-canvas p {top:12px;color:#ffbc98}
 .m3-empty {position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);display:grid;justify-items:center;gap:8px;text-align:center;width:min(90%,340px);padding:22px 12px;background:#232628ef;border:1px solid var(--border);border-radius:6px}
@@ -119,6 +141,7 @@
 .m3-uv-inline .m3-input {width:72px;min-height:26px;padding:2px 6px}
 .m3-uv-stage {flex:1;min-height:0;position:relative;background:#181a1d}
 .m3-uv-stage canvas {display:block;width:100%;height:100%;cursor:crosshair}
+.m3-uv-stage canvas:focus {outline:none}
 .m3-uv-stage.is-drag {outline:2px dashed #50b77a;outline-offset:-3px}
 .m3-uv-drop {position:absolute;inset:0;pointer-events:none;display:grid;place-items:center;background:#183423d0;color:#b8f5cf;font-size:15px;font-weight:600}
 .m3-uv-hud {position:absolute;z-index:3;top:8px;left:10px;right:10px;padding:6px 10px;background:#15181bed;color:#ffc77b;border-left:2px solid #ff9900;font:12px monospace;display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;pointer-events:none}

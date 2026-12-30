@@ -181,6 +181,9 @@ export default function UvEditorModal({
   partIndex,
   onSelectPart,
   onChange,
+  onUndo,
+  onRedo,
+  onSave,
   uploadTexture
 }) {
   const isBlock = model?.mode === "block";
@@ -208,6 +211,16 @@ export default function UvEditorModal({
   const commitUvsRef = useRef(null);
   const fitViewRef = useRef(null);
   const startModalRef = useRef(null);
+  const computeModalRef = useRef(null);
+  const finishModalRef = useRef(null);
+  const onCloseRef = useRef(onClose);
+  const onUndoRef = useRef(onUndo);
+  const onRedoRef = useRef(onRedo);
+  const onSaveRef = useRef(onSave);
+  onCloseRef.current = onClose;
+  onUndoRef.current = onUndo;
+  onRedoRef.current = onRedo;
+  onSaveRef.current = onSave;
 
   useEffect(() => {
     if (!open) return;
@@ -263,14 +276,18 @@ export default function UvEditorModal({
   }, [open, activeSlotKey, matInfo.texRepeat]);
 
   const snapValue = value => {
-    if (snapMode === "off") return value;
-    const step = snapMode === "pixel" && activeSprite?.width > 0 ? 1 / activeSprite.width : 1 / 16;
+    const curSnap = stateRef.current.snapMode ?? snapMode;
+    const curSprite = stateRef.current.activeSprite ?? activeSprite;
+    if (curSnap === "off") return value;
+    const step = curSnap === "pixel" && curSprite?.width > 0 ? 1 / curSprite.width : 1 / 16;
     return Math.round(value / step) * step;
   };
   const snapPair = ([u, v]) => {
-    if (snapMode === "off") return [u, v];
-    const stepU = snapMode === "pixel" && activeSprite?.width > 0 ? 1 / activeSprite.width : 1 / 16;
-    const stepV = snapMode === "pixel" && activeSprite?.height > 0 ? 1 / activeSprite.height : 1 / 16;
+    const curSnap = stateRef.current.snapMode ?? snapMode;
+    const curSprite = stateRef.current.activeSprite ?? activeSprite;
+    if (curSnap === "off") return [u, v];
+    const stepU = curSnap === "pixel" && curSprite?.width > 0 ? 1 / curSprite.width : 1 / 16;
+    const stepV = curSnap === "pixel" && curSprite?.height > 0 ? 1 / curSprite.height : 1 / 16;
     return [Math.round(u / stepU) * stepU, Math.round(v / stepV) * stepV];
   };
 
@@ -380,6 +397,7 @@ export default function UvEditorModal({
     if (m.numeric) label += `  [입력: ${m.numeric}]`;
     return { next, label };
   };
+  computeModalRef.current = computeModalUvs;
 
   const startModalTransform = mode => {
     if (!isBlock || modalRef.current) return;
@@ -423,6 +441,7 @@ export default function UvEditorModal({
     }
     setDraftUvs(null);
   };
+  finishModalRef.current = finishModalTransform;
 
   const draw = () => {
     rafRef.current = 0;
@@ -642,7 +661,7 @@ export default function UvEditorModal({
     ctx.fillText("(1,1)", x1 - 30, y1 + 12);
   };
 
-  stateRef.current = { uvs, uvKind, sel, isBlock, showTile };
+  stateRef.current = { uvs, uvKind, sel, isBlock, showTile, snapMode, activeSprite };
 
   useEffect(() => {
     if (!open) return;
@@ -665,6 +684,8 @@ export default function UvEditorModal({
     const host = hostRef.current;
     const canvas = canvasRef.current;
     if (!host || !canvas) return;
+    const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    canvas.focus({ preventScroll: true });
     const observer = new ResizeObserver(([entry]) => {
       sizeRef.current = { width: entry.contentRect.width, height: entry.contentRect.height };
       requestDraw();
@@ -676,6 +697,7 @@ export default function UvEditorModal({
 
     const onWheel = event => {
       event.preventDefault();
+      event.stopPropagation();
       const box = canvas.getBoundingClientRect();
       const sx = event.clientX - box.left;
       const sy = event.clientY - box.top;
@@ -686,79 +708,123 @@ export default function UvEditorModal({
       const { zoom } = viewRef.current;
       viewRef.current.cx = u0 - (sx - width * 0.5) / zoom;
       viewRef.current.cy = v0 - (sy - height * 0.5) / zoom;
+      mouseUvRef.current = toUv(sx, sy);
       requestDraw();
     };
+    const onBlur = () => {
+      dragRef.current = null;
+      if (modalRef.current) finishModalRef.current?.(false);
+      else setDraftUvs(null);
+    };
+    const keyNameOf = event => (event.code?.startsWith("Key") ? event.code.slice(3).toLowerCase() : event.key.toLowerCase());
     const onKey = event => {
+      if (event.isComposing) return;
       const m = modalRef.current;
       if (m) {
-        const k = event.key.toLowerCase();
+        const k = keyNameOf(event);
         if (k === "escape" || k === "enter") {
           event.preventDefault();
-          event.stopPropagation();
-          finishModalTransform(k === "enter");
+          event.stopImmediatePropagation();
+          finishModalRef.current?.(k === "enter");
           return;
         }
-        if (k === "x" || k === "y") {
+        if ((k === "x" || k === "y") && !event.ctrlKey && !event.metaKey && !event.altKey) {
           event.preventDefault();
-          event.stopPropagation();
+          event.stopImmediatePropagation();
           m.axis = m.axis === k ? null : k;
-          const { next, label } = computeModalUvs(m, mouseUvRef.current, event.shiftKey);
-          m.current = next;
-          setDraftUvs(next);
-          setHudText(label);
+          const res = computeModalRef.current?.(m, mouseUvRef.current, event.shiftKey);
+          if (res) {
+            m.current = res.next;
+            setDraftUvs(res.next);
+            setHudText(res.label);
+          }
           return;
         }
         if (k === "backspace") {
           event.preventDefault();
-          event.stopPropagation();
+          event.stopImmediatePropagation();
           m.numeric = m.numeric.slice(0, -1);
-          const { next, label } = computeModalUvs(m, mouseUvRef.current, event.shiftKey);
-          m.current = next;
-          setDraftUvs(next);
-          setHudText(label);
+          const res = computeModalRef.current?.(m, mouseUvRef.current, event.shiftKey);
+          if (res) {
+            m.current = res.next;
+            setDraftUvs(res.next);
+            setHudText(res.label);
+          }
           return;
         }
-        if (/^[0-9.-]$/.test(event.key)) {
+        if (/^[0-9.-]$/.test(event.key) && !event.ctrlKey && !event.metaKey && !event.altKey) {
           event.preventDefault();
-          event.stopPropagation();
+          event.stopImmediatePropagation();
           if (event.key === "-" && m.numeric.length > 0) m.numeric = m.numeric.startsWith("-") ? m.numeric.slice(1) : "-" + m.numeric;
           else if (event.key === "." && m.numeric.includes(".")) return;
           else m.numeric += event.key;
-          const { next, label } = computeModalUvs(m, mouseUvRef.current, event.shiftKey);
-          m.current = next;
-          setDraftUvs(next);
-          setHudText(label);
+          const res = computeModalRef.current?.(m, mouseUvRef.current, event.shiftKey);
+          if (res) {
+            m.current = res.next;
+            setDraftUvs(res.next);
+            setHudText(res.label);
+          }
           return;
         }
-        event.stopPropagation();
+        event.preventDefault();
+        event.stopImmediatePropagation();
         return;
       }
 
       if (event.key === "Escape") {
+        // Let nested ResourceTreePicker popovers close before dismissing the UV modal.
+        if (document.querySelector('[role="listbox"]')) return;
         event.preventDefault();
-        event.stopPropagation();
-        onClose();
+        event.stopImmediatePropagation();
+        onCloseRef.current?.();
         return;
       }
-      if (event.target.closest?.("input,textarea,select")) return;
-      if (event.ctrlKey || event.metaKey || event.altKey) return;
-      const key = event.code?.startsWith("Key") ? event.code.slice(3).toLowerCase() : event.key.toLowerCase();
+      if (event.target instanceof HTMLElement && event.target.closest("input,textarea,select,[contenteditable=true]")) return;
+      const key = keyNameOf(event);
+      const ctrl = event.ctrlKey || event.metaKey;
+      if (ctrl && !event.altKey) {
+        if (key === "z" || key === "y") {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          if (key === "y" || event.shiftKey) onRedoRef.current?.();
+          else onUndoRef.current?.();
+          return;
+        }
+        if (key === "s") {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          onSaveRef.current?.();
+          return;
+        }
+        if (key === "x") {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+        }
+        return;
+      }
+      if (event.altKey) return;
       if (key === "f") {
         event.preventDefault();
-        event.stopPropagation();
+        event.stopImmediatePropagation();
         fitViewRef.current?.();
         return;
       }
-      if (!stateRef.current.isBlock) return;
+      if (!stateRef.current.isBlock) {
+        if (["tab", "g", "r", "s", "a", "e", "i", "b", "j", "m", "x", "delete", "1", "2", "3"].includes(key)) {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+        }
+        return;
+      }
       if (key === "1" || key === "2" || key === "3") {
         event.preventDefault();
-        event.stopPropagation();
+        event.stopImmediatePropagation();
         setUvKind(["Vertex", "Edge", "Face"][Number(key) - 1]);
         return;
       }
-      if (key === "a") {
+      if (key === "a" && !event.shiftKey) {
         event.preventDefault();
-        event.stopPropagation();
+        event.stopImmediatePropagation();
         const curUvs = stateRef.current.uvs ?? [];
         const curKind = stateRef.current.uvKind;
         setSel(prev => {
@@ -781,26 +847,34 @@ export default function UvEditorModal({
       }
       if (key === "g" || key === "r" || key === "s") {
         event.preventDefault();
-        event.stopPropagation();
+        event.stopImmediatePropagation();
         startModalRef.current?.(key);
         return;
       }
-      if (["tab", "e", "i", "b"].includes(key)) {
-        event.stopPropagation();
+      if (["tab", "a", "e", "i", "b", "j", "m", "x", "delete"].includes(key)) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
       }
     };
     canvas.addEventListener("wheel", onWheel, { passive: false });
     window.addEventListener("keydown", onKey, true);
+    window.addEventListener("blur", onBlur);
     return () => {
       observer.disconnect();
       canvas.removeEventListener("wheel", onWheel);
       window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("blur", onBlur);
       if (rafRef.current) {
         cancelAnimationFrame(rafRef.current);
         rafRef.current = 0;
       }
+      dragRef.current = null;
+      modalRef.current = null;
+      if (previousFocus && previousFocus.isConnected) {
+        previousFocus.focus({ preventScroll: true });
+      }
     };
-  }, [open, onClose]);
+  }, [open]);
 
   if (!open || !model) return null;
 
@@ -851,6 +925,7 @@ export default function UvEditorModal({
   const onPointerDown = event => {
     const canvas = canvasRef.current;
     if (!canvas) return;
+    canvas.focus({ preventScroll: true });
     const rect = canvas.getBoundingClientRect();
     const sx = event.clientX - rect.left;
     const sy = event.clientY - rect.top;
@@ -1076,6 +1151,7 @@ export default function UvEditorModal({
         ];
       }
     }
+    drag.current = next;
     setDraftUvs(next);
   };
 
@@ -1083,8 +1159,8 @@ export default function UvEditorModal({
     const drag = dragRef.current;
     dragRef.current = null;
     if (!drag || drag.mode === "pan") return;
-    if (draftUvs) {
-      commitUvs(draftUvs);
+    if (drag.current) {
+      commitUvs(drag.current);
       setDraftUvs(null);
     }
   };
@@ -1154,7 +1230,7 @@ export default function UvEditorModal({
               if (file) handleUploadFile(file);
             }}
           />
-          <button type="button" className="ml-auto" title="닫기 (Esc)" onClick={onClose}>
+          <button type="button" className="ml-auto" title="닫기 (Esc)" onClick={() => { finishModalTransform(false); onClose(); }}>
             <X />
           </button>
         </header>
@@ -1280,10 +1356,12 @@ export default function UvEditorModal({
         >
           <canvas
             ref={canvasRef}
+            tabIndex={-1}
             onPointerDown={onPointerDown}
             onPointerMove={onPointerMove}
             onPointerUp={onPointerUp}
             onPointerCancel={onPointerUp}
+            onLostPointerCapture={onPointerUp}
             onContextMenu={e => e.preventDefault()}
           />
           {hudText && (

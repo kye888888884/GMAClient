@@ -11,6 +11,7 @@ import { createVertexSnap } from "./vertexSnap";
 import { createGuideLines, createModalTransform } from "./modalTransform";
 import { createAxisTransition, OPPOSITE_AXIS } from "./AxisGizmo";
 import { boxMatchesMarquee } from "./boxSelect";
+import { alignOriginToSurface, transformBounds } from "./surfacePlacement";
 
 const rad=THREE.MathUtils.degToRad, deg=THREE.MathUtils.radToDeg;
 const clean=n=>Math.round(n*1e6)/1e6;
@@ -112,6 +113,24 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
     new THREE.BoxGeometry(32,32,32),
     new THREE.MeshBasicMaterial({wireframe:true,color:0xffa86a,transparent:true,opacity:0.75})
   );
+  mappedBoxWire.userData.noPlacementHit=true;
+  const ghostGroup=new THREE.Group();
+  ghostGroup.visible=false;
+  ghostGroup.renderOrder=3;
+  const ghostVisual=new THREE.Group();
+  ghostGroup.add(ghostVisual);
+  const ghostWireGeo=new THREE.EdgesGeometry(new THREE.BoxGeometry(1,1,1));
+  const ghostWireMat=new THREE.LineBasicMaterial({color:0x69f5ba,transparent:true,opacity:0.9,depthWrite:false});
+  const ghostWire=new THREE.LineSegments(ghostWireGeo,ghostWireMat);
+  ghostWire.userData.noPlacementHit=true;
+  ghostGroup.add(ghostWire);
+  const ghostAnchorGeo=new THREE.RingGeometry(0.6,1.0,24);
+  const ghostAnchorMat=new THREE.MeshBasicMaterial({color:0x69f5ba,side:THREE.DoubleSide,transparent:true,opacity:0.85,depthTest:false,depthWrite:false});
+  const ghostAnchor=new THREE.Mesh(ghostAnchorGeo,ghostAnchorMat);
+  ghostAnchor.visible=false;
+  ghostAnchor.renderOrder=4;
+  world.add(ghostGroup,ghostAnchor);
+  let ghostStamp="", ghostBounds=[-16,-16,-16,16,16,16], ghostOwned=[], ghostSpec=null;
   if (zUp) axes.scale.y=-1;
   scene.add(axes,light,new THREE.AmbientLight(0xffffff,1.4),transform.getHelper());
   const entries=new Map(), fly=new Set(), ray=new THREE.Raycaster();
@@ -350,7 +369,7 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
         if (!stepState.done) request();
       }
     }
-    const canFly=!preview && !blocked && !modal && !snap.source && !drag;
+    const canFly=!!props.current.easyMove && !preview && !blocked && !modal && !snap.source && !drag;
     if (!canFly) {
       resetFlyMotion();
     } else {
@@ -472,6 +491,209 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
     }
     orbit.update();
     request();
+  }
+  function disposeGhostOwned() {
+    for (const res of ghostOwned) res?.dispose?.();
+    ghostOwned=[];
+  }
+  function clearPlaceHud() {
+    if (hud && hud.dataset.mode==="place") {
+      hud.hidden=true;
+      hud.textContent="";
+      delete hud.dataset.mode;
+    }
+  }
+  function hideGhost() {
+    ghostGroup.visible=false;
+    ghostAnchor.visible=false;
+    clearPlaceHud();
+  }
+  function applyGhostStyle(target) {
+    disposeGhostOwned();
+    target.traverse(node=>{
+      if (!node.isMesh || !node.material) return;
+      const mat=Array.isArray(node.material) ? node.material.map(m=>m.clone()) : node.material.clone();
+      const list=Array.isArray(mat) ? mat : [mat];
+      for (const m of list) {
+        m.transparent=true;
+        m.opacity=0.58;
+        m.depthWrite=false;
+        ghostOwned.push(m);
+      }
+      node.material=mat;
+      node.renderOrder=3;
+    });
+  }
+  function updateGhostWire(bounds) {
+    const cx=(bounds[0]+bounds[3])*0.5;
+    const cy=(bounds[1]+bounds[4])*0.5;
+    const cz=(bounds[2]+bounds[5])*0.5;
+    const sx=Math.max(0.5,bounds[3]-bounds[0]);
+    const sy=Math.max(0.5,bounds[4]-bounds[1]);
+    const sz=Math.max(0.5,bounds[5]-bounds[2]);
+    ghostWire.position.set(cx,cy,cz);
+    ghostWire.scale.set(sx,sy,sz);
+  }
+  function syncGhostSpec(p) {
+    if (!p.placement || preview || blocked) {
+      ghostSpec=null;
+      if (ghostStamp) {
+        ghostStamp="";
+        disposeGhostOwned();
+        ghostVisual.clear();
+        ghostVisual.userData.resource=null;
+      }
+      hideGhost();
+      return;
+    }
+    const cam=!!p.placement.camera;
+    const objName=p.placement.object || "";
+    const mapped=!cam && objName ? p.objectMappings?.[objName] : null;
+    const modelName=cam ? "" : (p.placement.model || mapped?.model || "");
+    const model=modelName ? p.models.get(modelName) : null;
+    const spriteName=!cam && !model && objName ? (objectSprites.get(objName) || "") : "";
+    const mappedSpriteName=mapped?.model ? (objectSprites.get(objName) || "") : spriteName;
+    const sprInfo=mappedSpriteName ? spriteMeta.get(mappedSpriteName) : null;
+    let boxInfo=null;
+    if (!cam && objName && sprInfo && sprInfo.width>0 && sprInfo.height>0) {
+      const w=Number(sprInfo.width), h=Number(sprInfo.height);
+      const ox=Number(sprInfo.origin?.x ?? w/2), oy=Number(sprInfo.origin?.y ?? h/2);
+      boxInfo=zUp
+        ? {w,h,d:32,cx:w/2-ox,cy:h/2-oy,cz:0}
+        : {w,h:32,d:h,cx:w/2-ox,cy:0,cz:h/2-oy};
+    }
+    const boxKey=boxInfo ? `${boxInfo.w}x${boxInfo.h}x${boxInfo.d}@${boxInfo.cx},${boxInfo.cy},${boxInfo.cz}` : "";
+    const mapKey=mapped ? [
+      mapped.model, mapped.offsetX??0, mapped.offsetY??0, mapped.offsetZ??0,
+      mapped.rotX??0, mapped.rotY??0, mapped.rotZ??0,
+      mapped.scaleX??1, mapped.scaleY??1, mapped.scaleZ??1
+    ].join(",") : "";
+    const modelVer=model?.version??model?.build?.mtimeMs??"missing";
+    const spriteVer=spriteName ? (versions.get(spriteName)??0) : "";
+    const boundsKey=(model?.bounds ?? []).join(",");
+    const stamp=`${cam?1:0}|${objName}|${modelName}:${modelVer}|${boundsKey}|m:${mapKey}|s:${spriteName}:${spriteVer}|b:${boxKey}`;
+    ghostSpec={cam,bounds:[-16,-16,-16,16,16,16]};
+    if (stamp!==ghostStamp) {
+      ghostStamp=stamp;
+      disposeGhostOwned();
+      ghostVisual.clear();
+      ghostVisual.userData.resource=null;
+      ghostVisual.position.set(0,0,0);
+      ghostVisual.rotation.set(0,0,0);
+      ghostVisual.scale.set(1,1,1);
+      if (cam) {
+        const body=assets.cameraBody.clone();
+        if (zUp) body.rotation.x=-Math.PI/2;
+        ghostVisual.add(body);
+        applyGhostStyle(ghostVisual);
+        ghostBounds=[-9,-9,-7,9,9,7];
+      } else if (mapped?.model && model) {
+        const holder=new THREE.Group();
+        holder.position.set(Number(mapped.offsetX)||0,Number(mapped.offsetY)||0,Number(mapped.offsetZ)||0);
+        holder.rotation.set(-rad(Number(mapped.rotX)||0),-rad(Number(mapped.rotY)||0),-rad(Number(mapped.rotZ)||0),"ZXY");
+        holder.scale.set(Number(mapped.scaleX)||1,Number(mapped.scaleY)||1,Number(mapped.scaleZ)||1);
+        holder.updateMatrix();
+        ghostVisual.add(holder);
+        const raw=model.bounds ?? [-16,-16,-16,16,16,16];
+        ghostBounds=transformBounds(raw,holder.matrix.elements);
+        assets.attach(holder,model,versions,()=>{
+          if (ghostStamp===stamp) { applyGhostStyle(holder); request(); }
+        },false);
+        applyGhostStyle(holder);
+      } else {
+        if (model) {
+          ghostBounds=(model.bounds ?? [-16,-16,-16,16,16,16]).slice();
+        } else if (boxInfo) {
+          ghostBounds=[
+            boxInfo.cx-boxInfo.w*0.5, boxInfo.cy-boxInfo.h*0.5, boxInfo.cz-boxInfo.d*0.5,
+            boxInfo.cx+boxInfo.w*0.5, boxInfo.cy+boxInfo.h*0.5, boxInfo.cz+boxInfo.d*0.5
+          ];
+        } else {
+          ghostBounds=[-16,-16,-16,16,16,16];
+        }
+        assets.attach(ghostVisual,model,versions,()=>{
+          if (ghostStamp===stamp) { applyGhostStyle(ghostVisual); request(); }
+        },false,spriteName,boxInfo);
+        applyGhostStyle(ghostVisual);
+      }
+      updateGhostWire(ghostBounds);
+    }
+    ghostSpec.bounds=ghostBounds;
+    if (hasMouse) refreshGhostFromLastMouse(p);
+  }
+  const _nMat=new THREE.Matrix3(), _nDisp=new THREE.Vector3(), _nGM=new THREE.Vector3(), _anchorZ=new THREE.Vector3(0,0,1), _anchorQ=new THREE.Quaternion();
+  function raycastPlacement(clientX, clientY, p) {
+    const rect=canvas.getBoundingClientRect();
+    if (!rect.width || !rect.height || !ghostSpec) return null;
+    camera.updateMatrixWorld();
+    ray.setFromCamera({x:(clientX-rect.left)/rect.width*2-1,y:1-(clientY-rect.top)/rect.height*2},camera);
+    const pickable=[];
+    for (const entry of entries.values()) {
+      if (entry.cam || !entry.root.visible || entry.layer?.visible===false) continue;
+      pickable.push(entry.visual);
+    }
+    const doSnap=!!(p.snap && !free);
+    const hits=ray.intersectObjects(pickable,true);
+    const meshHit=hits.find(h=>h.object?.isMesh && !h.object.userData?.noPlacementHit && h.face?.normal);
+    if (meshHit) {
+      _nMat.getNormalMatrix(meshHit.object.matrixWorld);
+      _nDisp.copy(meshHit.face.normal).applyMatrix3(_nMat).normalize();
+      if (_nDisp.dot(ray.ray.direction)>0) _nDisp.negate();
+      const hitGM=convert(meshHit.point.clone());
+      const normalGM=convert(_nGM.copy(_nDisp)).normalize();
+      const origin=alignOriginToSurface(hitGM,normalGM,ghostBounds,p.grid,doSnap);
+      return {...origin,hitGM,normalGM:normalGM.clone(),hitSurface:true};
+    }
+    const gHit=ray.ray.intersectPlane(ground,new THREE.Vector3());
+    if (!gHit) return null;
+    const hitGM=convert(gHit);
+    const row=horizontal ? -hitGM.z : hitGM.y;
+    if (hitGM.x<0 || hitGM.x>width || row<0 || row>height) return null;
+    _nDisp.copy(ground.normal);
+    if (_nDisp.dot(ray.ray.direction)>0) _nDisp.negate();
+    const normalGM=convert(_nGM.copy(_nDisp)).normalize();
+    if (ghostSpec.cam) {
+      const gx=Math.max(1,Number(p.grid?.gridX)||16);
+      const gy=Math.max(1,Number(p.grid?.gridY)||16);
+      const x=doSnap ? Math.round(hitGM.x/gx)*gx : clean(hitGM.x);
+      const y=horizontal ? 0 : (doSnap ? Math.round(hitGM.y/gy)*gy : clean(hitGM.y));
+      const z=horizontal ? (doSnap ? Math.round(hitGM.z/gy)*gy : clean(hitGM.z)) : (zUp ? 256 : -256);
+      return {x,y,z,hitGM,normalGM:normalGM.clone(),hitSurface:false};
+    }
+    const origin=alignOriginToSurface(hitGM,normalGM,ghostBounds,p.grid,doSnap);
+    return {...origin,hitGM,normalGM:normalGM.clone(),hitSurface:false};
+  }
+  function updateGhostAt(clientX, clientY, p=props.current) {
+    if (!p.placement || preview || blocked || !ghostSpec) { hideGhost(); return null; }
+    const target=raycastPlacement(clientX,clientY,p);
+    if (!target) { hideGhost(); request(); return null; }
+    ghostGroup.position.set(target.x,target.y,target.z);
+    ghostGroup.visible=true;
+    ghostAnchor.position.set(
+      target.hitGM.x+target.normalGM.x*0.15,
+      target.hitGM.y+target.normalGM.y*0.15,
+      target.hitGM.z+target.normalGM.z*0.15
+    );
+    _anchorQ.setFromUnitVectors(_anchorZ,target.normalGM);
+    ghostAnchor.quaternion.copy(_anchorQ);
+    const dist=camera.position.distanceTo(convert(new THREE.Vector3(target.hitGM.x,target.hitGM.y,target.hitGM.z)));
+    const ringScale=THREE.MathUtils.clamp(dist*0.018,4,28);
+    ghostAnchor.scale.setScalar(ringScale);
+    ghostAnchor.visible=true;
+    if (hud && !modal && !snap.source) {
+      const fmt=n=>Number(n.toFixed(1));
+      hud.hidden=false;
+      hud.dataset.mode="place";
+      hud.textContent=`배치 미리보기 (${target.hitSurface?"표면":"바닥"}) · X ${fmt(target.x)}  Y ${fmt(target.y)}  Z ${fmt(target.z)} · Ctrl 자유 위치 · 클릭 배치 · Esc 해제`;
+    }
+    request();
+    return target;
+  }
+  function refreshGhostFromLastMouse(p=props.current) {
+    if (!hasMouse || !p.placement || preview || blocked) return;
+    const rect=canvas.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    updateGhostAt(rect.left+lastMouse.x,rect.top+lastMouse.y,p);
   }
   function removeEntry(entry) {
     if (entry===selected) transform.detach();
@@ -596,6 +818,7 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
               entry.visual.add(holder);
               if (mapped.showBounds !== false) {
                 const wireBox = mappedBoxWire.clone();
+                wireBox.userData.noPlacementHit = true;
                 if (boxInfo) {
                   wireBox.scale.set(boxInfo.w/32, boxInfo.h/32, boxInfo.d/32);
                   wireBox.position.set(boxInfo.cx, boxInfo.cy, boxInfo.cz);
@@ -640,6 +863,7 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
     axes.visible=!preview;
     grid.visible=!preview && p.grid.visible;
     syncHighlights(p);
+    syncGhostSpec(p);
     const enabled=!!selected && !preview && !p.placement && !blocked && !selected.layer.hierarchyFrozen && !selected.instance.frozen;
     if (!drag) {
       if (enabled) {
@@ -757,6 +981,11 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
   function update(p) {
     active=p.active;
     blocked=p.blocked || !active;
+    if (!p.easyMove) {
+      cancelCtrlShift();
+      fly.clear();
+      resetFlyMotion();
+    }
     if (blocked || p.preview) stopInput();
     if (!active) {
       orbit.enabled=transform.enabled=false;
@@ -957,6 +1186,10 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
     snap.track(event);
     if (snap.source) return;
     modifiers(event);
+    if (props.current.placement && !preview && !blocked) {
+      updateGhostAt(event.clientX,event.clientY,props.current);
+      return;
+    }
     if (marquee && marquee.pointerId===event.pointerId) {
       marquee.endX=nx;
       marquee.endY=ny;
@@ -1026,12 +1259,8 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
     ray.setFromCamera({x:(event.clientX-rect.left)/rect.width*2-1,y:1-(event.clientY-rect.top)/rect.height*2},camera);
     const p=props.current;
     if (p.placement) {
-      const hit=ray.ray.intersectPlane(ground,new THREE.Vector3());
-      if (hit) convert(hit);
-      if (hit) {
-        const row=horizontal?-hit.z:hit.y;
-        if (hit.x>=0 && hit.x<=width && row>=0 && row<=height) p.onPlace(hit,free,horizontal);
-      }
+      const target=raycastPlacement(event.clientX,event.clientY,p);
+      if (target) p.onPlace({x:target.x,y:target.y,z:target.z},free,horizontal,true);
       return;
     }
     const roots=Array.from(entries.values(),e=>e.visual);
@@ -1080,9 +1309,13 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
       return;
     }
     if (event.metaKey || event.altKey) return;
-    const flyToken=flyTokenOf(event);
+    const easyMove=!!props.current.easyMove;
+    const flyToken=easyMove ? flyTokenOf(event) : "";
     const flyName=flyToken ? FLY_CODE_MAP[flyToken] : "";
     if (event.ctrlKey) {
+      free=true;
+      if (props.current.placement && !event.repeat) refreshGhostFromLastMouse(props.current);
+      if (!easyMove) return;
       if (flyName==="shift") {
         if (fly.size>0 || rightDown) {
           cancelCtrlShift();
@@ -1178,9 +1411,10 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
       fly.delete("ShiftLeft");
       fly.delete("ShiftRight");
       focus(event.shiftKey);
-    } else if (["g","r"].includes(key)) {
+    } else if (["g","r","s"].includes(key)) {
+      if (key==="s" && !canScaleSelected()) return;
       if (!selectedEntries.some(e=>!e.layer?.hierarchyFrozen && !e.instance?.frozen)) return;
-      setMode({g:"translate",r:"rotate"}[key]);
+      setMode({g:"translate",r:"rotate",s:"scale"}[key]);
       startModal(key);
     } else return;
     event.preventDefault();
@@ -1189,7 +1423,11 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
   function keyUp(event) {
     ctrlDown=!!event.ctrlKey;
     const key=event.key.toLowerCase();
-    if (event.key==="Control") cancelCtrlShift();
+    if (event.key==="Control") {
+      cancelCtrlShift();
+      free=!!event.ctrlKey || !!event.altKey;
+      if (props.current.placement) refreshGhostFromLastMouse(props.current);
+    }
     if (Object.hasOwn(FLY_CODE_MAP,event.code)) {
       if (FLY_CODE_MAP[event.code]==="shift") cancelCtrlShift();
       fly.delete(event.code);
@@ -1222,6 +1460,7 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
       }
     }
     if (originSet) saveCamera();
+    if (props.current.placement && hasMouse) refreshGhostFromLastMouse(props.current);
     request();
   }
   function focus(all=false) {
@@ -1238,7 +1477,11 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
   canvas.addEventListener("pointerdown",down,true);
   canvas.addEventListener("mousedown",mouseDown,true);
   canvas.addEventListener("lostpointercapture",lostCapture);
+  function pointerLeave() {
+    if (props.current.placement) hideGhost();
+  }
   canvas.addEventListener("pointermove",move,true);
+  canvas.addEventListener("pointerleave",pointerLeave);
   canvas.addEventListener("pointerup",up);
   canvas.addEventListener("pointercancel",stopInput);
   canvas.addEventListener("wheel",wheel,{passive:false});
@@ -1259,6 +1502,7 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
     canvas.removeEventListener("mousedown",mouseDown,true);
     canvas.removeEventListener("lostpointercapture",lostCapture);
     canvas.removeEventListener("pointermove",move,true);
+    canvas.removeEventListener("pointerleave",pointerLeave);
     canvas.removeEventListener("pointerup",up);
     canvas.removeEventListener("pointercancel",stopInput);
     canvas.removeEventListener("wheel",wheel);
@@ -1280,6 +1524,13 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
     guides.dispose();
     mappedBoxWire.geometry.dispose();
     mappedBoxWire.material.dispose();
+    disposeGhostOwned();
+    ghostGroup.removeFromParent();
+    ghostAnchor.removeFromParent();
+    ghostWireGeo.dispose();
+    ghostWireMat.dispose();
+    ghostAnchorGeo.dispose();
+    ghostAnchorMat.dispose();
     context.dispose();
     renderer.dispose();
     renderer.forceContextLoss();

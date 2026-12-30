@@ -1,7 +1,5 @@
 import * as THREE from "three";
-import { toEditable, writeFaces } from "./editableMesh.js";
-
-const triangles = [0, 1, 2, 0, 2, 3];
+import { polygonNormal, toEditable, triangulateFace, writeFaces } from "./editableMesh.js";
 
 export function cloneUvs(uvs) {
   return uvs.map(face => face.map(([u, v]) => [u, v]));
@@ -28,14 +26,15 @@ export function extractPartFaceUvs(part) {
       out[id] = face.uv.map(([u, v]) => [u, v]);
       continue;
     }
-    const vertCount = (count - 2) * 3;
+    const tris = triangulateFace(editable.editableMesh.vertices, face.indices);
+    const vertCount = tris.length;
     const pos = new THREE.BufferAttribute(new Float32Array(vertCount * 3), 3);
     const nor = new THREE.BufferAttribute(new Float32Array(vertCount * 3), 3);
     const uv = new THREE.BufferAttribute(new Float32Array(vertCount * 2), 2);
     writeFaces(editable, [id], { position: pos, normal: nor, uv }, 0);
     const pts = new Array(count);
     for (let k = 0; k < vertCount; k++) {
-      const j = triangles[k];
+      const j = tris[k];
       if (!pts[j]) pts[j] = [uv.getX(k), uv.getY(k)];
     }
     out[id] = pts;
@@ -45,12 +44,8 @@ export function extractPartFaceUvs(part) {
 }
 
 function facePlaneCoords(vertices, face) {
-  const count = face.indices.length;
   const pts = face.indices.map(i => new THREE.Vector3().fromArray(vertices[i]));
-  const e1 = new THREE.Vector3().subVectors(pts[2], pts[0]);
-  const e2 = new THREE.Vector3().subVectors(pts[count === 4 ? 3 : 0], pts[1]);
-  const n = new THREE.Vector3().crossVectors(e1, e2).normalize();
-  if (!n.lengthSq()) n.set(0, 0, 1);
+  const n = polygonNormal(vertices, face.indices);
   const u = new THREE.Vector3().subVectors(pts[1], pts[0]);
   u.addScaledVector(n, -u.dot(n));
   if (u.lengthSq() < 1e-12) {
@@ -159,9 +154,7 @@ export function boxProjectPartUvs(part, targetFaceIds = null, padding = 0.02) {
   for (const id of ids) {
     const face = faces[id];
     const pts = face.indices.map(i => new THREE.Vector3().fromArray(vertices[i]));
-    const e1 = new THREE.Vector3().subVectors(pts[2], pts[0]);
-    const e2 = new THREE.Vector3().subVectors(pts[face.indices.length === 4 ? 3 : 0], pts[1]);
-    const n = new THREE.Vector3().crossVectors(e1, e2).normalize();
+    const n = polygonNormal(vertices, face.indices);
     const ax = Math.abs(n.x), ay = Math.abs(n.y), az = Math.abs(n.z);
     const coords = pts.map(p => {
       let u, v;

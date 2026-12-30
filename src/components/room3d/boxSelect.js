@@ -15,7 +15,7 @@ const BOX_FACES = [
   [1, 3, 7, 5]
 ];
 
-function clipSegmentZ(a, b, zMax, zMin) {
+export function clipSegmentZ(a, b, zMax, zMin) {
   let t0 = 0;
   let t1 = 1;
   const dz = b.z - a.z;
@@ -37,7 +37,7 @@ function clipSegmentZ(a, b, zMax, zMin) {
   ];
 }
 
-function clipPolygonPlane(poly, isInside, intersect) {
+export function clipPolygonPlane(poly, isInside, intersect) {
   if (!poly.length) return poly;
   const out = [];
   for (let i = 0; i < poly.length; i++) {
@@ -55,7 +55,7 @@ function clipPolygonPlane(poly, isInside, intersect) {
   return out;
 }
 
-function segmentIntersectsRect(x0, y0, x1, y1, rect) {
+export function segmentIntersectsRect(x0, y0, x1, y1, rect) {
   const { minX, minY, maxX, maxY } = rect;
   if (x0 >= minX && x0 <= maxX && y0 >= minY && y0 <= maxY) return true;
   if (x1 >= minX && x1 <= maxX && y1 >= minY && y1 <= maxY) return true;
@@ -86,7 +86,7 @@ function segmentIntersectsRect(x0, y0, x1, y1, rect) {
   return t0 <= t1;
 }
 
-function pointInPolygon(px, py, poly) {
+export function pointInPolygon(px, py, poly) {
   if (poly.length < 3) return false;
   let inside = false;
   for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {

@@ -73,7 +73,126 @@ export function resizePart(part, patch) {
   return {...part,...patch,editableMesh:{...mesh,vertices,faces}};
 }
 
-const triangles=[0,1,2,0,2,3];
+// Compute area-weighted polygon normal. Keeps crossed-diagonals for quads/tris
+// and uses Newell's method for N-gons (5+ vertices).
+export function polygonNormal(vertices, indices, target = new THREE.Vector3()) {
+  const count = indices.length;
+  if (count < 3) return target.set(0, 0, 1);
+  if (count <= 4) {
+    const p0 = vertices[indices[0]], p1 = vertices[indices[1]], p2 = vertices[indices[2]];
+    const p3 = count === 4 ? vertices[indices[3]] : p0;
+    const ax = p2[0] - p0[0], ay = p2[1] - p0[1], az = p2[2] - p0[2];
+    const bx = p3[0] - p1[0], by = p3[1] - p1[1], bz = p3[2] - p1[2];
+    target.set(ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx).normalize();
+  } else {
+    let nx = 0, ny = 0, nz = 0;
+    for (let i = 0; i < count; i++) {
+      const a = vertices[indices[i]], b = vertices[indices[(i + 1) % count]];
+      nx += (a[1] - b[1]) * (a[2] + b[2]);
+      ny += (a[2] - b[2]) * (a[0] + b[0]);
+      nz += (a[0] - b[0]) * (a[1] + b[1]);
+    }
+    target.set(nx, ny, nz).normalize();
+  }
+  if (!target.lengthSq()) target.set(0, 0, 1);
+  return target;
+}
+
+function pointInTri2D(px, py, ax, ay, bx, by, cx, cy) {
+  const c1 = (bx - ax) * (py - ay) - (by - ay) * (px - ax);
+  const c2 = (cx - bx) * (py - by) - (cy - by) * (px - bx);
+  const c3 = (ax - cx) * (py - cy) - (ay - cy) * (px - cx);
+  return c1 >= -1e-9 && c2 >= -1e-9 && c3 >= -1e-9;
+}
+
+// Triangulate a face into local corner indices (length = (count - 2) * 3).
+// Preserves [0,1,2, 0,2,3] for convex quads and handles concave quads / N-gons via ear clipping.
+export function triangulateFace(vertices, indices) {
+  const count = indices.length;
+  if (count < 3) return [];
+  if (count === 3) return [0, 1, 2];
+  const n = polygonNormal(vertices, indices);
+  const p0 = vertices[indices[0]], p1 = vertices[indices[1]];
+  let ux = p1[0] - p0[0], uy = p1[1] - p0[1], uz = p1[2] - p0[2];
+  const d = ux * n.x + uy * n.y + uz * n.z;
+  ux -= n.x * d; uy -= n.y * d; uz -= n.z * d;
+  let uLen = Math.hypot(ux, uy, uz);
+  if (uLen < 1e-8) {
+    ux = Math.abs(n.z) > 0.9 ? 1 : 0;
+    uy = 0;
+    uz = Math.abs(n.z) > 0.9 ? 0 : 1;
+    const d2 = ux * n.x + uy * n.y + uz * n.z;
+    ux -= n.x * d2; uy -= n.y * d2; uz -= n.z * d2;
+    uLen = Math.hypot(ux, uy, uz) || 1;
+  }
+  ux /= uLen; uy /= uLen; uz /= uLen;
+  const vx = n.y * uz - n.z * uy;
+  const vy = n.z * ux - n.x * uz;
+  const vz = n.x * uy - n.y * ux;
+  const xs = new Array(count), ys = new Array(count);
+  for (let i = 0; i < count; i++) {
+    const p = vertices[indices[i]];
+    xs[i] = p[0] * ux + p[1] * uy + p[2] * uz;
+    ys[i] = p[0] * vx + p[1] * vy + p[2] * vz;
+  }
+  let area2 = 0;
+  for (let i = 0; i < count; i++) {
+    const j = (i + 1) % count;
+    area2 += xs[i] * ys[j] - xs[j] * ys[i];
+  }
+  if (area2 < 0) {
+    for (let i = 0; i < count; i++) ys[i] = -ys[i];
+  }
+  const cross2 = (a, b, c) => (xs[b] - xs[a]) * (ys[c] - ys[a]) - (ys[b] - ys[a]) * (xs[c] - xs[a]);
+  if (count === 4) {
+    // Use [0,1,2, 0,2,3] unless vertex 1 or 3 is reflex (concave quad).
+    if (cross2(0, 1, 2) >= -1e-9 && cross2(0, 2, 3) >= -1e-9) return [0, 1, 2, 0, 2, 3];
+    if (cross2(1, 2, 3) >= -1e-9 && cross2(1, 3, 0) >= -1e-9) return [1, 2, 3, 1, 3, 0];
+    return [0, 1, 2, 0, 2, 3];
+  }
+  const remaining = Array.from({ length: count }, (_, i) => i);
+  const out = [];
+  let guard = count * count;
+  while (remaining.length > 3 && guard-- > 0) {
+    let clipped = false;
+    const m = remaining.length;
+    for (let i = 0; i < m; i++) {
+      const a = remaining[(i + m - 1) % m];
+      const b = remaining[i];
+      const c = remaining[(i + 1) % m];
+      if (cross2(a, b, c) <= 1e-10) continue;
+      let contains = false;
+      for (let k = 0; k < m; k++) {
+        const p = remaining[k];
+        if (p === a || p === b || p === c) continue;
+        if (pointInTri2D(xs[p], ys[p], xs[a], ys[a], xs[b], ys[b], xs[c], ys[c])) {
+          contains = true;
+          break;
+        }
+      }
+      if (!contains) {
+        out.push(a, b, c);
+        remaining.splice(i, 1);
+        clipped = true;
+        break;
+      }
+    }
+    if (!clipped) {
+      // Degenerate/collinear fallback: clip the largest-area remaining ear.
+      let best = 0, bestArea = -Infinity;
+      for (let i = 0; i < m; i++) {
+        const a = remaining[(i + m - 1) % m], b = remaining[i], c = remaining[(i + 1) % m];
+        const area = cross2(a, b, c);
+        if (area > bestArea) { bestArea = area; best = i; }
+      }
+      const a = remaining[(best + m - 1) % m], b = remaining[best], c = remaining[(best + 1) % m];
+      out.push(a, b, c);
+      remaining.splice(best, 1);
+    }
+  }
+  if (remaining.length === 3) out.push(remaining[0], remaining[1], remaining[2]);
+  return out;
+}
 
 // One transform per UV island. Insetting a closed edge would change its
 // period, so use an integral U span with no inset around the circumference.
@@ -151,10 +270,16 @@ export function writeFaces(part, faceIds, attributes, start=0) {
   for (const id of faceIds) {
     const {indices}=faces[id];
     const count=indices.length;
+    if (count<3) continue;
+    while (points.length<count) points.push(new THREE.Vector3());
     for (let i=0;i<count;i++) points[i].fromArray(vertices[indices[i]]);
-    // Crossed diagonals give a stable area-weighted normal even on a bent quad.
-    n.subVectors(points[2],points[0]).cross(v.subVectors(points[count===4 ? 3 : 0],points[1])).normalize();
-    if (!n.lengthSq()) n.set(0,0,1);
+    // Crossed diagonals give a stable area-weighted normal on tris/quads; Newell's method handles N-gons.
+    if (count<=4) {
+      n.subVectors(points[2],points[0]).cross(v.subVectors(points[count===4 ? 3 : 0],points[1])).normalize();
+      if (!n.lengthSq()) n.set(0,0,1);
+    } else {
+      polygonNormal(vertices,indices,n);
+    }
     u.subVectors(points[1],points[0]).addScaledVector(n,-u.dot(n));
     if (u.lengthSq()<1e-16) {
       u.set(0,0,1);
@@ -171,9 +296,10 @@ export function writeFaces(part, faceIds, attributes, start=0) {
       low=Math.min(low,vs[i]); high=Math.max(high,vs[i]);
     }
     const customUv = Array.isArray(faces[id].uv) && faces[id].uv.length === count ? faces[id].uv : null;
+    const tris = triangulateFace(vertices, indices);
     n.transformDirection(matrix);
-    for (let k=0;k<(count-2)*3;k++) {
-      const j=triangles[k];
+    for (let k=0;k<tris.length;k++) {
+      const j=tris[k];
       p.copy(points[j]).applyMatrix4(matrix);
       position.setXYZ(start,p.x,p.y,p.z);
       normal.setXYZ(start,n.x,n.y,n.z);
@@ -191,9 +317,9 @@ export function faceGroups(part) {
     const slot=face.materialSlot;
     if (!groups.has(slot)) groups.set(slot,{slot,faceIds:[],triangleFaces:[]});
     const group=groups.get(slot);
+    if (face.indices.length < 3) return;
     group.faceIds.push(id);
-    group.triangleFaces.push(id);
-    if (face.indices.length===4) group.triangleFaces.push(id);
+    for (let t=0;t<face.indices.length-2;t++) group.triangleFaces.push(id);
   });
   for (const group of groups.values()) {
     const geometry=new THREE.BufferGeometry();

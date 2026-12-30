@@ -17,8 +17,8 @@ export function editable(model) {
       Array.isArray(v) && v.length===3 && v.every(Number.isFinite)) ||
       (mesh.looseEdges!=null && (!Array.isArray(mesh.looseEdges) || !mesh.looseEdges.every(e=>
         Array.isArray(e) && e.length===2 && e.every(i=>Number.isInteger(i) && i>=0 && i<mesh.vertices.length)))) ||
-      !Array.isArray(mesh.faces) || !mesh.faces.length || !mesh.faces.every(face=>
-        Array.isArray(face?.indices) && [3,4].includes(face.indices.length) &&
+      !Array.isArray(mesh.faces) || !mesh.faces.every(face=>
+        Array.isArray(face?.indices) && face.indices.length>=3 &&
         face.indices.every(i=>Number.isInteger(i) && i>=0 && i<mesh.vertices.length) &&
         Number.isInteger(face.materialSlot) && face.materialSlot>=0 &&
         (face.uv == null || (Array.isArray(face.uv) && face.uv.length === face.indices.length &&

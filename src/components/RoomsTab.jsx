@@ -4146,11 +4146,18 @@ export default function RoomsTab({ active, flushRef }) {
     if (names.length) setResourcePaletteCollapsed(false);
   };
 
-  const placeSpatial = (point,free,onFloor=false) => {
+  const placeSpatial = (point,free,onFloor=false,exact3d=false) => {
     if (!layer3d || !placement3d) return;
     if (selectedLayer.hierarchyFrozen || selectedLayer.visible === false) return showNotice("표시된 잠금 해제 레이어를 선택하세요.");
-    const snapped = snapWorld(onFloor ? {x:point.x,y:-point.z} : point,free);
-    const {x,y,z}=placementOnPlane(snapped,onFloor?"XZ":plane,placement3d.camera,zUp);
+    let x, y, z;
+    if (exact3d) {
+      x = point.x;
+      y = point.y;
+      z = point.z;
+    } else {
+      const snapped = snapWorld(onFloor ? {x:point.x,y:-point.z} : point,free);
+      ({x,y,z}=placementOnPlane(snapped,onFloor?"XZ":plane,placement3d.camera,zUp));
+    }
     const next = placementDraft(selectedLayerName);
     const object = placement3d.object || (placement3d.camera ? CAMERA : PROP);
     if (!addPlacementInstance(next,x,y,object,selectedLayerName,z)) return showNotice("이 위치에 이미 배치되어 있습니다.");

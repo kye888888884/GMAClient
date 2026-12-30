@@ -1,7 +1,8 @@
 import * as THREE from "three";
 import { displayPoint } from "./gmSpace.js";
-import { meshEdges, partMatrix, toEditable, writeFaces } from "./editableMesh.js";
+import { meshEdges, partMatrix, toEditable, triangulateFace, writeFaces } from "./editableMesh.js";
 import { movedVertices, vertexIds } from "./transform.js";
+import { clipPolygonPlane, clipSegmentZ, pointInPolygon, segmentIntersectsRect } from "../room3d/boxSelect.js";
 
 const orange=0xff9900;
 
@@ -36,9 +37,9 @@ export function createCage(scene,part,selection) {
       const indices=[];
       const boundary=new Set();
       for (const id of items) {
-        const face=mesh.faces[id].indices;
-        indices.push(...face.slice(0,3));
-        if (face.length===4) indices.push(face[0],face[2],face[3]);
+        const face=mesh.faces[id]?.indices;
+        if (!face || face.length<3) continue;
+        for (const k of triangulateFace(mesh.vertices,face)) indices.push(face[k]);
         for (let i=0;i<face.length;i++) {
           const a=face[i],b=face[(i+1)%face.length];
           boundary.add(Math.min(a,b)+":"+Math.max(a,b));
@@ -48,12 +49,12 @@ export function createCage(scene,part,selection) {
         opacity:0.48,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-1}),indices,5);
       lines(edges.filter(([a,b])=>boundary.has(Math.min(a,b)+":"+Math.max(a,b))).flat(),orange,7);
     }
-    if (kind==="Edge") lines(items.flatMap(id=>edges[id]),orange,7);
-    if (kind==="Vertex") {
+    if (kind==="Edge") lines(items.flatMap(id=>edges[id] ?? []),orange,7);
+    if (kind==="Vertex" && mesh.vertices.length>0) {
       dots(null,9,0xffffff,8);
       dots(null,6,0x111315,9);
     }
-    dots([...selected],8,orange,10);
+    if (selected.size>0) dots([...selected],8,orange,10);
   }
   const frame=partMatrix(part);
   const point=new THREE.Vector3();
@@ -110,6 +111,122 @@ export function pick(camera,objects,cage,selection,mouse,rect) {
     const hit=cast(x,y);
     if (!hit || hit.point.project(camera).z>=z-1e-7) return id;
   }
+}
+
+/**
+ * Box/marquee selection matching Room 3D Editor conventions:
+ * - isCrossing = false (drag rightward / window): element must be completely inside selRect.
+ * - isCrossing = true  (drag leftward  / crossing): element touching or crossing selRect is included.
+ * Selects only elements matching selection.kind ("Vertex" | "Edge" | "Face").
+ */
+export function pickMarquee(camera, cage, selection, selRect, rect, isCrossing) {
+  if (!selection.editing || !cage || !rect.width || !rect.height) return [];
+  camera.updateMatrixWorld();
+  if (!camera.matrixWorldInverse.determinant()) camera.updateMatrixWorld(true);
+  const viewMatrix = camera.matrixWorldInverse;
+  const projMatrix = camera.projectionMatrix;
+  const zUp = !!camera.userData?.zUp;
+  const zMax = camera.isOrthographicCamera ? -camera.near : -Math.max(0.0001, camera.near ?? 0.1);
+  const zMin = camera.isOrthographicCamera
+    ? -camera.far
+    : -Math.max(Math.abs(camera.near ?? 0.1) + 0.0001, camera.far ?? 1e6);
+
+  const projectView = vp => {
+    const p = vp.clone().applyMatrix4(projMatrix);
+    return {
+      x: (p.x + 1) * 0.5 * rect.width,
+      y: (1 - p.y) * 0.5 * rect.height
+    };
+  };
+  const insideRect = (x, y) => x >= selRect.minX && x <= selRect.maxX && y >= selRect.minY && y <= selRect.maxY;
+  const inDepth = z => z <= zMax && z >= zMin;
+
+  const { points, edges, mesh } = cage;
+  const viewVerts = Array.from({ length: points.count }, (_, i) => {
+    const v = new THREE.Vector3().fromBufferAttribute(points, i);
+    displayPoint(v, zUp);
+    return v.applyMatrix4(viewMatrix);
+  });
+  const screenVerts = viewVerts.map(projectView);
+  const matched = [];
+
+  if (selection.kind === "Vertex") {
+    for (let i = 0; i < viewVerts.length; i++) {
+      if (!inDepth(viewVerts[i].z)) continue;
+      if (insideRect(screenVerts[i].x, screenVerts[i].y)) matched.push(i);
+    }
+    return matched;
+  }
+
+  if (selection.kind === "Edge") {
+    for (let id = 0; id < edges.length; id++) {
+      const [a, b] = edges[id];
+      const va = viewVerts[a], vb = viewVerts[b];
+      if (!va || !vb) continue;
+      if (!isCrossing) {
+        if (inDepth(va.z) && inDepth(vb.z) &&
+            insideRect(screenVerts[a].x, screenVerts[a].y) &&
+            insideRect(screenVerts[b].x, screenVerts[b].y)) {
+          matched.push(id);
+        }
+      } else {
+        const clipped = clipSegmentZ(va, vb, zMax, zMin);
+        if (!clipped) continue;
+        const sa = projectView(clipped[0]);
+        const sb = projectView(clipped[1]);
+        if (segmentIntersectsRect(sa.x, sa.y, sb.x, sb.y, selRect)) matched.push(id);
+      }
+    }
+    return matched;
+  }
+
+  // selection.kind === "Face"
+  const rectCorners = [
+    [selRect.minX, selRect.minY],
+    [selRect.maxX, selRect.minY],
+    [selRect.maxX, selRect.maxY],
+    [selRect.minX, selRect.maxY]
+  ];
+  const lerpZ = zTarget => (a, b) => {
+    const t = (zTarget - a.z) / ((b.z - a.z) || 1e-12);
+    return new THREE.Vector3().lerpVectors(a, b, t);
+  };
+  for (let id = 0; id < mesh.faces.length; id++) {
+    const indices = mesh.faces[id]?.indices;
+    if (!indices || indices.length < 3) continue;
+    if (!isCrossing) {
+      let allInside = true;
+      for (const vi of indices) {
+        const vv = viewVerts[vi], sv = screenVerts[vi];
+        if (!vv || !sv || !inDepth(vv.z) || !insideRect(sv.x, sv.y)) {
+          allInside = false;
+          break;
+        }
+      }
+      if (allInside) matched.push(id);
+      continue;
+    }
+    let poly = indices.map(vi => viewVerts[vi]);
+    if (poly.some(p => !p)) continue;
+    poly = clipPolygonPlane(poly, p => p.z <= zMax, lerpZ(zMax));
+    poly = clipPolygonPlane(poly, p => p.z >= zMin, lerpZ(zMin));
+    if (poly.length < 3) continue;
+    const screenPoly = poly.map(projectView);
+    let hit = screenPoly.some(p => insideRect(p.x, p.y));
+    if (!hit) {
+      for (let i = 0; i < screenPoly.length; i++) {
+        const a = screenPoly[i], b = screenPoly[(i + 1) % screenPoly.length];
+        if (segmentIntersectsRect(a.x, a.y, b.x, b.y, selRect)) { hit = true; break; }
+      }
+    }
+    if (!hit) {
+      for (const [rx, ry] of rectCorners) {
+        if (pointInPolygon(rx, ry, screenPoly)) { hit = true; break; }
+      }
+    }
+    if (hit) matched.push(id);
+  }
+  return matched;
 }
 
 // Only snapshot selected spans of the merged vertex buffers. No React state or
