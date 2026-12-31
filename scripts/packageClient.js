@@ -46,6 +46,11 @@ try {
       path.basename(file) !== "node_modules" && !/^\.env(?:\.|$)/.test(path.basename(file)) });
   }
   const entries = fs.readdirSync(stage, { recursive: true }).map(f => f.replaceAll("\\", "/"));
+  if (!entries.some(f => /^dist\/assets\/LivePreview-[\w-]+\.js$/.test(f)) ||
+      !entries.some(f => /^dist\/assets\/preview\.worker-[\w-]+\.js$/.test(f)) ||
+      !entries.includes("project/live/worker.js")) {
+    throw new Error("Live preview UI, runtime worker or project worker missing from client package");
+  }
   if (entries.some(f => exclude.test(f) || /\.(sqlite|pem|key)$/.test(f))) throw new Error("Private release data");
   const files = ["package.json", "localServer.js", "dist", "node_modules", "project", "src"];
   execFileSync("tar.exe", ["-a", "-cf", path.join(temp, "client.zip"), ...files], { cwd: stage });

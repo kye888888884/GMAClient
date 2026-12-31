@@ -1,0 +1,17 @@
+.gma-live-screen {
+  display: grid;
+  flex: 1 1 50%;
+  place-items: center;
+  min-height: 96px;
+  background: #101112;
+  overflow: hidden;
+  container-type: size;
+}
+.gma-live-screen canvas {
+  display: block;
+  width: min(100cqw, 100cqh * var(--live-aspect));
+  height: auto;
+  image-rendering: pixelated;
+  touch-action: none;
+}
+.gma-live-screen canvas:focus { outline: 2px solid #52c387; outline-offset: -2px }

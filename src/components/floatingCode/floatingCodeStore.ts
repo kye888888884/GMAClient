@@ -141,6 +141,17 @@ export function getFloatingCodeTitle(target: FloatingCodeTarget): {
   }
 }
 
+export const WINDOW_RESIZE_HANDLES: Array<[string, string]> = [
+  ["n", "inset-x-3 top-0 h-1.5 cursor-ns-resize"],
+  ["s", "inset-x-3 bottom-0 h-1.5 cursor-ns-resize"],
+  ["w", "inset-y-3 left-0 w-1.5 cursor-ew-resize"],
+  ["e", "inset-y-3 right-0 w-1.5 cursor-ew-resize"],
+  ["nw", "left-0 top-0 h-3 w-3 cursor-nwse-resize"],
+  ["ne", "right-0 top-0 h-3 w-3 cursor-nesw-resize"],
+  ["sw", "bottom-0 left-0 h-3 w-3 cursor-nesw-resize"],
+  ["se", "bottom-0 right-0 grid h-4 w-4 place-items-center cursor-nwse-resize"]
+];
+
 export function fitFloatingCodeWindow(
   rect: FloatingWindowRect,
   viewport: { width: number; height: number }
@@ -216,6 +227,9 @@ function defaultRect(
 
 let windows: FloatingCodeWindowState[] = [];
 let nextZIndex = BASE_Z_INDEX;
+export function raiseFloatingWindow(current?: number) {
+  return current === nextZIndex ? current : ++nextZIndex;
+}
 let dragState: FloatingCodeDragState | null = null;
 const listeners = new Set<() => void>();
 const dragListeners = new Set<() => void>();

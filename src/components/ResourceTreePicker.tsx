@@ -1,7 +1,7 @@
 import { useTabEffect } from "../utils/tabActivity";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Box, ChevronDown, ChevronRight, Folder, Search, X } from "lucide-react";
+import { Box, ChevronDown, ChevronRight, Folder, Layers, Search, X } from "lucide-react";
 
 type PickerItem = {
   name: string;
@@ -20,11 +20,15 @@ type FolderNode<T extends PickerItem> = {
 };
 
 type ResourceTreePickerProps<T extends PickerItem> = {
-  kind: "sprite" | "object";
+  kind: "sprite" | "object" | "room";
   items: T[];
   folders?: Array<string | { folderPath: string }>;
   selectedName?: string | null;
-  defaultLabel: string;
+  defaultLabel?: string;
+  ariaLabel?: string;
+  disabled?: boolean;
+  loading?: boolean;
+  onOpenChange?: (open: boolean) => void;
   placeholder?: string;
   excludedNames?: string[];
   onChange: (name: string | null) => void;
@@ -38,7 +42,8 @@ const naturalCompare = (a: string, b: string) =>
 
 function buildFolderTree<T extends PickerItem>(
   items: T[],
-  folders: Array<string | { folderPath: string }> | undefined
+  folders: Array<string | { folderPath: string }> | undefined,
+  keepItemOrder: boolean
 ) {
   const root: FolderNode<T> = { name: "(루트)", fullPath: "", children: [], items: [] };
   const nodes = new Map<string, FolderNode<T>>([["", root]]);
@@ -70,7 +75,7 @@ function buildFolderTree<T extends PickerItem>(
   }
 
   const sortNode = (node: FolderNode<T>) => {
-    node.items.sort((a, b) => naturalCompare(a.name, b.name));
+    if (!keepItemOrder) node.items.sort((a, b) => naturalCompare(a.name, b.name));
     node.children.sort((a, b) => naturalCompare(a.name, b.name));
     node.children.forEach(sortNode);
   };
@@ -128,6 +133,10 @@ export default function ResourceTreePicker<T extends PickerItem>({
   folders,
   selectedName,
   defaultLabel,
+  ariaLabel,
+  disabled,
+  loading,
+  onOpenChange,
   placeholder,
   excludedNames = [],
   onChange
@@ -194,10 +203,21 @@ export default function ResourceTreePicker<T extends PickerItem>({
   }, [open]);
 
   useEffect(() => {
+    onOpenChange?.(open);
     if (!open) setSearch("");
-  }, [open]);
+  }, [open, onOpenChange]);
 
-  const tree = useMemo(() => buildFolderTree(items, folders), [items, folders]);
+  const selectedFolder = normalizeFolder(selectedItem?.folderPath ?? selectedItem?.folder);
+  useEffect(() => {
+    if (!open || kind !== "room" || !selectedFolder) return;
+    setExpanded(current => {
+      const next = new Set(current);
+      for (let path = selectedFolder; path; path = parentFolder(path)) next.add(path);
+      return next;
+    });
+  }, [open, kind, selectedFolder]);
+
+  const tree = useMemo(() => buildFolderTree(items, folders, kind === "room"), [items, folders, kind]);
   const visibleTree = useMemo(() => filterTree(tree, search), [tree, search]);
 
   const toggleFolder = (path: string) => {
@@ -222,6 +242,7 @@ export default function ResourceTreePicker<T extends PickerItem>({
         {node.fullPath && (
           <button
             type="button"
+            aria-expanded={isExpanded}
             onClick={() => toggleFolder(node.fullPath)}
             className="flex h-8 w-full items-center gap-1 px-2 text-left text-[11px] text-[#DCDCDC] hover:bg-[#353535]"
             style={{ paddingLeft: 8 + depth * 14 }}
@@ -241,6 +262,7 @@ export default function ResourceTreePicker<T extends PickerItem>({
                 <button
                   key={item.name}
                   type="button"
+                  aria-current={isSelected ? "true" : undefined}
                   disabled={isExcluded}
                   onClick={() => choose(item.name)}
                   className={`flex h-8 w-full items-center gap-2 rounded-[2px] px-2 text-left text-[11px] ${
@@ -270,6 +292,7 @@ export default function ResourceTreePicker<T extends PickerItem>({
                   {kind === "object" && (
                     <ObjectPickerThumbnail item={item} />
                   )}
+                  {kind === "room" && <Layers size={15} className="shrink-0 text-[#91D5B0]" />}
                   <span className="min-w-0 truncate">{item.name}</span>
                   {isSelected && <ChevronRight size={12} className="ml-auto shrink-0 text-[#75D69C]" />}
                 </button>
@@ -288,6 +311,9 @@ export default function ResourceTreePicker<T extends PickerItem>({
       <button
         ref={triggerRef}
         type="button"
+        aria-label={ariaLabel}
+        disabled={disabled}
+        title={kind === "room" ? [selectedFolder, selectedName].filter(Boolean).join(" / ") : undefined}
         aria-haspopup="listbox"
         aria-expanded={open}
         onClick={() => setOpen((current) => !current)}
@@ -323,6 +349,7 @@ export default function ResourceTreePicker<T extends PickerItem>({
           {kind === "object" && selectedItem && (
             <ObjectPickerThumbnail item={selectedItem} />
           )}
+          {kind === "room" && <Layers size={15} className="shrink-0 text-[#91D5B0]" />}
           <span className="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap">{triggerName}</span>
         </span>
         <ChevronDown size={13} className="shrink-0 text-[#9E9E9E]" />
@@ -332,6 +359,7 @@ export default function ResourceTreePicker<T extends PickerItem>({
         <div
           ref={panelRef}
           role="listbox"
+          aria-label={ariaLabel}
           style={{
             position: "fixed",
             top: position.top,
@@ -374,7 +402,7 @@ export default function ResourceTreePicker<T extends PickerItem>({
             className="overflow-y-auto overscroll-contain py-1"
             style={{ maxHeight: Math.max(80, position.maxHeight - 52) }}
           >
-            <button
+            {defaultLabel && <button
               type="button"
               onClick={() => choose(null)}
               className={`flex h-8 w-full items-center rounded-[2px] px-2 text-left text-[11px] ${
@@ -382,8 +410,11 @@ export default function ResourceTreePicker<T extends PickerItem>({
               }`}
             >
               {defaultLabel}
-            </button>
-            {renderFolder(visibleTree)}
+            </button>}
+            {loading ? <div className="p-2 text-center text-[11px] text-[#AAA]">불러오는 중…</div> : renderFolder(visibleTree)}
+            {!loading && !defaultLabel && !visibleTree.children.length && !visibleTree.items.length && (
+              <div className="p-2 text-center text-[11px] text-[#AAA]">검색 결과가 없습니다.</div>
+            )}
           </div>
         </div>,
         document.body

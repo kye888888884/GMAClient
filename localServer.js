@@ -17,7 +17,8 @@ import { randomUUID } from "node:crypto";
 import { deflateSync } from "node:zlib";
 import multer from "multer";
 import { PNG } from "pngjs";
-import { chokidar } from "./project/syncManager.js";
+import { registerLiveProject } from "./project/live/routes.js";
+import { chokidar, startProjectWatcher } from "./project/syncManager.js";
 import { ProjectManager } from "./project/projectManager.js";
 import { createBackup } from "./project/backupManager.js";
 import { registerModels3d } from "./project/models3d/routes.js";
@@ -77,7 +78,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 dotenv.config({ path: path.join(__dirname, ".env"), quiet: true });
 // A router owns one immutable project selection and all editor caches.
 // Replacing the router also isolates outstanding asynchronous reads.
-function createProjectContext(project, broadcast) {
+function createProjectContext(project, broadcast, workspaceId) {
 const app = express.Router();
 const projectRoot = project.rootPath;
 const manager = new ProjectManager(projectRoot, project.yypPath);
@@ -13336,7 +13337,8 @@ app.post("/api/local/gm-cli/add-resource", async (req, res) => {
   }
 });
 
-const watcher = chokidar.watch(projectRoot, {
+const liveProject = registerLiveProject(app, { project, workspaceId, roomInfo: () => manager.projectMap.roomMeta });
+const watcher = startProjectWatcher(() => chokidar.watch(projectRoot, {
   ignored: (input) => {
     const normalized = input.replace(/\\/g, "/");
     return normalized.includes("/.gm_cache/") || normalized.endsWith("/.gm_cache") ||
@@ -13348,9 +13350,17 @@ const watcher = chokidar.watch(projectRoot, {
   persistent: true,
   followSymlinks: false,
   ignoreInitial: true
+}), {
+  onFile: handleProjectFile,
+  onReady(recovered) {
+    if (recovered) refreshWatchedProject();
+    liveProject.ready(recovered);
+  },
+  onFailure(error) {
+    liveProject.interrupted();
+    console.error("[Project watcher] Retrying", error.code || error.message);
+  }
 });
-
-watcher.on("error", error => console.error("[Project watcher]", error));
 let projectRetry;
 function refreshWatchedProject(attempt = 0) {
   if (disposed) return;
@@ -13366,9 +13376,10 @@ function refreshWatchedProject(attempt = 0) {
   }
 }
 
-watcher.on("all", (event, filePath) => {
+function handleProjectFile(event, filePath) {
   if (disposed) return;
   try {
+    liveProject.change(filePath, event);
     const relative = manager.toRelative(filePath);
     const extension = path.extname(relative).toLowerCase();
     if (extension === ".yyp") {
@@ -13389,7 +13400,7 @@ watcher.on("all", (event, filePath) => {
   } catch (error) {
     console.warn("[Project watcher]", filePath, error.message);
   }
-});
+}
 
 function stopGameOnExit() {
   if (!gameProcess?.pid) return;
@@ -13409,6 +13420,7 @@ return {
   busy: () => agentBusy() || cleanInProgress || Boolean(gameProcess) || ["building", "cleaning", "running"].includes(gameStatus),
   async close(exiting = false) {
     disposed = true;
+    liveProject.close();
     if (exiting) stopGameOnExit();
     clearTimeout(projectRetry);
     await Promise.all([watcher.close(), gmlParserManager.dispose()]);

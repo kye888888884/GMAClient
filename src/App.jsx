@@ -90,6 +90,7 @@ const SequencesTab = lazyPanel(() => import("./components/SequencesTab"), "시�
 const Models3DTab = lazyPanel(() => import("./components/Models3DTab"), "3D 모델");
 const IncludedFilesTab = lazyPanel(() => import("./components/IncludedFilesTab"), "포함된 파일");
 const AgentTab = lazyPanel(() => import("./components/AgentTab"), "프로젝트 에이전트");
+const LivePreview = import.meta.env.GMA_LIVE ? lazyPanel(() => import("./live/LivePreview"), "라이브 미리보기") : null;
 const SpriteEditorWindow = lazyPanel(() => import("./components/SpriteEditorWindow"), "스프라이트 편집기");
 
 // Defer the first mount, then retain each tab's draft, selection and undo history.
@@ -190,6 +191,7 @@ export default function App() {
 }
 
 function Editor({ workspace, switchProject }) {
+  const [liveWindow, setLiveWindow] = useState("closed");
   const [stale, setStale] = useState(false);
   const modelFlush = useRef(null);
   const roomFlush = useRef(null);
@@ -722,6 +724,16 @@ function Editor({ workspace, switchProject }) {
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-1 max-sm:ml-auto">
+          {LivePreview && /^(localhost|127\.0\.0\.1)$/.test(location.hostname) && <button
+            type="button" aria-label="라이브 미리보기" aria-pressed={liveWindow === "open"} disabled={stale}
+            title="선택한 프로젝트 라이브 미리보기 (베타)"
+            onClick={async () => {
+              if (liveWindow === "open") setLiveWindow("closed");
+              else if (liveWindow === "minimized" || await beforeChange()) setLiveWindow("open");
+            }}
+            className="flex h-7 items-center gap-1 rounded-[3px] border border-[#416551] bg-[#26372e] px-2 text-[11px] text-[#a4deb8] hover:bg-[#304d3d] aria-pressed:bg-[#356a4a] aria-pressed:text-white">
+            <Activity size={14}/><span className="hidden md:inline">라이브</span><small className="text-[9px] font-semibold">BETA</small>
+          </button>}
           <AuthHeader />
           <div ref={toolsMenuRef} className="relative">
             <button
@@ -996,6 +1008,10 @@ function Editor({ workspace, switchProject }) {
 
       <FloatingCodeHost />
 
+      {liveWindow !== "closed" && !stale && LivePreview && <Suspense fallback={null}>
+        <LivePreview workspace={workspace} minimized={liveWindow === "minimized"} setWindow={setLiveWindow}
+          modalOpen={showSettings || showErrorModal || showTextureGroups} />
+      </Suspense>}
       {showSettings && (
         <div className="fixed inset-0 z-50 grid place-items-center bg-[#141414]/80 p-4">
           <form onSubmit={saveSettings} className="max-h-[94dvh] w-full max-w-[760px] overflow-y-auto rounded-[4px] border border-[#424242] bg-[#282828] p-5">

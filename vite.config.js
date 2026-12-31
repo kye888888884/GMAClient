@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
@@ -6,7 +7,10 @@ import { stagedClientBuild } from "./scripts/publishClient.js";
 
 export default defineConfig({
   plugins: [react(), tailwindcss(), stagedClientBuild()],
+  worker: { format: "es" },
+  resolve: { alias: { "@gma/live-engine": fileURLToPath(new URL("./live-engine/src/index.ts", import.meta.url)) } },
   define: {
+    "import.meta.env.GMA_LIVE": "true",
     "import.meta.env.VITE_ASSET_SERVER_URL": JSON.stringify(publicAssetUrl)
   },
   server: {

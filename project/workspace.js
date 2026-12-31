@@ -163,7 +163,7 @@ export async function registerWorkspace(app, { initialPath, createContext, onCha
     const id = randomUUID();
     const next = createContext(project, payload => {
       if (id === workspaceId) onChange(payload);
-    });
+    }, id);
     try {
       save({ lastProjectPath: project.yypPath, recentProjects: [
         { ...project, lastOpenedAt: new Date().toISOString() }, ...except(project.rootPath)

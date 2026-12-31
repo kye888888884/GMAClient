@@ -1,0 +1,125 @@
+.gma-live-beta {
+  color: #90dfb1;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: .06em;
+}
+.gma-live-line .gma-live-restart {
+  display: inline;
+  width: auto;
+  height: auto;
+  color: #ffcf84;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.gma-live {
+  position: fixed;
+  overflow: hidden;
+  border-radius: 8px;
+  border: 1px solid #515151;
+  box-shadow: 0 14px 42px #0008, 0 2px 6px #0005;
+  display: flex;
+  flex-direction: column;
+  background: #222;
+  color: #dadada;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.gma-live > header, .gma-live-tools, .gma-live-status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.gma-live > header, .gma-live-tools {
+  flex: none;
+  padding: 7px 10px;
+  border-bottom: 1px solid #181818;
+}
+.gma-live > header {
+  background: #292929;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  white-space: nowrap;
+}
+.gma-live > header:active { cursor: grabbing }
+.gma-live > header strong { flex: none }
+.gma-live button {
+  display: grid;
+  place-items: center;
+  border-radius: 4px;
+  width: 26px;
+  height: 26px;
+  flex: none;
+  cursor: pointer;
+}
+.gma-live button:disabled { opacity: .35; cursor: default }
+.gma-live button:enabled:hover { background: #3b3b3b }
+.gma-live button[aria-pressed=true] { color: #8be6b2 }
+.gma-live:not(.gma-live-minimized) { container-type: size }
+.gma-live-volume { position: relative; flex: none }
+.gma-live-volume button[aria-expanded=true] { background: #3b3b3b }
+/* The transparent padding bridges the toolbar gap and keeps diagonal travel inside. */
+.gma-live-volume-area {
+  position: absolute;
+  z-index: 10;
+  top: 100%;
+  right: -9px;
+  padding: 12px 8px 16px 28px;
+}
+.gma-live-volume-panel {
+  display: grid;
+  justify-items: center;
+  gap: 5px;
+  padding: 8px 0 10px;
+  width: 52px;
+  border: 1px solid #505452;
+  border-radius: 7px;
+  background: #262827;
+  box-shadow: 0 5px 16px #0008;
+  color: #8be6b2;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+}
+.gma-live-volume-panel input[type="range"] {
+  writing-mode: vertical-lr;
+  direction: rtl;
+  width: 38px;
+  height: clamp(60px, 100cqh - 150px, 112px);
+  margin: 0;
+  cursor: pointer;
+  touch-action: none;
+  accent-color: #61ce94;
+}
+.gma-live-connection { margin-left: auto; font-size: 11px; color: #e1bc72; overflow: hidden; text-overflow: ellipsis }
+.gma-live-connection[data-link=online] { color: #82d6ab }
+.gma-live-room-label { color: #bcbcbc; font-size: 11px; white-space: nowrap }
+.gma-live-tools > button[aria-haspopup="listbox"] {
+  min-width: 0;
+  height: 36px;
+  flex: 1;
+  border: 1px solid #454545;
+  background: #303030;
+  border-radius: 4px;
+  font-size: 12px;
+}
+.gma-live-information { max-height: 42%; overflow: auto; padding: 10px 12px; border-top: 1px solid #393939 }
+.gma-live-status { flex-wrap: wrap; font-variant-numeric: tabular-nums; color: #bfbfbf; font-size: 11px }
+.gma-live-status strong { color: #eaeaea; margin-right: auto; overflow-wrap: anywhere }
+.gma-live-line { color: #7ecf9f; font-size: 11px; margin: 4px 0 }
+.gma-live-information p { color: #aaa; font-size: 11px; margin: 5px 0 }
+.gma-live-error { margin: 6px 0; background: #382627; color: #ffb7b7; padding: 8px; overflow-wrap: anywhere; white-space: pre-wrap }
+.gma-live details { padding: 7px 0 3px; border-top: 1px solid #393939 }
+.gma-live summary { cursor: pointer }
+.gma-live dl, .gma-live pre { font: 11px/1.5 Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere }
+.gma-live dl div { display: grid; grid-template-columns: 1fr 1fr; gap: 4px }
+.gma-live dt { color: #8ecfcc }
+.gma-live dd { margin: 0; color: #e4cf99 }
+.gma-live-expanded { inset: 8px }
+.gma-live-expanded > header { cursor: default }
+.gma-live-minimized { bottom: 12px; right: 12px; width: min(280px, 92vw) }
+.gma-live-minimized > header { cursor: pointer; border-bottom: none }
+.gma-live-minimized > :not(header) { display: none }
+@media (max-width: 400px) { .gma-live-room-label { display: none } }
