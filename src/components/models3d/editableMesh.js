@@ -261,7 +261,9 @@ function project(n,lo,hi,part) {
 // Write the same face data into a fresh compile buffer or an existing preview range.
 export function writeFaces(part, faceIds, attributes, start=0) {
   const {vertices,faces}=part.editableMesh;
-  const {position,normal,uv}=attributes;
+  const {position,normal,vertexIds,faceUvs}=attributes;
+  let chart;
+  const uv=faceUvs ? {setXY(i,x,y){ chart[i]=[x,y]; }} : attributes.uv;
   const ring=ringProjector(part,uv);
   const matrix=partMatrix(part);
   const points=Array.from({length:4},()=>new THREE.Vector3());
@@ -296,16 +298,26 @@ export function writeFaces(part, faceIds, attributes, start=0) {
       low=Math.min(low,vs[i]); high=Math.max(high,vs[i]);
     }
     const customUv = Array.isArray(faces[id].uv) && faces[id].uv.length === count ? faces[id].uv : null;
+    function writeUv(out,j) {
+      if (customUv) uv.setXY(out, customUv[j][0], customUv[j][1]);
+      else if (ring) ring(out,id,indices[j]);
+      else uv.setXY(out,project(us[j],left,right,part),project(-vs[j],-high,-low,part));
+    }
+    // Capture the exact pre-edit chart before changing a face's projection basis.
+    if (faceUvs) {
+      chart=faceUvs[id]=[];
+      for (let j=0;j<count;j++) writeUv(j,j);
+      continue;
+    }
     const tris = triangulateFace(vertices, indices);
     n.transformDirection(matrix);
     for (let k=0;k<tris.length;k++) {
       const j=tris[k];
+      if (vertexIds) vertexIds[start]=indices[j];
       p.copy(points[j]).applyMatrix4(matrix);
       position.setXYZ(start,p.x,p.y,p.z);
       normal.setXYZ(start,n.x,n.y,n.z);
-      if (customUv) uv.setXY(start, customUv[j][0], customUv[j][1]);
-      else if (ring) ring(start,id,indices[j]);
-      else uv.setXY(start,project(us[j],left,right,part),project(-vs[j],-high,-low,part));
+      writeUv(start,j);
       start++;
     }
   }

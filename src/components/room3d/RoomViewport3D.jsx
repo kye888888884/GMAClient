@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import { Focus, Frame, Globe, Camera, Layers, Box, Navigation } from "lucide-react";
+import { Focus, Frame, Globe, Camera, Layers, Images, Box, Navigation } from "lucide-react";
 import { createScene } from "./createScene";
 import { isCamera } from "./instances";
 import AxisGizmo from "./AxisGizmo";
@@ -16,6 +16,14 @@ export default function RoomViewport3D(props) {
     return next;
   });
   const [reference,setReference]=useState(true);
+  const [show2d,setShow2d]=useState(()=>{
+    try { return localStorage.getItem("gma_room3d_show_2d")==="1"; }
+    catch { return false; }
+  });
+  function toggle2d() {
+    setShow2d(!show2d);
+    try { localStorage.setItem("gma_room3d_show_2d",show2d?"0":"1"); } catch {}
+  }
   const [wireframe,setWireframe]=useState(false);
   const [colliders,setColliders]=useState(false);
   const [easyMove,setEasyMove]=useState(()=>{
@@ -46,7 +54,7 @@ export default function RoomViewport3D(props) {
   }
   const selectedCamera=selectedInstances.length>0 && selectedInstances.every(isCamera);
   const activeMode=selectedCamera && mode==="scale" ? "translate" : mode;
-  current.current={...props,mode:activeMode,space,reference,colliders,wireframe,preview,easyMove};
+  current.current={...props,mode:activeMode,space,reference,show2d,colliders,wireframe,preview,easyMove};
   useLayoutEffect(()=>{
     setProjection({ortho:false,axis:null});
     try {
@@ -66,13 +74,18 @@ export default function RoomViewport3D(props) {
         <Globe size={13}/>{space==="local"?"Local":"Global"}
       </button>
       <button type="button" className={button} title="선택 항목 맞추기 (F)" disabled={preview} onClick={()=>scene.current?.focus()}><Focus size={13}/>F</button>
-      <button type="button" className={button} title="룸과 배치된 모델 전체 맞추기 (Shift+F)" disabled={preview} onClick={()=>scene.current?.focus(true)}>전체 맞춤</button>
+      <button type="button" className={button} title="룸과 표시 중인 모델 및 에셋 전체 맞추기 (Shift+F)" disabled={preview} onClick={()=>scene.current?.focus(true)}>전체 맞춤</button>
       <div className="flex gap-0.5">
-        <button type="button" className={button} aria-pressed={reference} onClick={()=>setReference(!reference)} title="배경과 타일 표시"><Layers size={13}/>2D Floor</button>
+        <button type="button" className={button} aria-pressed={reference && !show2d} disabled={show2d}
+          onClick={()=>setReference(!reference)} title={show2d?"2D 에셋 보기를 끄면 바닥 표시가 복원됩니다.":"배경과 타일 표시"}><Layers size={13}/>2D Floor</button>
         {(zUp?["XY","XZ"]:["XZ","XY"]).map(id=><button type="button" key={id} className={button+" !px-1.5"}
           title={id===(zUp?"XY":"XZ") ? "Floor ("+id+") · 수평 바닥" : "Backdrop ("+id+") · 수직 배경"}
           aria-pressed={plane===id} onClick={()=>{if (plane!==id) props.onPlane(id);}}>{id}</button>)}
       </div>
+      <button type="button" className={button} aria-pressed={show2d} onClick={toggle2d}
+        title="2D 오브젝트, 스프라이트와 타일을 레이어별 XY 평면에 표시합니다 (Z = Depth).">
+        <Images size={13}/>2D 에셋 보기
+      </button>
       <button type="button" className={button} aria-pressed={wireframe} onClick={()=>setWireframe(!wireframe)}
         title="와이어프레임으로 표시"><Frame size={13}/>Wireframe</button>
       <button type="button" className={button} aria-pressed={colliders} onClick={()=>setColliders(!colliders)}

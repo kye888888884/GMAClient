@@ -95,7 +95,33 @@
 .m3-menu .m3-menu-num {width:56px;min-height:24px;padding:2px 5px;font-size:11px;text-align:right;flex:none}
 .m3-canvas:has(.m3-hud:not(:empty)) + .m3-context {display:none}
 .m3-canvas canvas:focus {outline:none}
-.m3-stage {flex:1;position:relative;min-height:0;background:radial-gradient(ellipse at 50% 40%,#2c3035,#17191d)}
+.m3-stage {flex:1;position:relative;min-height:0;container-type:size;background:radial-gradient(ellipse at 50% 40%,#2c3035,#17191d)}
+.m3-boolean {
+  --panel-height:300px;
+  position:absolute;z-index:21;box-sizing:border-box;width:min(194px,100% - 16px);
+  left:clamp(8px,var(--x,100% - 206px),100% - 202px);
+  top:clamp(8px,var(--y,max(154px,45% - 124px)),100% - var(--panel-height) - 8px);
+  max-height:min(var(--panel-height),100% - 16px);overflow:auto;
+  display:grid;grid-template-columns:minmax(0,1fr);gap:5px;padding:10px;
+  border:1px solid #50555a;border-radius:7px;background:#24272afa;
+  box-shadow:0 6px 22px #0007;
+}
+.m3-boolean > div:first-child {cursor:move;touch-action:none;user-select:none}
+.m3-boolean > div:first-child svg {color:var(--muted)}
+.m3-boolean .m3-line button {padding:2px;min-height:22px;width:22px;border:none;background:none}
+.m3-boolean > button {gap:9px;min-height:32px}
+.m3-boolean > button svg {width:22px;height:18px;color:#80dba7}
+.m3-boolean > button:hover:not(:disabled) {background:#294a39;border-color:#45885f}
+.m3-boolean .m3-base {border-top:1px solid var(--border);margin-top:3px;padding-top:7px;gap:8px}
+.m3-boolean strong {color:#ffbe71}
+.m3-boolean [role=alert] {color:#ffbf87;overflow-wrap:anywhere}
+@container (height < 465px) {
+  .m3-boolean {--panel-height:232px;grid-template-columns:repeat(2,minmax(0,1fr))}
+  .m3-boolean > :not(button) {grid-column:1/-1}
+  .m3-boolean > button {gap:5px;padding-inline:5px}
+  .m3-boolean > button small {display:none}
+}
+.m3-boolean[data-collapsed=true] {--panel-height:46px}
 .m3-canvas,.m3-canvas canvas {position:absolute;inset:0;width:100%;height:100%;display:block}
 .m3-canvas p,.m3-axes {position:absolute;z-index:1;pointer-events:none;left:12px}
 .m3-marquee {position:absolute;z-index:6;pointer-events:none;box-sizing:border-box}
@@ -133,6 +159,12 @@
 .m3 dialog::backdrop {background:#0008}
 .m3 dialog form {gap:15px}
 .m3 dialog h3 {font-size:15px}
+.m3-simplify {width:min(318px,75vw);overflow-wrap:anywhere}
+.m3-simplify table {width:100%;margin-bottom:8px;font-variant-numeric:tabular-nums}
+.m3-simplify th,.m3-simplify td {padding:5px 8px;text-align:right;border-bottom:1px solid var(--border)}
+.m3-simplify th {font-weight:500;color:#bfc2c5}
+.m3-simplify th:first-child {text-align:left}
+.m3-simplify thead {background:#1f2123}
 .m3-uv-backdrop {position:fixed;inset:0;z-index:10050;background:#0009;display:grid;place-items:center;padding:20px}
 .m3-uv-dialog {width:min(1080px,95vw);height:min(760px,90vh);display:flex;flex-direction:column;background:#222428;border:1px solid #4d5157;border-radius:6px;overflow:hidden;box-shadow:0 20px 60px #000b}
 .m3-uv-head {padding:8px 12px;background:#292c30;border-bottom:1px solid var(--border);gap:8px;flex-wrap:wrap}

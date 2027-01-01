@@ -86,7 +86,7 @@ function mapPrimitive(geo,part) {
   }
 }
 
-function primitive(part) {
+export function localPrimitive(part) {
   const { width:w, depth:d, height:h, type } = part;
   let geo;
   const zUp=part.upAxis==="+Z";
@@ -101,6 +101,11 @@ function primitive(part) {
   if (type!=="Plane" && (zUp ? type==="Sphere" : type!=="Sphere")) geo.rotateX(Math.PI/2);
   if (geo.index) geo = geo.toNonIndexed();
   mapPrimitive(geo,part);
+  return geo;
+}
+
+function primitive(part) {
+  const geo = localPrimitive(part);
   const rad = THREE.MathUtils.degToRad;
   geo.applyMatrix4(new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(rad(part.rotX),rad(part.rotY),rad(part.rotZ))));
   return geo.translate(part.x, part.y, part.z);

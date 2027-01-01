@@ -5,6 +5,7 @@ import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { TransformControls } from "three/addons/controls/TransformControls.js";
 import { isCamera, isSpatial, valuesOf, visitBounds } from "./instances";
 import { colliderOverlays, frustum, makeFloor, roomGrid, sceneAssets } from "./sceneAssets";
+import { createAssetPlanes, isFlatInstance } from "./assetPlanes";
 import { displayPoint, gmSpace } from "../models3d/gmSpace";
 import { bindViewportNavigation } from "../models3d/viewportNavigation";
 import { createVertexSnap } from "./vertexSnap";
@@ -147,6 +148,7 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
   const ground=new THREE.Plane();
   let horizontal;
   const assets=sceneAssets(request,report);
+  const assetPlanes=createAssetPlanes(world);
   const sizeRef={current:host.getBoundingClientRect()};
   let active=false,dead=false,preview=false,blocked=false,dirtySize=true;
   let frame=0,flyTime=0,ctrlDown=false,ctrlShiftTimer=0,rightDown=false,press=null,marquee=null,drag=null,modal=null;
@@ -219,7 +221,7 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
       helper.setFromObject(entry.visual);
     }
   }
-  let width,height,aspect,originSet=false,versions=new Map(),spriteMeta=new Map(),previousSprites,objectSprites=new Map(),previousObjects;
+  let width,height,aspect,originSet=false,versions=new Map(),spriteMeta=new Map(),previousSprites,objectSprites=new Map(),objectMap=new Map(),previousObjects;
   const observer=new ResizeObserver(([entry])=>{
     sizeRef.current=entry.contentRect;
     dirtySize=true;
@@ -349,6 +351,7 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
     if (!active || dead || context.lost) return;
     const w=Math.round(sizeRef.current.width),h=Math.round(sizeRef.current.height);
     if (!w || !h) return;
+    assetPlanes.update(props.current,objectMap,width,height);
     if (dirtySize) {
       renderer.setDrawingBufferSize(w,h,Math.min(window.devicePixelRatio||1,2));
       persp.aspect=w/h;
@@ -453,9 +456,12 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
       const add=(x,y,z)=>box.expandByPoint(convert(point.set(x,y,z)));
       add(0,0,0);
       add(width,horizontal?0:height,horizontal?-height:0);
+      assetPlanes.update(p,objectMap,width,height);
+      assetPlanes.includeBounds(add);
       for (const layer of p.draft.layers) {
         if (layer.visible===false) continue;
         for (const i of layer.instances??[]) {
+          if (p.show2d && isFlatInstance(i,objectMap,p.objectMappings)) continue;
           if (isSpatial(i)) visitBounds(i,p.models,add,zUp);
           else if (p.draft.layer3dNames.includes(layer.name) || p.objectMappings?.[i.objectId?.name]?.model) {
             const extra=p.draft.instanceTransforms?.[i.name];
@@ -716,6 +722,7 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
       if (layer.resourceType!=="GMRInstanceLayer" || layer.visible===false) continue;
       const spatial=p.draft.layer3dNames.includes(layer.name);
       for (const instance of layer.instances??[]) {
+        if (p.show2d && isFlatInstance(instance,objectMap,p.objectMappings)) continue;
         const mapped = !isSpatial(instance) ? p.objectMappings?.[instance.objectId?.name] : null;
         if (!spatial && !isSpatial(instance) && !mapped?.model) continue;
         live.add(instance.name);
@@ -1011,6 +1018,7 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
     }
     if (previousObjects!==p.objects) {
       objectSprites=new Map((p.objects??[]).map(o=>[o.name,o.spriteName||""]));
+      objectMap=new Map((p.objects??[]).map(o=>[o.name,o]));
       previousObjects=p.objects;
     }
     if (extent!==width+"x"+height) {
@@ -1020,7 +1028,7 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
       surface.add(floor.plane);
       lastGrid=null;
     }
-    floor.update(p,p.reference);
+    floor.update(p,p.reference && !p.show2d);
     if (lastGrid!==p.grid) {
       release(grid);
       grid=roomGrid(width,height,p.grid);
@@ -1518,6 +1526,7 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
     highlights.clear();
     release(axes);release(grid);
     floor?.dispose();
+    assetPlanes.dispose();
     assets.dispose();
     overlays.dispose();
     snap.dispose();

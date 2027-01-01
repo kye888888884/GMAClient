@@ -317,7 +317,9 @@ export function bindModelControls(view,editor,hud,toolRef,spaceRef,setMenu,marqu
   function all() {
     if (!editing) {
       const objects=parts.flatMap((p,i)=>p.visible?[i]:[]);
-      setSelection({...selection,objects:selection.objects.length===objects.length?[]:objects});
+      const visible=new Set(objects);
+      const selected=selection.objects.filter(i=>visible.has(i));
+      setSelection({...selection,objects:selected.length===objects.length?[]:[...new Set([...selected,...objects])]});
     } else if (cage) {
       const count=kind==="Vertex"?cage.points.count:kind==="Edge"?cage.edges.length:cage.mesh.faces.length;
       setSelection({...selection,items:selection.items.length===count?[]:Array.from({length:count},(_,i)=>i)});

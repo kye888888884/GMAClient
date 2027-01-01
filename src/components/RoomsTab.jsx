@@ -6688,6 +6688,7 @@ export default function RoomsTab({ active, flushRef }) {
                       onPlane={floorPlane=>commitDraft({...draftRef.current,floorPlane})}
                       onCamera={cameraChanged} onSelect={spatialPick} onBoxSelect={spatialBoxSelect} onPlace={placeSpatial} onEdit={editSpatial} onEditBatch={editSpatialBatch}
                       blocked={!!creationCodeModal || createOpen} floorLayers={renderLayers} tilesets={tileSetItems}
+                      graphics={graphics} resources={resources} drawObjectIcon={drawObjectIcon}
                       image={getSpriteImage} revision={imageRevision} abgrToCss={abgrToCss}/>
                   </Suspense>}
                   {roomView==="XY" && effects.length > 0 && (

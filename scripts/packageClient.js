@@ -51,6 +51,11 @@ try {
       !entries.includes("project/live/worker.js")) {
     throw new Error("Live preview UI, runtime worker or project worker missing from client package");
   }
+  for (const asset of [/^partBoolean\.worker-[\w-]+\.js$/, /^simplifyMesh\.worker-[\w-]+\.js$/, /^manifold-[\w-]+\.wasm$/]) {
+    if (!entries.some(f => f.startsWith("dist/assets/") && asset.test(path.basename(f)))) {
+      throw new Error("Missing 3D editor asset: " + asset);
+    }
+  }
   if (entries.some(f => exclude.test(f) || /\.(sqlite|pem|key)$/.test(f))) throw new Error("Private release data");
   const files = ["package.json", "localServer.js", "dist", "node_modules", "project", "src"];
   execFileSync("tar.exe", ["-a", "-cf", path.join(temp, "client.zip"), ...files], { cwd: stage });

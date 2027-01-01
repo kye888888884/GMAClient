@@ -4,6 +4,8 @@ import { Box, Check, ChevronLeft, ChevronRight, Copy, FileUp, Focus, Globe, Hamm
 import { DeferredInput } from "./DeferredInput";
 import PanelResizeHandle from "./PanelResizeHandle";
 import Inspector from "./models3d/Inspector";
+import PartBooleanPanel from "./models3d/PartBooleanPanel";
+import SimplifyParts from "./models3d/SimplifyParts";
 import ModelPreviewThumb from "./models3d/ModelPreviewThumb";
 import UvEditorModal from "./models3d/UvEditorModal";
 import Viewport from "./models3d/Viewport";
@@ -216,6 +218,7 @@ export default function Models3DTab({active,flushRef,openRequest}) {
               onClick={toggleSpace}
             ><Globe/> {space==="local" ? "Local" : "Global"}</button>}
             <button title={editing ? "카메라 리셋 (선택 없을 때 F)" : "카메라 리셋 (F)"} onClick={()=>resetRef.current?.()}><Focus/> F</button>
+            {active && block && <SimplifyParts editor={editor}/>}
             <button title="UV Map 에디터 열기" aria-pressed={uvOpen} disabled={!model} onClick={()=>setUvOpen(true)}><LayoutGrid/> UV Map</button>
             {Object.entries(switches).map(([key,label])=><button key={key} aria-pressed={options[key]}
               onClick={()=>setOptions({...options,[key]:!options[key]})}>{key==="lit" && !options.lit?"Unlit":label}</button>)}
@@ -228,6 +231,7 @@ export default function Models3DTab({active,flushRef,openRequest}) {
                 ? "Tab 모드 · 1/2/3 요소 · F 선/면 · Ctrl+우클릭 정점추가 · J 분할 · M 합치기 · Del 즉시삭제 · X 메뉴 · Ctrl+X 디졸브 · E/I/B · G/R/S"
                 : "Tab 모드 · A 전체 · G 이동 · R 회전 · S 크기 · V 정점 스냅 (축 두 번: Global↔Local)"}</span>
             </div>}
+            {active && block && !uvOpen && <PartBooleanPanel editor={editor}/>}
             {!model && <div className="m3-empty">
               <Box size={32}/><strong>모델을 선택하거나 파일을 놓으세요</strong>
               <small>GLB · GLTF · OBJ · FBX · SMF · BLEND</small>

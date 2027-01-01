@@ -65,6 +65,10 @@ function compact(mesh:EditableMeshData, priorUsed?:Set<number>) {
     looseEdges:mesh.looseEdges?.map(([a,b]):Edge=>[remap[a],remap[b]])};
 }
 
+export function compactAfterEdit(original:EditableMeshData, faces:Face[]) {
+  return compact({...original,faces},usedVerticesOf(original));
+}
+
 function usedVerticesOf(mesh:EditableMeshData) {
   const used=new Set<number>();
   for (const f of mesh.faces) for (const i of f.indices) used.add(i);
@@ -1179,7 +1183,7 @@ export function mergeVertices(
 }
 
 // Merge a connected component of faces into a single simple boundary polygon (BMesh region join).
-function mergeFaceComponent(
+export function mergeFaceComponent(
   allFaces:(Face|null)[],
   compIds:number[]
 ):{face:Face,interiorVerts:number[],dissolvedEndpoints:number[]}|null {
