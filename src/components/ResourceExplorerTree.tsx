@@ -1,3 +1,6 @@
+import { useContext } from "react";
+import { GmaOpenContext } from "../editor-shell/GmaOpenContext";
+import type { ResourceRef } from "../editor-shell/types";
 import { projectSetting } from "../utils/workspace";
 import { beforeChange } from "../utils/useAutoSaveResource";
 import { useTabEffect } from "../utils/tabActivity";
@@ -512,6 +515,34 @@ export default function ResourceExplorerTree<T extends ResourceItem>({
     }));
   };
   useImperativeHandle(ref, () => ({ expandFolderPath }));
+
+  const open = useContext(GmaOpenContext);
+  const handled = useRef<ResourceRef | null>(null);
+  const filtered = useRef<ResourceRef | null>(null);
+  useTabEffect(() => {
+    const target = open?.request;
+    if (!target || target.type !== resourceType || loading) return;
+    if (target.name === selectedName) {
+      open.complete(target);
+      return;
+    }
+    if (handled.current === target) return;
+    const item = items.find(candidate => candidate.name === target.name);
+    if (!item) {
+      // The sprite explorer uses server-side pagination.
+      if (onFilterChange && filtered.current !== target) {
+        filtered.current = target;
+        setQuery(target.name);
+      }
+      return;
+    }
+    handled.current = target;
+    if (!onFilterChange) setQuery("");
+    expandFolderPath(itemFolder(item));
+    setSelectedNames([item.name]);
+    anchorNameRef.current = item.name;
+    onSelect(item);
+  }, [open, resourceType, loading, items, selectedName, onSelect, onFilterChange]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => setDebouncedQuery(query), 200);

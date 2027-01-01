@@ -1,3 +1,4 @@
+import { workspacePeers } from "./workspacePeers.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -134,6 +135,9 @@ export async function registerWorkspace(app, { initialPath, createContext, onCha
   let workspaceId = randomUUID();
   let pending = 0;
   let switching = false;
+  const router = express.Router();
+  router.use(express.json({ limit: "1mb" }));
+  const peers = workspacePeers(router, () => workspaceId);
   let startupError = configError;
   const except = root => config.recentProjects.filter(p => path.relative(root, p.rootPath) !== "");
 
@@ -163,7 +167,7 @@ export async function registerWorkspace(app, { initialPath, createContext, onCha
     const id = randomUUID();
     const next = createContext(project, payload => {
       if (id === workspaceId) onChange(payload);
-    }, id);
+    }, id, event => { if (id === workspaceId) peers.publish(event); }, peers.studioOpen);
     try {
       save({ lastProjectPath: project.yypPath, recentProjects: [
         { ...project, lastOpenedAt: new Date().toISOString() }, ...except(project.rootPath)
@@ -187,8 +191,6 @@ export async function registerWorkspace(app, { initialPath, createContext, onCha
   if (!active) onChange({ workspaceId, activeProject: null, projectRoot: null, projectMap: null,
     status: "프로젝트 미선택", recentlyModified: [] }, true);
 
-  const router = express.Router();
-  router.use(express.json({ limit: "1mb" }));
   router.use((req, res, next) => {
     if (req.method !== "GET" && switching) return res.status(409).json({ error: "프로젝트를 전환하고 있습니다." });
     const id = req.get("X-GMA-Workspace");
@@ -205,13 +207,19 @@ export async function registerWorkspace(app, { initialPath, createContext, onCha
   for (const action of ["open", "create"]) {
     router.post("/" + action, async (req, res) => {
       if (configError) fail(configError);
-      if (pending || active?.busy()) fail("저장, 실행 또는 에이전트 작업이 끝난 뒤 다시 시도하세요.", 409);
-      switching = true;
+      if (peers.pending) fail("이미 프로젝트를 전환하고 있습니다.",409);
       try {
+        // Existing writes and editor flushes still belong to the old context.
+        // Do not lock its write queue while waiting for the editors.
+        await peers.prepare();
+        if (res.destroyed) return;
+        if (pending || active?.busy()) fail("저장, 실행 또는 에이전트 작업이 끝난 뒤 다시 시도하세요.", 409);
+        switching = true;
         await activate(action === "create" ? await createProject(req.body ?? {}) : req.body?.projectPath);
         res.status(action === "create" ? 201 : 200).json(status());
       } finally {
         switching = false;
+        peers.finish();
       }
     });
   }
@@ -228,7 +236,7 @@ export async function registerWorkspace(app, { initialPath, createContext, onCha
     }
     active.router(req, res, next);
   });
-  return { status, close: () => active?.close(true) };
+  return { status, close: () => { peers.close(); return active?.close(true); } };
 }
 
 export function registerMetadata(app, root) {

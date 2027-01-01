@@ -261,7 +261,7 @@ export default function ScriptsTab({ active }) {
     if (!selectedName || detail?.name !== selectedName) return false;
     setSaving(true);
     try {
-      const data = await explorerRequest("/local/scripts/save", { name: selectedName, code });
+      const data = await explorerRequest("/local/scripts/save", { name: selectedName, code, expected: originalCode });
       setOriginalCode(code);
       void loadProjectSymbols("updated");
       publishFloatingCodeSaved({ kind: "script", scriptName: selectedName }, "docked");
@@ -285,7 +285,7 @@ export default function ScriptsTab({ active }) {
     save: () => save({ silent: true }),
     keepaliveSave: () => {
       if (!selectedName) return;
-      const payload = JSON.stringify({ name: selectedName, code });
+      const payload = JSON.stringify({ name: selectedName, code, expected: originalCode });
       const sent = navigator.sendBeacon?.(
         "/local/scripts/save",
         new Blob([payload], { type: "application/json" })

@@ -3,7 +3,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 
 const sections = new Set(["backup", "autotile_meta", "brush_builder", "sequence_meta",
-  "3d_models", "room_3d", "sprite_layers", "history", "dev_logs", "particle_meta", "path_grid"]);
+  "3d_models", "room_3d", "sprite_layers", "history", "dev_logs", "particle_meta", "path_grid", "avoidance"]);
 
 export function cacheRelative(section) {
   if (!sections.has(section)) throw new Error("Unknown project cache directory");

@@ -1,8 +1,9 @@
+import { build as bundle } from "esbuild";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { execFileSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "vite";
 import { smokeLocal } from "./local-bridge-smoke.mjs";
 
@@ -33,6 +34,10 @@ try {
     ...["meshOps.ts", "geometry.js", "editableMesh.js", "transform.js", "gmSpace.js"].map(f => "components/models3d/" + f)
   ]) copy("src/" + file);
 
+  // Resolve the lossless Studio save planner in the build checkout, not on the user machine.
+  await bundle({ entryPoints: ["project/studioPlanner.js"], platform: "node", target: "node22",
+    bundle: true, format: "esm", mainFields: ["module", "main"], outfile: path.join(stage, "project/studioPlanner.js") });
+
   const { name, type, dependencies } = JSON.parse(fs.readFileSync("package.json"));
   fs.writeFileSync(path.join(stage, "package.json"), JSON.stringify({
     name, type, private: true, scripts: { start: "node localServer.js" }, dependencies
@@ -56,12 +61,20 @@ try {
       throw new Error("Missing 3D editor asset: " + asset);
     }
   }
+  if (!entries.includes("dist/avoidance/index.html") || !entries.includes("project/studioPlanner.js") ||
+      !entries.some(f => /^dist\/assets\/avoidance-[\w-]+\.js$/.test(f)) ||
+      !entries.some(f => /^dist\/assets\/GmlStudio-[\w-]+\.js$/.test(f)) ||
+      entries.some(f => /^dist\/.*\.zip$/i.test(f))) {
+    throw new Error("Invalid Avoidance Studio package");
+  }
   if (entries.some(f => exclude.test(f) || /\.(sqlite|pem|key)$/.test(f))) throw new Error("Private release data");
   const files = ["package.json", "localServer.js", "dist", "node_modules", "project", "src"];
   execFileSync("tar.exe", ["-a", "-cf", path.join(temp, "client.zip"), ...files], { cwd: stage });
   const extracted = path.join(temp, "verified");
   fs.mkdirSync(extracted);
   execFileSync("tar.exe", ["-xf", path.join(temp, "client.zip")], { cwd: extracted });
+  const planner = await import(pathToFileURL(path.join(extracted, "project/studioPlanner.js")).href);
+  if (!planner.ProjectDisk || !planner.planSave) throw new Error("Studio planner failed to load");
   await smokeLocal(extracted);
   fs.copyFileSync(path.join(temp, "client.zip"), zip);
   console.log("Packaged", zip);

@@ -406,6 +406,7 @@ export default function RoomsTab({ active, flushRef }) {
   const [placement3d,setPlacement3d] = useState(null);
   const [palette3dTab,setPalette3dTab] = useState("models");
   const camera3d = useRef(null);
+  const studioRevisions = useRef(new Map());
   const savedMeta = useRef("");
   const [items, setItems] = useState([]);
   const [folders, setFolders] = useState([]);
@@ -938,6 +939,7 @@ export default function RoomsTab({ active, flushRef }) {
         savedMeta.current = metaSignature(nextDraft,meta.camera);
         lastSavedSnapshotRef.current.set(selectedName, snapshot);
         draftRef.current = nextDraft;
+        studioRevisions.current.set(selectedName, data.studioRevision ?? 0);
         setDetail(data);
         setDraft(nextDraft);
         const initialLayer = nextDraft.layers.find(layer => layer.name === retainedLayer) || nextDraft.layers.find((layer) => layer.visible !== false) || nextDraft.layers[0] || null;
@@ -977,7 +979,9 @@ export default function RoomsTab({ active, flushRef }) {
     if (selectedNameRef.current === name) setAutoSaveStatus("saving");
     const url = "/local/rooms/"+encodeURIComponent(name);
     const put = async (path,body) => {
-        const response = await fetch(path,{method:"PUT",headers:{"Content-Type":"application/json"},body,keepalive});
+        const headers = {"Content-Type":"application/json"};
+        if (path === url) headers["X-GMA-Studio-Revision"] = String(studioRevisions.current.get(name) ?? 0);
+        const response = await fetch(path,{method:"PUT",headers,body,keepalive});
         const data = await response.json();
         if (!response.ok) throw new Error(data.error || "룸을 저장하지 못했습니다.");
     };
@@ -1725,7 +1729,7 @@ export default function RoomsTab({ active, flushRef }) {
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "룸 Creation Code를 불러오지 못했습니다.");
       setRoomCreationCodeExists(data.exists === true);
-      setCreationCodeModal({ kind: "room", name, code: data.code || "", exists: data.exists === true, loading: false, saving: false });
+      setCreationCodeModal({ kind: "room", name, code: data.code || "", originalCode: data.code || "", exists: data.exists === true, loading: false, saving: false });
     } catch (error) {
       setCreationCodeModal(null);
       showNotice(error instanceof Error ? error.message : "룸 Creation Code를 불러오지 못했습니다.");
@@ -1745,7 +1749,7 @@ export default function RoomsTab({ active, flushRef }) {
         kind: "instance",
         roomName,
         name: instanceName,
-        code: data.code || "",
+        code: data.code || "", originalCode: data.code || "",
         exists: data.exists === true,
         loading: false,
         saving: false
@@ -1776,7 +1780,7 @@ export default function RoomsTab({ active, flushRef }) {
       const response = await fetch(url, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ code: modal.code })
+        body: JSON.stringify({ code: modal.code, expected: modal.originalCode })
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "Creation Code를 저장하지 못했습니다.");

@@ -2,12 +2,13 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { notifyModelBuilt } from "../components/models3d/buildEvents.js";
 
 const eventName = "gma:agent-change";
-let lastId;
+const received = new Set();
 
 // Project SSE replays its latest state on reconnect and includes it in later notifications.
 export function publishAgentChange({ agentChange, projectMap, recentlyModified }) {
-  if (!agentChange?.id || agentChange.id === lastId || !Array.isArray(agentChange.paths)) return;
-  lastId = agentChange.id;
+  if (!agentChange?.id || received.has(agentChange.id) || !Array.isArray(agentChange.paths)) return;
+  received.add(agentChange.id);
+  if (received.size>128) received.delete(received.values().next().value);
   const paths = agentChange.paths;
   for (const path of paths) {
     const match = /^datafiles\/gma_3d\/([^/]+)\.gmvb$/i.exec(path);
@@ -42,7 +43,7 @@ export function useAgentResource(dir, selected, reload, pending, notice, clearSe
     const changed = selected && files.some(path => dir === "datafiles"
       ? path === "datafiles/" + selected : path.startsWith(dir + "/" + selected + "/"));
     if (changed && pending()) {
-      notice?.("에이전트가 이 파일을 변경했습니다. 편집 중인 초안을 유지합니다.");
+      notice?.("다른 편집기에서 이 파일을 변경했습니다. 편집 중인 초안을 유지합니다.");
       return;
     }
     void reload();

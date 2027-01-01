@@ -1,0 +1,127 @@
+.resource-pane {
+  position: relative;
+  container: resource / size;
+  background: #222;
+  color: #ddd;
+}
+.resource-pane button { white-space: nowrap; }
+.resource-pane:focus { outline: none; }
+.particle-switches { display: none; }
+.particle-preview { container: particle / inline-size; }
+.particle-preview > header > button { flex-shrink: 0; }
+@container particle (max-width: 650px) {
+  .particle-preview > header { gap: 4px; padding-inline: 4px; }
+  .particle-preview > header > span {
+    position: absolute;
+    z-index: 2;
+    right: 6px;
+    bottom: 4px;
+    padding: 2px 5px;
+    pointer-events: none;
+    background: #161616cc;
+    color: #ddd;
+  }
+}
+@container particle (max-width: 430px) {
+  .particle-preview > header > button { padding-inline: 4px !important; }
+  .particle-preview > header > select { width: 52px !important; }
+}
+@container resource (max-width: 1170px) {
+  .sprite-pane aside:last-of-type { width: 250px; }
+  .sprite-commands { gap: 2px; padding-inline: 4px; }
+  .sprite-commands select { width: 72px; min-width: 0; }
+  .sprite-commands > button[title="저장 (Ctrl+S)"] { min-width: 28px; }
+  .sprite-commands > span:not([hidden]) { position: absolute; bottom: 34px; z-index: 1; }
+  .sprite-commands > button { padding-inline: 4px !important; }
+  .sprite-commands .file-label { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+}
+.particle-pane .gm-particle-editor > section:first-of-type { max-width: 28cqw; }
+.particle-pane .gm-particle-editor > section:last-of-type { max-width: 38cqw; }
+.sprite-pane [aria-label="프레임 타임라인"] + div {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+}
+@container resource (max-width: 959px) {
+  .particle-switches { display: flex; }
+  .particle-pane [role=separator],
+  .particle-pane [data-side]:not([data-side=system]) > section:first-of-type,
+  .particle-pane [data-side]:not([data-side=emitter]) > section:last-of-type { display: none; }
+  .particle-pane .gm-particle-editor > section:is(:first-of-type, :last-of-type) {
+    max-width: 46cqw;
+    min-width: min(260px, 46cqw);
+  }
+}
+@container resource (max-width: 549px) {
+  .particle-pane [data-side]:not([data-side=preview]) > section:nth-of-type(2) { display: none; }
+  .particle-pane .gm-particle-editor > section:is(:first-of-type, :last-of-type) {
+    max-width: none;
+    flex: 1;
+  }
+}
+.resource-pane .pane-notice {
+  position: absolute;
+  z-index: 60;
+  bottom: 12px;
+  right: 12px;
+  max-width: 90%;
+  padding: 8px 12px;
+  font-size: 11px;
+  border: 1px solid #478462;
+  background: #292929;
+  pointer-events: none;
+}
+.resource-pane .paths-toolbar,
+.resource-pane .paths-toolbar-controls { flex-wrap: nowrap; }
+.path-pane .paths-toolbar > :first-child { min-width: 0; }
+.path-pane aside { min-width: 340px !important; max-width: calc(100cqw - 320px) !important; }
+.font-properties > section, .sound-properties > label { min-width: 0; }
+.sound-pane .sound-content { overflow-y: auto; }
+.sound-pane .sound-workbench { min-height: 330px; }
+.sound-pane .sound-content > aside { height: clamp(156px, 32cqh, 220px); }
+.sound-pane .sound-tools > div:last-child > span { max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sound-pane .sound-tools .edit-tool { flex-shrink: 0; }
+.sound-pane .sound-tools > .relative > .absolute { left: auto; right: 0; }
+.sound-pane .sound-workbench > :first-child { container: waveform / inline-size; }
+@container resource (min-width: 930px) {
+  .font-properties { grid-template-columns: 1.15fr .85fr; }
+  .sound-properties { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+@container resource (max-width: 1199px) {
+  .sound-workbench > [role=separator] { display: none; }
+  .sound-workbench > aside { position: absolute; inset: 0 0 0 auto; z-index: 35; max-width: 100%; box-shadow: -6px 0 18px #1118; }
+}
+@container resource (max-width: 850px) {
+  .resource-pane .paths-toolbar { padding: 6px 8px; gap: 4px; }
+  .resource-pane .paths-toolbar-controls { gap: 4px; }
+  .resource-pane .paths-toolbar button { min-width: 0 !important; padding-inline: 6px !important; font-size: 10px; }
+  .path-pane [role=separator] { display: none; }
+  .path-pane aside { min-width: 340px !important; width: 340px !important; flex-basis: 340px !important; }
+}
+@container resource (max-width: 750px) {
+  .path-pane .paths-toolbar > :first-child { display: none; }
+  .path-pane .paths-toolbar-controls { flex: 1; justify-content: space-between; }
+}
+@container resource (max-height: 470px) {
+  .path-pane aside > :first-child { padding-block: 5px; }
+  .path-pane aside > :first-child > div { display: none; }
+  .path-pane aside > :first-child label { margin-top: 3px; }
+  .sound-pane .sound-workbench { min-height: 305px; }
+  .sound-pane .sound-content > header { height: 44px; }
+}
+@container waveform (max-width: 780px) {
+  .sound-transport { gap: 4px; padding-inline: 8px; }
+  .sound-transport > div { min-width: 0; white-space: nowrap; }
+  .sound-tools { padding: 5px 8px; }
+  .sound-tools .edit-tool { padding-inline: 5px; }
+}
+@container waveform (min-width: 620px) and (max-width: 1150px) {
+  .sound-pane .sound-tools {
+    display: grid;
+    grid-template-columns: repeat(8, max-content);
+    justify-content: space-between;
+  }
+  .sound-tools > div.w-px { display: none; }
+  .sound-tools > div:first-of-type { grid-column: 1 / 4; }
+  .sound-pane .sound-tools > .relative > .absolute { left: 0; right: auto; }
+  .sound-tools > div:last-child { grid-column: 1 / -1; }
+}

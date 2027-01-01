@@ -26,17 +26,22 @@ function expireChunks(dist, current) {
 
 export function publishClient(stage, dist) {
   const home = path.join(stage, "index.html");
+  const studio = path.join(stage, "avoidance", "index.html");
   if (!fs.statSync(home).isFile()) throw new Error("Missing client entry");
   const current = new Set(fs.readdirSync(path.join(stage, "assets")));
   fs.mkdirSync(dist, { recursive: true });
   for (const entry of fs.readdirSync(stage, { recursive: true, withFileTypes: true })) {
     const source = path.join(entry.parentPath, entry.name);
-    if (!entry.isFile() || source === home) continue;
+    if (!entry.isFile() || source === home || source === studio) continue;
     const dest = path.join(dist, path.relative(stage, source));
     fs.mkdirSync(path.dirname(dest), { recursive: true });
     fs.renameSync(source, dest);
   }
   // Old and new entry points now both have complete dependency trees.
+  if (fs.existsSync(studio)) {
+    fs.mkdirSync(path.join(dist, "avoidance"), { recursive: true });
+    fs.renameSync(studio, path.join(dist, "avoidance", "index.html"));
+  }
   fs.renameSync(home, path.join(dist, "index.html"));
   try {
     expireChunks(dist, current);

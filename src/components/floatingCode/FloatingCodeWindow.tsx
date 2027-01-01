@@ -276,7 +276,7 @@ export default function FloatingCodeWindow({ state }: FloatingCodeWindowProps) {
         const res = await fetch(`/local/objects/${encodeURIComponent(currentTarget.objectName)}/event/save`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ fileName: currentTarget.fileName, code: snapshot })
+          body: JSON.stringify({ fileName: currentTarget.fileName, code: snapshot, expected: originalCode })
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || "이벤트 코드를 저장하지 못했습니다.");
@@ -288,7 +288,7 @@ export default function FloatingCodeWindow({ state }: FloatingCodeWindowProps) {
         const res = await fetch("/local/scripts/save", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ name: currentTarget.scriptName, code: snapshot })
+          body: JSON.stringify({ name: currentTarget.scriptName, code: snapshot, expected: originalCode })
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || "스크립트를 저장하지 못했습니다.");
@@ -301,7 +301,7 @@ export default function FloatingCodeWindow({ state }: FloatingCodeWindowProps) {
         const res = await fetch("/local/shaders/save", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ name: currentTarget.shaderName, vsh: snapVsh, fsh: snapFsh })
+          body: JSON.stringify({ name: currentTarget.shaderName, vsh: snapVsh, fsh: snapFsh, expectedVsh: originalVsh, expectedFsh: originalFsh })
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || "셰이더를 저장하지 못했습니다.");
@@ -354,7 +354,7 @@ export default function FloatingCodeWindow({ state }: FloatingCodeWindowProps) {
         const res = await fetch(url, {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ code: snapshot })
+          body: JSON.stringify({ code: snapshot, expected: originalCode })
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || "Creation Code를 저장하지 못했습니다.");
@@ -370,7 +370,7 @@ export default function FloatingCodeWindow({ state }: FloatingCodeWindowProps) {
     } finally {
       setSaving(false);
     }
-  }, []);
+  }, [originalCode, originalVsh, originalFsh]);
 
   const revisionKey = isShader ? `${vsh}\0${fsh}` : code;
   const { flush } = useAutoSaveResource({
@@ -385,19 +385,19 @@ export default function FloatingCodeWindow({ state }: FloatingCodeWindowProps) {
     keepaliveSave: () => {
       const currentTarget = targetRef.current;
       if (currentTarget.kind === "object-event") {
-        const payload = JSON.stringify({ fileName: currentTarget.fileName, code: latestCodeRef.current });
+        const payload = JSON.stringify({ fileName: currentTarget.fileName, code: latestCodeRef.current, expected: originalCode });
         navigator.sendBeacon?.(
           `/local/objects/${encodeURIComponent(currentTarget.objectName)}/event/save`,
           new Blob([payload], { type: "application/json" })
         );
       } else if (currentTarget.kind === "script") {
-        const payload = JSON.stringify({ name: currentTarget.scriptName, code: latestCodeRef.current });
+        const payload = JSON.stringify({ name: currentTarget.scriptName, code: latestCodeRef.current, expected: originalCode });
         navigator.sendBeacon?.("/local/scripts/save", new Blob([payload], { type: "application/json" }));
       } else if (currentTarget.kind === "shader") {
         const payload = JSON.stringify({
           name: currentTarget.shaderName,
           vsh: latestVshRef.current,
-          fsh: latestFshRef.current
+          fsh: latestFshRef.current, expectedVsh: originalVsh, expectedFsh: originalFsh
         });
         navigator.sendBeacon?.("/local/shaders/save", new Blob([payload], { type: "application/json" }));
       }

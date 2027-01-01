@@ -1,8 +1,11 @@
+import { ResourceEditorProvider, useResourceEditor } from "../editor-shell/ResourceEditorContext";
 import { useEffect, useRef, useState } from "react";
 import { ArrowRight, Box, Check, Clock3, FolderOpen, FolderPlus, Search, X } from "lucide-react";
-import { beforeChange } from "../utils/useAutoSaveResource";
-import { bindWorkspace, flushMetadata, workspaceRequest } from "../utils/workspace";
+import { beforeChange, workspaceDirty } from "../utils/useAutoSaveResource";
+import { publishAgentChange } from "../utils/agentChanges";
+import { bindWorkspace, flushMetadata, watchWorkspace, workspaceRequest } from "../utils/workspace";
 import "./projectHub.css";
+import AvoidanceLink from "./AvoidanceLink";
 
 const timeFormat = new Intl.DateTimeFormat("ko-KR", { dateStyle: "medium", timeStyle: "short" });
 
@@ -16,7 +19,13 @@ function FolderField({ label, value, onChange, placeholder, browse }) {
   </label>;
 }
 
-function ProjectHub({ initial, onCancel }) {
+async function saveEditors() {
+  if (!await beforeChange()) return false;
+  await flushMetadata();
+  return true;
+}
+
+export function ProjectHub({ initial, onCancel, studio = false, flush = saveEditors }) {
   const dialog = useRef(null);
   const [state, setState] = useState(initial);
   const [projectPath, setPath] = useState("");
@@ -51,8 +60,7 @@ function ProjectHub({ initial, onCancel }) {
   }
   function activate(action, body) {
     return run(action === "create" ? "프로젝트 생성 중…" : "프로젝트 여는 중…", async () => {
-      if (!await beforeChange()) throw new Error("변경사항을 저장하지 못했습니다. 편집기로 돌아가 저장 상태를 확인하세요.");
-      await flushMetadata();
+      if (!await flush()) throw new Error("변경사항을 저장하지 못했습니다. 편집기로 돌아가 저장 상태를 확인하세요.");
       await workspaceRequest(action, body);
       // Recreate workers, lazy editors and module-level resource caches together.
       try { localStorage.setItem("gm_studio_activeTab", "sprites"); } catch {}
@@ -70,6 +78,7 @@ function ProjectHub({ initial, onCancel }) {
           <p className="text-xs text-[#ababab]">GMAssistant</p>
           <h1 id="hub-heading" className="text-xl font-semibold">{active ? "프로젝트 전환" : "프로젝트 허브"}</h1>
         </div>
+        {!studio && <AvoidanceLink />}
         {active && <button disabled={!!busy} onClick={onCancel} title={active.rootPath}>
           <span className="max-w-[30vw] truncate">{active.name}</span> 돌아가기 <X size={14} />
         </button>}
@@ -139,7 +148,6 @@ function ProjectHub({ initial, onCancel }) {
 export default function Workspace({ children }) {
   const [state, setState] = useState(null);
   const [error, setError] = useState("");
-  const [show, setShow] = useState(false);
   useEffect(() => {
     let live = true;
     workspaceRequest("status").then(data => {
@@ -154,8 +162,21 @@ export default function Workspace({ children }) {
     {error || "프로젝트 확인 중…"}
     {error && <button onClick={() => window.location.reload()}>다시 연결</button>}
   </div>;
+  return <ResourceEditorProvider workspaceId={state.workspaceId}>
+    <BoundWorkspace state={state}>{children}</BoundWorkspace>
+  </ResourceEditorProvider>;
+}
+
+function BoundWorkspace({ state, children }) {
+  const [show, setShow] = useState(false);
+  const editors = useResourceEditor();
+  const flush = async () => await editors.flushTabs() && await saveEditors();
+  useEffect(() => watchWorkspace(state, {
+    flush, dirty: () => editors.hasUnsavedTabs() || workspaceDirty(), studioSaved: publishAgentChange,
+    stale: () => window.alert("다른 창에서 프로젝트를 바꿨습니다. 이 창의 초안을 복사한 뒤 새로고침하세요.")
+  }), [state, editors]);
   return <>
     {state.activeProject && children(state, () => setShow(true))}
-    {(!state.activeProject || show) && <ProjectHub initial={state} onCancel={() => setShow(false)}/>}
+    {(!state.activeProject || show) && <ProjectHub initial={state} flush={flush} onCancel={() => setShow(false)}/>}
   </>;
 }

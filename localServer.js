@@ -1,3 +1,4 @@
+import { registerStudio, checkSource } from "./project/studio.js";
 import { registerWorkspace, registerMetadata } from "./project/workspace.js";
 import { emptyRoom } from "./project/projectTemplate.js";
 import { cachePath, gamePlanPath, writeJsonAtomic } from "./project/projectCache.js";
@@ -78,7 +79,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 dotenv.config({ path: path.join(__dirname, ".env"), quiet: true });
 // A router owns one immutable project selection and all editor caches.
 // Replacing the router also isolates outstanding asynchronous reads.
-function createProjectContext(project, broadcast, workspaceId) {
+function createProjectContext(project, broadcast, workspaceId, notifyEditors, studioOpen) {
 const app = express.Router();
 const projectRoot = project.rootPath;
 const manager = new ProjectManager(projectRoot, project.yypPath);
@@ -4076,6 +4077,8 @@ controllers.routes.post("/local/shaders/save", (req, res) => {
     if (!fs.existsSync(vshPath) || !fs.existsSync(fshPath)) {
       throw Object.assign(new Error("Missing shader source"), { status: 404 });
     }
+    checkSource(vshPath, req.body.expectedVsh, req.body.vsh);
+    checkSource(fshPath, req.body.expectedFsh, req.body.fsh);
     const result = withProjectBackup([vshPath, fshPath], (backupRoot) => {
       fs.writeFileSync(vshPath, req.body.vsh, "utf8");
       fs.writeFileSync(fshPath, req.body.fsh, "utf8");
@@ -6673,6 +6676,7 @@ app.get("/local/rooms/:name", (req, res) => {
     res.json({
       ok: true,
       ...clientMetadata,
+      studioRevision: studio.version("rooms", name),
       name,
       folderPath: getResourceVirtualFolder(metadata)
     });
@@ -6727,6 +6731,7 @@ controllers.routes.put("/local/rooms/:name", (req, res) => {
   try {
     const name = assertResourceIdentifier(req.params.name, "name");
     const { yyPath, metadata } = loadRoom(name);
+    studio.check("rooms", name, req.get("X-GMA-Studio-Revision"));
     const originalNames = new Set(getRoomInstances(metadata).map(instance => instance.name));
     const patch = req.body && typeof req.body === "object" ? req.body : {};
 
@@ -6807,6 +6812,7 @@ controllers.routes.put("/local/rooms/:name/creation-code", (req, res) => {
     const { directory, yyPath, metadata } = loadRoom(name);
     const code = typeof req.body?.code === "string" ? req.body.code : "";
     const codePath = path.join(directory, "RoomCreationCode.gml");
+    checkSource(codePath, req.body.expected, code);
     const result = withProjectBackup([directory, yyPath], (backupRoot) => {
       if (code.trim()) {
         fs.writeFileSync(codePath, code, "utf8");
@@ -6859,6 +6865,7 @@ app.put("/local/rooms/:name/instances/:instName/creation-code", (req, res) => {
     }
     const code = typeof req.body?.code === "string" ? req.body.code : "";
     const codePath = path.join(directory, `InstanceCreationCode_${instName}.gml`);
+    checkSource(codePath, req.body.expected, code);
     const result = withProjectBackup([directory, yyPath], (backupRoot) => {
       if (code.trim()) {
         fs.writeFileSync(codePath, code, "utf8");
@@ -7852,6 +7859,7 @@ app.get("/local/objects/:name", (req, res) => {
     const { metadata } = loadObject(name);
     res.json({
       ok: true,
+      studioRevision: studio.version("objects", name),
       name: metadata.name || metadata["%Name"] || name,
       folderPath: getResourceVirtualFolder(metadata),
       spriteId: normalizeObjectReference(metadata.spriteId),
@@ -8011,6 +8019,7 @@ controllers.routes.post("/local/objects/delete", async (req, res) => {
 controllers.routes.post("/local/objects/:name/properties", async (req, res) => {
   try {
     const name = assertResourceIdentifier(req.params.name, "name");
+    studio.check("objects", name, req.body?.studioRevision);
     const { yyPath } = loadObject(name);
     let text = fs.readFileSync(yyPath, "utf8").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
     if (Object.hasOwn(req.body || {}, "spriteName")) {
@@ -8079,6 +8088,7 @@ controllers.routes.post("/local/objects/:name/event/save", async (req, res) => {
     if (typeof req.body?.code !== "string") throw Object.assign(new Error("code must be a string"), { status: 400 });
     const gmlPath = assertSafeProjectPath(path.join(directory, fileName));
     const relativePath = `objects/${name}/${fileName}`;
+    checkSource(gmlPath, req.body.expected, req.body.code);
     const result = withProjectBackup([gmlPath], (backupRoot) => {
       fs.writeFileSync(gmlPath, req.body.code, "utf8");
       return { backupPath: path.relative(projectRoot, backupRoot).replace(/\\/g, "/") };
@@ -11388,6 +11398,7 @@ controllers.routes.post("/local/scripts/save", async (req, res) => {
     if (!fs.existsSync(gmlPath)) {
       throw Object.assign(new Error("Missing script source"), { status: 404 });
     }
+    checkSource(gmlPath, req.body.expected, req.body.code);
     const result = withProjectBackup([gmlPath], (backupRoot) => {
       fs.writeFileSync(gmlPath, req.body.code, "utf8");
       return {
@@ -13337,7 +13348,23 @@ app.post("/api/local/gm-cli/add-resource", async (req, res) => {
   }
 });
 
-const liveProject = registerLiveProject(app, { project, workspaceId, roomInfo: () => manager.projectMap.roomMeta });
+const liveProject = registerLiveProject(app, { project, workspaceId, notifyEditors, studioOpen,
+    roomInfo: () => manager.projectMap.roomMeta });
+const studio = registerStudio(app, project, workspaceId, (paths, settingsChanged) => {
+  if (settingsChanged) notifyEditors({kind:"studioSettings"});
+  if (!paths.length) return;
+  for (const file of paths) liveProject.change(path.join(projectRoot, file));
+  const structural = paths.some(p => /\.yyp?$/i.test(p));
+  if (structural) manager.initialize();
+  for (const file of paths) manager.updateFileCache(file);
+  const sources = paths.filter(p => /\.gml$/i.test(p));
+  if (structural || sources.length) invalidateGmlProjectSymbols();
+  const agentChange = { id:randomUUID(), paths };
+  broadcast({ status:"synchronized", projectMap:manager.projectMap, recentlyModified:manager.recentlyModified, agentChange });
+  // The normal resource stream pauses in background tabs. Deliver every
+  // changed path on the always-connected workspace stream as well.
+  notifyEditors({kind:"studioSaved",agentChange});
+});
 const watcher = startProjectWatcher(() => chokidar.watch(projectRoot, {
   ignored: (input) => {
     const normalized = input.replace(/\\/g, "/");

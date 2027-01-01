@@ -1,3 +1,4 @@
+import { createCodeEditorWordWrap } from "../utils/codeEditorWordWrap";
 import { useTabEffect } from "../utils/tabActivity";
 import { forwardRef, useEffect, useImperativeHandle, useRef } from "react";
 import { Compartment, EditorState } from "@codemirror/state";
@@ -421,6 +422,7 @@ export const GmGmlEditor = forwardRef<GmGmlEditorHandle, GmGmlEditorProps>(funct
     const createState = (doc: string) => EditorState.create({
       doc,
       extensions: [
+        createCodeEditorWordWrap(),
         tooltips({
           position: "fixed",
           parent: document.body

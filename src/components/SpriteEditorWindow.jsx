@@ -1,3 +1,4 @@
+import { flushSync } from "react-dom";
 import { useAutoSaveResource } from "../utils/useAutoSaveResource";
 import { hasEditingFocus } from "../utils/editorKeys";
 import { DeferredInput } from "./DeferredInput";
@@ -456,10 +457,11 @@ function isPixelCorner(a, b, c) {
     && Math.abs(a.x - c.x) === 1 && Math.abs(a.y - c.y) === 1;
 }
 
-function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focusAreaRef, modalOpen }) {
+function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focusAreaRef, modalOpen, pane, reload }) {
   const [documents, setDocuments] = useState([]);
   const [activeName, setActiveName] = useState("");
-  const [minimized, setMinimized] = useState(false);
+  const [collapsed, setMinimized] = useState(false);
+  const minimized = pane ? !pane.isActive : collapsed;
   const [maximized, setMaximized] = useState(false);
   const [viewport, setViewport] = useState(getWindowViewport);
   const [windowRect, setWindowRect] = useState(() => {
@@ -612,7 +614,8 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
     }, foreground);
   }, [textDraft, textFont, textSize, textBold, textItalic, textAntiAlias, foreground]);
 
-  const { flush: flushDocument } = useAutoSaveResource({
+  const { flush: flushDocument, status } = useAutoSaveResource({
+    active: pane?.isActive ?? true,
     resourceKey: activeDoc?.frames?.length ? activeName : "",
     revision: activeDoc,
     isDirty: modified || Boolean(floatingSelection),
@@ -620,6 +623,26 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
     enabled: !floatingSelection && !fxSession && !resizeKind && !textDraft,
     save: () => saveDocument(false)
   });
+  const paneDirty = modified || Boolean(floatingSelection || textDraft?.value);
+  useEffect(() => { pane?.onDirtyChange(paneDirty); }, [pane?.onDirtyChange, paneDirty]);
+  useEffect(() => {
+    pane?.onStatusChange({ saving: status === "saving", error: status === "error" ? "스프라이트 저장 실패" : null });
+  }, [pane?.onStatusChange, status]);
+  useEffect(() => {
+    if (!pane) return;
+    pane.onRegisterHandle({
+      save: async () => {
+        if (textDraft?.value) flushSync(() => commitTextDraft());
+        return flushDocument();
+      },
+      reload: () => {
+        if (paneDirty || savingRef.current) return false;
+        reload();
+        return true;
+      }
+    });
+    return () => pane.onRegisterHandle(null);
+  }, [pane?.onRegisterHandle, textDraft, paneDirty, flushDocument, reload]);
 
   useEffect(() => {
     function syncProperties(event) {
@@ -1108,7 +1131,7 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
   }
 
   useEffect(() => {
-    if (!activeFrame || minimized) return;
+    if (!activeFrame || minimized || (pane && !pane.isFocused)) return;
     function handleKeyDown(event) {
       // This window also owns non-modal FX, resize and export dialogs.
       // Only their own dismiss/confirm keys may pass the global focus guard.
@@ -3289,6 +3312,7 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
 
   if (documents.length === 0) return null;
 
+  if (pane && minimized) return null;
   if (minimized) {
     return (
       <div onPointerDownCapture={() => { focusAreaRef.current = "editor"; }} onFocusCapture={() => { focusAreaRef.current = "editor"; }}
@@ -3319,9 +3343,9 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
   return (
     <div ref={editorWindowRef} tabIndex={-1} onPointerDownCapture={focusEditor}
       onFocusCapture={() => { focusAreaRef.current = "editor"; }}
-      className="fixed z-[65] overflow-hidden overscroll-contain rounded-[4px] border border-[#505050] bg-[#222222] outline-none text-[#DCDCDC] shadow-2xl"
-      style={windowStyle}>
-      <header
+      className={pane ? "sprite-pane relative flex-1 min-w-0 h-full overflow-hidden bg-[#222222] text-[#DCDCDC]" : "fixed z-[65] overflow-hidden overscroll-contain rounded-[4px] border border-[#505050] bg-[#222222] outline-none text-[#DCDCDC] shadow-2xl"}
+      style={pane ? undefined : windowStyle}>
+      {!pane && <header
         className="flex h-10 cursor-move items-center border-b border-[#141414] bg-[#303030] px-2"
         onPointerDown={startTitleDrag}
         onPointerMove={moveTitleDrag}
@@ -3349,10 +3373,10 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
         <button type="button" onPointerDown={(event) => event.stopPropagation()} onClick={() => setMaximized((value) => !value)} className="grid h-7 w-7 place-items-center rounded-[3px] text-[#9E9E9E] hover:bg-[#424242]" title={maximized ? "복원" : "최대화"}><SpriteEditorIcon name={maximized ? "restore" : "maximize"} /></button>
         <button type="button" onPointerDown={(event) => event.stopPropagation()} onClick={closeEditor}
           className="grid h-7 w-7 place-items-center rounded-[3px] text-[#9E9E9E] hover:bg-[#763535] hover:text-white" title="닫기"><SpriteEditorIcon name="close" /></button>
-      </header>
+      </header>}
 
       {activeDoc ? (
-        <div className="flex h-[calc(100%-40px)] min-h-0">
+        <div className={pane ? "flex h-full min-h-0" : "flex h-[calc(100%-40px)] min-h-0"}>
           <div className="flex min-w-0 flex-1">
           <aside inert={Boolean(fxSession || resizeKind)} className="w-[150px] shrink-0 overflow-y-auto overscroll-contain border-r border-[#141414] bg-[#282828] p-2">
             <div className="grid grid-cols-[repeat(4,28px)] gap-1">
@@ -3766,7 +3790,7 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
         <div className="grid h-[calc(100%-40px)] place-items-center text-xs text-[#9E9E9E]">스프라이트를 여는 중...</div>
       )}
 
-      {!maximized && WINDOW_RESIZE_HANDLES.map(([edge, classes]) => (
+      {!pane && !maximized && WINDOW_RESIZE_HANDLES.map(([edge, classes]) => (
         <div key={edge} aria-hidden="true"
           className={`absolute z-50 touch-none select-none ${classes}`}
           onPointerDown={(event) => startResize(event, edge)}

@@ -5,6 +5,7 @@ export type CodeEditorSettings = {
   fontSize: number;
   fontWeight: number;
   ligatures: boolean;
+  wordWrap: boolean;
   indentSize: 2 | 4;
   autoSave: boolean;
   autoSaveIntervalSec: number;
@@ -20,6 +21,7 @@ export const DEFAULT_CODE_EDITOR_SETTINGS: CodeEditorSettings = {
   fontSize: 13,
   fontWeight: 400,
   ligatures: true,
+  wordWrap: false,
   indentSize: 4,
   autoSave: true,
   autoSaveIntervalSec: 0.7
@@ -47,6 +49,7 @@ function normalizeSettings(value: Partial<CodeEditorSettings> | null): CodeEdito
     ligatures: typeof value?.ligatures === "boolean"
       ? value.ligatures
       : DEFAULT_CODE_EDITOR_SETTINGS.ligatures,
+    wordWrap: typeof value?.wordWrap === "boolean" ? value.wordWrap : DEFAULT_CODE_EDITOR_SETTINGS.wordWrap,
     indentSize: value?.indentSize === 2 ? 2 : 4,
     autoSave: typeof value?.autoSave === "boolean"
       ? value.autoSave
@@ -68,7 +71,7 @@ export function loadCodeEditorSettings(): CodeEditorSettings {
 export function saveCodeEditorSettings(settings: Partial<CodeEditorSettings>): CodeEditorSettings {
   const next = normalizeSettings(settings);
   if (typeof window !== "undefined") {
-    window.localStorage.setItem(CODE_EDITOR_SETTINGS_STORAGE_KEY, JSON.stringify(next));
+    try { window.localStorage.setItem(CODE_EDITOR_SETTINGS_STORAGE_KEY, JSON.stringify(next)); } catch {}
     window.dispatchEvent(new CustomEvent<CodeEditorSettings>(CODE_EDITOR_SETTINGS_EVENT, { detail: next }));
     ensureUserCodeFontCss(next.fontFamily);
   }

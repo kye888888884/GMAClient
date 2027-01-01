@@ -1,0 +1,33 @@
+/* Keep the inspector mounted so folding it does not discard input or splits. */
+.resource-shell .compound-pane[data-collapsed=true] > .pane-inspector,
+.resource-shell .compound-pane[data-collapsed=true] > .pane-inspector + * {
+  display: none;
+}
+.resource-shell .compound-pane > .pane-inspector {
+  max-width: min(42%, 460px);
+  min-width: min(245px, 60%);
+}
+.resource-shell .compound-pane .pane-code {
+  container-type: inline-size;
+}
+@container (max-width: 780px) {
+  .resource-shell .pane-code > aside {
+    position: absolute;
+    inset: 0 0 0 auto;
+    z-index: 15;
+    max-width: 100%;
+    box-shadow: -6px 0 18px #0006;
+  }
+}
+.resource-shell .pane-code > aside { max-width: min(100%, max(54%, 360px)); }
+.resource-shell .pane-code > :first-child { min-width: 0 !important; }
+.resource-shell .compound-pane .pane-header {
+  flex-wrap: wrap;
+  height: auto;
+  min-height: 48px;
+  padding-block: 6px;
+}
+.resource-shell .compound-pane .pane-header > :first-child { flex: 1 1 100px; }
+.resource-shell .compound-pane .pane-header > button { font-size: 11px; }
+.resource-shell .compound-pane .pane-header > button[title$="플로팅 창으로 띄우기"],
+.resource-shell .compound-pane button[title="플로팅 창으로 띄우기"] { display: none; }

@@ -1,0 +1,44 @@
+.resource-quick-open {
+  position: fixed;
+  inset: min(14vh, 108px) 0 auto;
+  width: min(540px, calc(100vw - 24px));
+  max-width: none;
+  max-height: 82dvh;
+  margin: 0 auto;
+  padding: 0;
+  overflow: auto;
+  border: 1px solid #505852;
+  border-radius: 8px;
+  box-shadow: 0 18px 54px #0009;
+  background: #232625;
+  color: #e3e8e5;
+  font: 13px "Segoe UI", sans-serif;
+}
+.resource-quick-open::backdrop { background: #080c0f66; }
+.resource-quick-open * { box-sizing: border-box; }
+.resource-quick-open button,
+.resource-quick-open .quick-field,
+.resource-quick-open .quick-help { display: flex; align-items: center; gap: 10px; }
+.resource-quick-open button {
+  border: 0; background: none; color: inherit; padding: 0; cursor: pointer; font: inherit;
+}
+.resource-quick-open button:focus-visible { outline: 1px solid #7ed7a4; }
+.resource-quick-open .quick-field { padding: 10px 14px; border-bottom: 1px solid #3c4540; color: #86dbaa; }
+.resource-quick-open input {
+  flex: 1; min-width: 0; padding: 4px 0; outline: none; border: 0; background: none;
+  color: #f2f6f4; font: inherit; font-size: 15px;
+}
+.resource-quick-open .quick-field button { padding: 5px; color: #becac3; }
+.resource-quick-open .quick-list { max-height: min(400px, 55dvh); overflow-y: auto; overscroll-behavior: contain; }
+.resource-quick-open .quick-list button { width: 100%; padding: 0 16px; color: #aebfb5; }
+.resource-quick-open .quick-list button:hover { background: #343a37; }
+.resource-quick-open .quick-list button[aria-selected=true] { background: #304e40; box-shadow: inset 3px 0 #72d9a0; }
+.resource-quick-open .quick-icon { color: #8ddcb0; }
+.resource-quick-open .quick-star { color: #efbf62; }
+.resource-quick-open .quick-name {
+  flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+  text-align: left; font: 13px Consolas, monospace; color: #eff6f1;
+}
+.resource-quick-open small, .resource-quick-open .quick-help { font-size: 11px; color: #bcc8c1; }
+.resource-quick-open .quick-help { gap: 18px; border-top: 1px solid #3c4540; padding: 8px 15px; }
+.resource-quick-open p { margin: 0; padding: 32px 10px; text-align: center; color: #b8c4bd; }

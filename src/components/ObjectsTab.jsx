@@ -495,7 +495,7 @@ export default function ObjectsTab({ active, openRequest }) {
     try {
       await explorerRequest(`/local/objects/${encodeURIComponent(objectName)}/event/save`, {
         fileName,
-        code: snapshotCode
+        code: snapshotCode, expected: buffer.originalCode
       });
       if (selectedNameRef.current === objectName) {
         setEventBuffers((current) => {
@@ -784,7 +784,7 @@ export default function ObjectsTab({ active, openRequest }) {
     onError: showNotice,
     save: async () => {
       const patch = pendingProperties;
-      await explorerRequest(`/local/objects/${encodeURIComponent(selectedName)}/properties`, patch);
+      await explorerRequest(`/local/objects/${encodeURIComponent(selectedName)}/properties`, { ...patch, studioRevision: detail?.studioRevision });
       setPendingProperties(current => current === patch ? null : current);
       if (Object.hasOwn(patch, "spriteName")) {
         setItems(current => current.map(item => item.name === selectedName

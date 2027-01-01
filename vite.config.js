@@ -8,9 +8,11 @@ import { stagedClientBuild } from "./scripts/publishClient.js";
 export default defineConfig({
   plugins: [react(), tailwindcss(), stagedClientBuild()],
   worker: { format: "es" },
+  build: { rollupOptions: { input: { main: "index.html", avoidance: "avoidance/index.html" } } },
   resolve: { alias: { "@gma/live-engine": fileURLToPath(new URL("./live-engine/src/index.ts", import.meta.url)) } },
   define: {
     "import.meta.env.GMA_LIVE": "true",
+    "import.meta.env.GMA_AVOIDANCE": "true",
     "import.meta.env.VITE_ASSET_SERVER_URL": JSON.stringify(publicAssetUrl)
   },
   server: {

@@ -1,3 +1,6 @@
+import { GmaOpenContext } from "./editor-shell/GmaOpenContext";
+import { gmaTabs, parseGmaLink } from "./editor-shell/registry";
+import AvoidanceLink from "./components/AvoidanceLink";
 import Workspace from "./components/ProjectHub";
 import { publishAgentChange } from "./utils/agentChanges";
 import { beforeChange, flushWorkspace, useSaveStatus } from "./utils/useAutoSaveResource";
@@ -6,7 +9,7 @@ import { backgroundJson, monitorGame, pollVisible, subscribeProject } from "./ut
 import { initialAssetUrl } from "./utils/assetUrl";
 import { TabActivity } from "./utils/tabActivity";
 import { useStableHandlers } from "./utils/useStableHandlers";
-import { memo, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { memo, useMemo, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { lazyPanel } from "./components/lazyPanel";
 import {
   AudioLines,
@@ -195,12 +198,29 @@ function Editor({ workspace, switchProject }) {
   const [stale, setStale] = useState(false);
   const modelFlush = useRef(null);
   const roomFlush = useRef(null);
+  const [request, setRequest] = useState(() => parseGmaLink(new URL(location.href)));
+  const complete = useCallback(target => {
+    const url = new URL(location.href);
+    const link = parseGmaLink(url);
+    if (link && link.type === target.type && link.name === target.name) {
+      url.searchParams.delete("tab");
+      url.searchParams.delete("open");
+      url.searchParams.delete("subTarget");
+      history.replaceState(history.state, "", url);
+    }
+    setRequest(current => current === target ? null : current);
+  }, []);
   const [activeTab, activateTab] = useState(() => {
+    if (request) return gmaTabs[request.type];
     const saved = localStorage.getItem("gm_studio_activeTab")
       || localStorage.getItem("activeTab")
       || localStorage.getItem("gm_active_tab");
     return tabs.some(tab => tab.id === saved) ? saved : "sprites";
   });
+  useEffect(() => {
+    if (request && gmaTabs[request.type] !== activeTab) complete(request);
+  }, [request, activeTab, complete]);
+  const openContext = useMemo(() => ({ request, complete }), [request, complete]);
   const [openObjectRequest, setOpenObjectRequest] = useState(null);
   const [openModelRequest, setOpenModelRequest] = useState(null);
   async function setActiveTab(next) {
@@ -734,6 +754,7 @@ function Editor({ workspace, switchProject }) {
             className="flex h-7 items-center gap-1 rounded-[3px] border border-[#416551] bg-[#26372e] px-2 text-[11px] text-[#a4deb8] hover:bg-[#304d3d] aria-pressed:bg-[#356a4a] aria-pressed:text-white">
             <Activity size={14}/><span className="hidden md:inline">라이브</span><small className="text-[9px] font-semibold">BETA</small>
           </button>}
+          <AvoidanceLink />
           <AuthHeader />
           <div ref={toolsMenuRef} className="relative">
             <button
@@ -830,6 +851,7 @@ function Editor({ workspace, switchProject }) {
         </aside>
 
         <main onPointerDownCapture={() => { spriteFocusRef.current = "inspector"; }} className="min-h-0 min-w-0 flex-1 overflow-hidden border-l border-[#141414] bg-[#1B1B1B] p-3">
+          <GmaOpenContext.Provider value={openContext}>
           <div className={activeTab === "sprites" ? "h-full" : "hidden h-full"}
             onPointerDownCapture={() => { spriteFocusRef.current = "inspector"; }}
             onFocusCapture={() => { spriteFocusRef.current = "inspector"; }}>
@@ -852,6 +874,7 @@ function Editor({ workspace, switchProject }) {
           <div className={activeTab === "rooms" ? "h-full" : "hidden h-full"}><WorkspaceTab component={RoomsTab} active={activeTab === "rooms"} flushRef={roomFlush} /></div>
           {PIXEL_ART_TAB_ENABLED && <div className={activeTab === "pixel" ? "h-full" : "hidden h-full"}><WorkspaceTab component={PixelArtTab} active={activeTab === "pixel"} baseUrl={baseUrl} apiKey={apiKey} {...spriteActions} /></div>}
           <div className={activeTab === "agent" ? "h-full" : "hidden h-full"}><WorkspaceTab component={AgentTab} planOnly={planOnly} setPlanOnly={setPlanOnly} planRevision={planRevision} active={activeTab === "agent"} initialPrompt={agentPrompt} initialAttachedPaths={agentInitialAttachedPaths} onConnectionSettings={() => setShowSettings(true)} /></div>
+          </GmaOpenContext.Provider>
         </main>
 
         {rightOpen && <GamePlanPanel project={workspace.activeProject.name} revision={planRevision} onPlan={startPlanning} onClose={() => setRightOpen(false)} />}

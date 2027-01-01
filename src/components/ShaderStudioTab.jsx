@@ -803,7 +803,7 @@ export default function ShaderStudioTab({
       const response = await fetch("/local/shaders/save", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: shaderName, vsh, fsh })
+        body: JSON.stringify({ name: shaderName, vsh, fsh, expectedVsh: originalVsh, expectedFsh: originalFsh })
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "쉐이더 저장에 실패했습니다.");
@@ -832,7 +832,7 @@ export default function ShaderStudioTab({
     save: () => save({ silent: true }),
     keepaliveSave: () => {
       if (!shaderName) return;
-      const payload = JSON.stringify({ name: shaderName, vsh, fsh });
+      const payload = JSON.stringify({ name: shaderName, vsh, fsh, expectedVsh: originalVsh, expectedFsh: originalFsh });
       const sent = navigator.sendBeacon?.(
         "/local/shaders/save",
         new Blob([payload], { type: "application/json" })

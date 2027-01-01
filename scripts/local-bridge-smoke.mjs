@@ -47,6 +47,9 @@ export async function smokeLocal(cwd) {
     assert.equal(status.status, 200);
     assert.equal((await status.json()).selected, false);
     assert.equal((await request("/")).status, 200);
+    const studio = await request("/avoidance/");
+    assert.equal(studio.status, 200);
+    assert.match(await studio.text(), /assets\/avoidance-[\w-]+\.js/);
     for (const path of ["/auth/me", "/ai/credits", "/admin", "/api/jobs"]) {
       assert.equal((await request(path)).status, 404, path);
     }
