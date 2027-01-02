@@ -51,6 +51,7 @@ export class GmlBridge {
   private busy = false
   private request?: PreviewRequest
   private queued = false
+  private pendingRoom?: string
   private code?: PreviewCode
   private revision = 0
   private target = 0
@@ -279,6 +280,7 @@ export class GmlBridge {
   private fail(error: string | Diagnostic, terminate = false) {
     clearTimeout(this.timeout)
     this.busy = this.queued = false
+    this.pendingRoom = undefined
     this.request = undefined
     if (terminate) {
       this.startupRetried = false
@@ -368,7 +370,7 @@ export class GmlBridge {
       this.lastStatusTime = now
       this.onState(reply.state)
     }
-    if (this.queued && !this.busy && !(reply.state.dead && this.stopOnDeath)) this.send()
+    if ((this.pendingRoom || this.queued) && !this.busy && !(reply.state.dead && this.stopOnDeath)) this.send()
   }
   tryRefreshImages(paths:string[],code?:PreviewCode) {
     if (!this.provider?.readImages || this.config.mode!=='run' ||
@@ -394,12 +396,23 @@ export class GmlBridge {
   private send(load?: PreviewCode, seek = false, patch: boolean | 'paused' = false, refreshImages?:string[],liveEdit?:LiveEdit) {
     if (this.disposed) return
     this.queued = false
+    const roomGoto = this.pendingRoom
+    if (load || seek || refreshImages) {
+      if (!patch && !refreshImages) this.pendingRoom = undefined
+    } else if (roomGoto) {
+      this.pendingRoom = undefined
+      if (this.state.ended || roomGoto === this.state.room) return
+      // The transition tick has no Draw. Present the destination's first
+      // Step and Draw in this request even when the clock is paused.
+      this.target = this.state.frame + 2
+    }
     const keys = Array.from(new Set(Array.from(this.held).flatMap(codeToKeys)))
     const pausedEdit = patch==='paused'
     const message: PreviewRequest = {
       refreshImages,liveEdit,pausedEdit,
       id: ++this.seq, frame: this.target, load, engine: load ? this.config : undefined, revision: this.revision, hot:patch===true, seek, watch: this.watch,
       input: { ...this.input, keys, pressed: Array.from(this.pressed), released: Array.from(this.released),
+        roomGoto: load || seek || refreshImages ? undefined : roomGoto,
         mouse: this.mouse, teleport: this.teleport },
       stopOnDeath: this.stopOnDeath, grace: this.grace,
     }
@@ -456,8 +469,8 @@ export class GmlBridge {
       this.replayInputs.push({frame:start,input})
       this.lastRecorded=key
     }
-    if (input.pressed?.length || input.released?.length || input.mousePressed || input.mouseReleased || input.wheel || input.teleport || input.revive) {
-      const held={...input,pressed:[],released:[],mousePressed:0,mouseReleased:0,wheel:0,teleport:false,revive:false}
+    if (input.pressed?.length || input.released?.length || input.mousePressed || input.mouseReleased || input.wheel || input.teleport || input.revive || input.roomGoto) {
+      const held={...input,pressed:[],released:[],mousePressed:0,mouseReleased:0,wheel:0,teleport:false,revive:false,roomGoto:undefined}
       this.replayInputs.push({frame:start+1,input:held})
       this.lastRecorded=JSON.stringify(held)
     }
@@ -481,6 +494,12 @@ export class GmlBridge {
     this.target = frame
     if (this.retryAssets && !this.committed) { this.reload(); return }
     this.send(!this.worker || this.state.phase === 'error' || this.request?.load ? this.code : undefined, true)
+  }
+  goToRoom(name: string) {
+    if (!name || this.disposed || !this.worker || !this.provider?.readRoom || this.config.mode !== 'run' ||
+        this.config.studio || this.state.phase !== 'ready' || this.state.ended) return
+    this.pendingRoom = name
+    if (!this.busy) this.send()
   }
   advance(frame: number, input: GmlInput, stopOnDeath: boolean) {
     this.target = frame

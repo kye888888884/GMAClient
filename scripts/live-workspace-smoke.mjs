@@ -236,11 +236,11 @@ async function run(port) {
     text:el.querySelector(".gma-live-status")?.innerText,line:el.querySelector(".gma-live-line")?.innerText,
     values:Object.fromEntries([...el.querySelectorAll("dl div")].map(div=>[div.firstChild.textContent,div.lastChild.textContent]))}));
   const button=name=>page.getByRole("button",{name,exact:true});
-  const startRoom=button("라이브 시작 룸");
-  const roomList=page.getByRole("listbox",{name:"라이브 시작 룸"});
+  const currentRoom=button("라이브 현재 룸");
+  const roomList=page.getByRole("listbox",{name:"라이브 현재 룸"});
   const roomRow=name=>roomList.getByRole("button",{name,exact:true});
   const selectRoom=async name=>{
-    await startRoom.click();
+    await currentRoom.click();
     await roomList.getByRole("textbox").fill(name);
     await roomRow(name).click();
   };
@@ -540,7 +540,7 @@ async function run(port) {
       assert.equal(await focused(),false);
       await waitValue("tabHeld",0);
       await page.keyboard.up("Tab");
-      await startRoom.focus();
+      await currentRoom.focus();
       await page.keyboard.press("Tab");
       assert.ok(await button("라이브 일시정지").evaluate(el=>el===document.activeElement));
       assert.ok(await page.evaluate(()=>window.editorKeys.includes("keydown:Tab")));
@@ -721,7 +721,7 @@ async function run(port) {
       // Disconnect a real EventSource and leave edits in the server history.
       const eventCount=requests.filter(r=>r[0]==="events").length;
       await page.evaluate(()=>window.simulateLiveDisconnect());
-      await change(()=>{put(step,"global.marker=501;"); put(png,image(1,128,255));});
+      await change(()=>{put(step,'global.marker=501; if (keyboard_check_pressed(ord("J"))) room_goto(rmNext);'); put(png,image(1,128,255));});
       await waitValue("marker",501);
       assert.equal(await pixel(60),"1,128,255");
       assert.ok(requests.filter(r=>r[0]==="events").length>eventCount);
@@ -740,7 +740,10 @@ async function run(port) {
       assert.match((await state()).text,/30 Hz/);
       await page.keyboard.press("Tab");
       assert.ok(await focused(),"replacing the live canvas lost game focus");
-      await startRoom.click();
+      const snapshots=()=>requests.filter(r=>r[0]==="snapshot").length;
+      const beforeJump=snapshots();
+      const gameWorker=page.workers().find(w=>w.url().includes("preview.worker"));
+      await currentRoom.click();
       await roomRow("Rooms").click();
       await roomRow("Stages").click();
       await roomRow("rmNext").waitFor();
@@ -753,14 +756,32 @@ async function run(port) {
       await roomRow("rmNext").click();
       await panel.locator(".gma-live-status strong").filter({hasText:"rmNext"}).waitFor();
       assert.equal(await pixel(),"68,136,204");
-      await startRoom.click();
+      await waitValue("marker",501);
+      await button("라이브 일시정지").click();
+      await currentRoom.click();
       await roomRow("rmNext").waitFor();
       assert.equal(await roomRow("rmNext").getAttribute("aria-current"),"true");
       await page.keyboard.press("Escape");
       await roomList.waitFor({state:"hidden"});
+      const atPause=Number((await state()).text.match(/(\d+) f/)[1]);
       await selectRoom("rmStart");
       await panel.locator(".gma-live-status strong").filter({hasText:"rmStart"}).waitFor();
       assert.equal(await pixel(60),"1,128,255");
+      assert.equal(Number((await state()).text.match(/(\d+) f/)[1]),atPause+2);
+      assert.equal(snapshots(),beforeJump);
+      assert.ok(gameWorker && page.workers().includes(gameWorker));
+      await button("라이브 재생").click();
+      await canvas.click();
+      await page.keyboard.press("j");
+      await panel.locator(".gma-live-status strong").filter({hasText:"rmNext"}).waitFor();
+      await currentRoom.click();
+      await roomRow("rmNext").waitFor();
+      assert.equal(await roomRow("rmNext").getAttribute("aria-current"),"true");
+      await page.keyboard.press("Escape");
+      await button("최신 파일로 다시 실행").click();
+      await panel.locator(".gma-live-status strong").filter({hasText:"rmStart"}).waitFor();
+      await ready();
+      console.log("Current room, paused jump, game-driven transition and restart PASS");
       // Check actual pixels, collision geometry and GML results after adding
       // resources to an already-open project. No editor refresh is involved.
       const graph = [
@@ -915,7 +936,7 @@ async function run(port) {
     await live.click();
     await ready();
     assert.equal(await pixel(),"99,98,97");
-    await startRoom.click();
+    await currentRoom.click();
     await roomRow("rmStart").waitFor();
     assert.equal(await roomList.getByRole("button").count(),1);
     await page.keyboard.press("Escape");

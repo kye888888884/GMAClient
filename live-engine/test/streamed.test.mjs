@@ -564,6 +564,36 @@ test('room revisits reclaim orphaned surfaces and buffers while keeping shared c
   }
 })
 
+test('manual room jump keeps the running game and respects a destination redirect only once',async()=>{
+  const {player,stream,requests}=make(page('start'),{
+    gateway:page('gateway','global.visits++; room_goto(stage);'),
+    stage:page('stage','global.entered=global.steps;'),
+  })
+  const load=code()
+  load.project.objects[0].persistent=true
+  load.project.objects[0].events={
+    Create_0:'global.steps=0; global.visits=0; global.ends=0;',
+    Step_0:'global.steps++;',
+    Other_5:'global.ends++;',
+  }
+  run(player,5,load)
+  const actor=player.rt.of('objTest')[0]
+  const req={id:6,frame:7,grace:0,input:{roomGoto:'gateway'},stopOnDeath:false}
+  player.start(req)
+  while (!player.done) {
+    player.advance(req)
+    if (player.rt.pendingRoom) await stream.settle(player.rt)
+  }
+  assert.deepEqual(requests,['gateway','stage'])
+  assert.equal(player.rt.room.name,'stage')
+  assert.equal(player.rt.of('objTest')[0],actor)
+  assert.equal(player.rt.global.visits,1)
+  assert.equal(player.rt.global.ends,2)
+  assert.equal(player.rt.global.entered,5)
+  assert.equal(player.rt.global.steps,6)
+  assert.equal(player.rt.frame,7)
+})
+
 test('deferred rooms execute once per visit, retain globals and evict old placements and code',async()=>{
   const others={}
   for(let i=1;i<=6;i++) others['r'+i]=page('r'+i,'global.visits+=1;'+(i===6?'':'room_goto_next();'))

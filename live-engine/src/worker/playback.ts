@@ -415,12 +415,12 @@ export class Playback {
     else {
       input = this.grace > 0 ? { ...this.input, invincible: true } : this.input
       if (this.grace > 0) this.grace--
-      if (input.pressed?.length || input.released?.length || input.mousePressed || input.mouseReleased || input.wheel || input.teleport || input.revive) {
+      if (input.pressed?.length || input.released?.length || input.mousePressed || input.mouseReleased || input.wheel || input.teleport || input.revive || input.roomGoto) {
         this.input = { ...input, invincible: this.input.invincible, pressed: [], released: [],
-          mousePressed: 0, mouseReleased: 0, wheel:0, teleport: false, revive: false }
+          mousePressed: 0, mouseReleased: 0, wheel:0, teleport: false, revive: false, roomGoto: undefined }
       }
       if ((!this.assets.native && !input.invincible) || input.keys?.length || input.pressed?.length || input.released?.length ||
-          input.mouse || input.wheel || input.infiniteJump || input.showHitbox || input.teleport || input.revive) this.clean = false
+          input.mouse || input.wheel || input.infiniteJump || input.showHitbox || input.teleport || input.revive || input.roomGoto) this.clean = false
     }
     // Streamed run mode gets a bounded replay from the host on reload.
     // Do not retain a second, unbounded log of pointer changes here.

@@ -97,6 +97,7 @@ export class LiveEngine {
   /** For running streamed games with unchanged dimensions and collision masks. */
   tryRefreshImages(paths:string[],code?:PreviewCode) { return this.gml.tryRefreshImages(paths,code) }
   getGmlStatus() { return this.gml.state }
+  goToRoom(name: string) { this.gml.goToRoom(name) }
   inspectGml(name: string) { this.gml.inspect(name) }
   setGmlMouse(x: number, y: number, buttons: number) { this.gml.setMouse(x, y, buttons) }
   setGmlWheel(delta:number) { this.gml.setWheel(delta) }

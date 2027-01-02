@@ -282,8 +282,8 @@ await withSmokeBridge({ cwd: process.env.GMA_SMOKE_CLIENT || path.resolve(import
       await button("라이브 미리보기",gma).click();
       const screen=gma.locator('.gma-live[data-state="ready"] .gma-live-screen canvas');
       await screen.waitFor();
-      await gma.getByRole("button",{name:"라이브 시작 룸"}).click();
-      await gma.getByRole("listbox",{name:"라이브 시작 룸"}).getByRole("button",{name:"battle",exact:true}).click();
+      await gma.getByRole("button",{name:"라이브 현재 룸"}).click();
+      await gma.getByRole("listbox",{name:"라이브 현재 룸"}).getByRole("button",{name:"battle",exact:true}).click();
       const shown=async(name,width,height)=>gma.waitForFunction(([name,width,height])=>{
         const c=document.querySelector('.gma-live[data-state="ready"] .gma-live-screen canvas');
         return c?.width===width && c.height===height &&

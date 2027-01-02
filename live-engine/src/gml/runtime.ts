@@ -55,6 +55,7 @@ export interface GmlInput {
   infiniteJump?: boolean
   teleport?: boolean
   revive?: boolean
+  roomGoto?: string
 }
 export interface PreviewOptions {
   // A speculative VM can start at a captured room boundary after linking.
@@ -1259,6 +1260,12 @@ export class GmlRuntime implements VmHost {
     s.frame++
     if (s.voices.size) advanceVoices(this)
     this.setInput(input)
+    // A manual jump uses the same room lifecycle as room_goto, before
+    // another Step in the old room. A replay may refer to a removed room.
+    if (this.liveRun && input.roomGoto && input.roomGoto !== this.room.name) {
+      const index = this.assets.rooms.findIndex(room => room.name === input.roomGoto)
+      if (index >= 0) this.goto(ROOM + index)
+    }
     if (s.nextRoom === undefined) this.runStepEvents()
     this.purge()
     this.transition()

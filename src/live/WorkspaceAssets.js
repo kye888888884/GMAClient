@@ -127,10 +127,6 @@ export class WorkspaceAssets {
     // diagnostic even if EventSource only reports a generic network error.
     if (!this.current && !this.request) this.refresh(true);
   }
-  choose(room) {
-    this.selected = room;
-    this.refresh(true);
-  }
   async rescan() {
     if (this.closed) return;
     this.rescanning?.abort();

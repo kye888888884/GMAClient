@@ -190,7 +190,7 @@ export class LiveSession {
     this.swappingImages = false;
     this.pending = true;
     const entry = code.project.room;
-    this.update({ config, order, warnings, entry, error: "", audioError: "", loading: true });
+    this.update({ config, order, warnings, error: "", audioError: "", loading: true });
     this.version = revision;
     const old = this.engine;
     const replace = !old || entry !== this.entry || config.width !== old.config.width ||
@@ -345,10 +345,12 @@ export class LiveSession {
       this.unlocking = false;
     }
   }
-  reset(room) {
+  goToRoom(name) {
+    if (this.ownsAssets && !this.pending) this.engine?.goToRoom(name);
+  }
+  reset() {
     this.restart = true;
-    if (room !== undefined) this.assets.choose(room);
-    else void this.assets.rescan();
+    void this.assets.rescan();
   }
   dispose() {
     if (this.closed) return;

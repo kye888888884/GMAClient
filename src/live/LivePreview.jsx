@@ -12,7 +12,7 @@ function Control({ label, icon: Icon, ...props }) {
   return <button type="button" title={label} aria-label={label} {...props}><Icon size={14}/></button>;
 }
 
-const StartRoomPicker = memo(function StartRoomPicker({ session, order, entry }) {
+const CurrentRoomPicker = memo(function CurrentRoomPicker({ session, order, room, disabled }) {
   const [open, setOpen] = useState(false);
   const [catalog, setCatalog] = useState(null);
   // Live snapshots intentionally defer room files. Only look up their virtual
@@ -30,9 +30,9 @@ const StartRoomPicker = memo(function StartRoomPicker({ session, order, entry })
     return () => controller.abort();
   }, [open, order, catalog]);
   const rooms = useMemo(() => order.map(name => ({ name, folderPath: catalog?.folders.get(name) })), [order, catalog]);
-  return <ResourceTreePicker kind="room" ariaLabel="라이브 시작 룸" placeholder="룸 이름 또는 폴더 경로 검색"
-    items={rooms} selectedName={entry} disabled={!entry} loading={!catalog} onOpenChange={setOpen}
-    onChange={name => { if (name && name !== entry) session.current?.reset(name); }}/>;
+  return <ResourceTreePicker kind="room" ariaLabel="라이브 현재 룸" placeholder="룸 이름 또는 폴더 경로 검색"
+    items={rooms} selectedName={room} disabled={disabled || !room} loading={!catalog} onOpenChange={setOpen}
+    onChange={name => { if (name && name !== room) session.current?.goToRoom(name); }}/>;
 });
 
 function VolumeControl({ session, volume = 0 }) {
@@ -84,7 +84,7 @@ export default function LivePreview({ workspace, minimized, setWindow, modalOpen
   useEffect(() => {
     session.current?.setSuspended(minimized || modalOpen);
   }, [minimized, modalOpen, workspace.workspaceId]);
-  const { config, status, entry, error, connection, loading, playing } = view;
+  const { config, status, error, connection, loading, playing } = view;
   const output = status?.output ?? config;
   const disabled = !status || loading || !!error || connection === "stale";
   const focused = status?.fields?.filter(([key]) => !key.startsWith("__")).slice(0, 40) ?? [];
@@ -104,8 +104,9 @@ export default function LivePreview({ workspace, minimized, setWindow, modalOpen
       <Control label="라이브 닫기" icon={X} onClick={() => setWindow("closed")}/>
     </header>
     <div className="gma-live-tools">
-      <span className="gma-live-room-label">시작 룸</span>
-      <StartRoomPicker key={workspace.workspaceId} session={session} order={view.order} entry={entry}/>
+      <span className="gma-live-room-label">현재 룸</span>
+      <CurrentRoomPicker key={workspace.workspaceId} session={session} order={view.order}
+        room={status?.room} disabled={disabled || status?.ended}/>
       <Control label={playing ? "라이브 일시정지" : "라이브 재생"} icon={playing ? Pause : Play}
         onClick={()=>session.current?.toggle()} disabled={disabled}/>
       <Control label="라이브 한 프레임" icon={StepForward} onClick={()=>session.current?.step()} disabled={disabled || status?.ended}/>
