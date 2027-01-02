@@ -1,5 +1,6 @@
 import { lazy, Suspense, useState } from 'react'
-import { Keyboard, LockKeyhole, Music2, Redo2, Settings2, StepBack, StepForward, Undo2 } from 'lucide-react'
+import { Keyboard, LockKeyhole, Music2, Settings, Settings2, StepBack, StepForward } from 'lucide-react'
+import StudioSettings from "./StudioSettings.jsx"
 import MarkerInspector from "./MarkerInspector.jsx"
 import { PreviewSettings } from "./PreviewSettings.jsx"
 import { LiveScreen } from "../src/live/LiveScreen.jsx"
@@ -13,8 +14,8 @@ const GmlStudio = lazy(() => import('../studio/src/gml/ui/GmlStudio'))
 const audioLoadStatus = {loadPhase:'idle',analyzeProgress:0,analyzeStage:''}
 
 export default function StudioWorkspace({local}) {
-  const {project,transport,toasts,setNotice,dismissToast,copyToastMessage,historyState,undoTimeline,redoTimeline,
-    setPreview,setRooms,setSeed,selected,updateGml,updateMarkerName,addMarker,copySelectedMarkers,pasteCopiedMarkers,
+  const {project,transport,toasts,setNotice,dismissToast,copyToastMessage,
+    setPreview,setRooms,updateGml,updateMarkerName,addMarker,copySelectedMarkers,pasteCopiedMarkers,
     copiedMarkerCount,targetMarkers,recentlyAddedMarkerId,selectedId,revealMarkerId,revealMarkerRequest,selectMarker,
     beginMarkerDrag,changeMarkerTime,endMarkerDrag,deleteMarkers,moveMarkers,updateMarkerColors,rangeSelection,
     setRangeSelection,setLoopRange,inspected,closeInspector,setMarkerFrame} = useStudioEditor(local)
@@ -26,25 +27,22 @@ export default function StudioWorkspace({local}) {
   const {gml,fps,preview} = project
   const [choosingRooms,setChoosingRooms] = useState(false)
   const [settingsOpen,setSettingsOpen] = useState(false)
+  const [appearanceOpen,setAppearanceOpen] = useState(false)
 
-  const historyButtons = <>
-    <button type="button" className="top-action gm-history" aria-label="실행 취소" title="실행 취소 (Ctrl+Z)" disabled={!historyState.undo}
-      onClick={undoTimeline}><Undo2 size={15}/>실행 취소</button>
-    <button type="button" className="top-action gm-history" aria-label="다시 실행" title="다시 실행 (Ctrl+Y)" disabled={!historyState.redo}
-      onClick={redoTimeline}><Redo2 size={15}/>다시 실행</button>
-  </>
   return <div className="app-shell gml-mode">
     <div className="workspace">
       <Suspense fallback={null}>
         <GmlStudio project={gml} status={gmlStatus} onUpdate={updateGml}
-          projectToolbar={local.toolbar(project,historyButtons)}
-          onInspect={inspectGml} onNotice={setNotice} onSave={() => void local.save()} onRun={runGml}
-          marker={enabled ? selected : undefined} setMarker={updateMarkerName} seed={project.seed ?? 0x6d2b79f5}
-          setSeed={setSeed} />
+          projectToolbar={local.toolbar(project)}
+          onInspect={inspectGml} onNotice={setNotice} onSave={() => void local.save()} onRun={runGml} />
       </Suspense>
       <main className="main-column">
         <div className="section-heading preview-heading">
           <div><span className="section-icon">◈</span><strong>프리뷰</strong><span className="heading-sub">{gmlStatus.room || gml.room}</span></div>
+          <button type="button" className="gm-input-toggle studio-gear" aria-label="탄막 스튜디오 설정"
+            aria-haspopup="dialog" title="탄막 스튜디오 설정" onClick={() => setAppearanceOpen(true)}>
+            <Settings size={15}/>
+          </button>
           <button type="button" className="gm-input-toggle studio-config" aria-label="프리뷰 설정"
             title="프리뷰 설정" onClick={() => { pause(); setSettingsOpen(true) }}>
             <Settings2 size={14}/><span>프리뷰 설정</span>
@@ -58,10 +56,11 @@ export default function StudioWorkspace({local}) {
           </button>
           <div className={'live-tag gm-state ' + gmlStatus.phase}><i />
             {gmlStatus.phase === 'error' ? '코드 확인' : gmlStatus.phase === 'starting' ? '코드 적용 중' :
-              gmlStatus.phase === 'seeking' ? '탐색 중 ' + Math.round((gmlStatus.progress ?? 0)*100) + '%' :
+              gmlStatus.phase === 'seeking' && gmlStatus.progress > 0 ? '탐색 중 ' + Math.round(gmlStatus.progress*100) + '%' :
               gmlStatus.ended ? '실행 종료' : 'LIVE · ' + gmlStatus.backend}
           </div>
         </div>
+        {appearanceOpen && <StudioSettings close={() => setAppearanceOpen(false)} />}
         {settingsOpen && <PreviewSettings project={project} rooms={local.rooms} width={width} height={height}
           close={() => setSettingsOpen(false)} apply={setPreview} save={local.save} />}
         <div className="preview-wrap" ref={previewWrap} tabIndex={0}

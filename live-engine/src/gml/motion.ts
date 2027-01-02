@@ -132,8 +132,9 @@ export function advanceTimeline(rt:GmlRuntime,i:Instance) {
   const length=keys[keys.length-1]+1, sign=Math.sign(f.timeline_speed)
   let from=f.timeline_position, remaining=Math.abs(f.timeline_speed)
   if (!Number.isFinite(from) || !Number.isFinite(remaining)) throw new Error('타임라인 재생 값을 확인하세요.')
-  // Dispatch crossed moments, including moment 0 on the first step. A
-  // moment can stop, seek, destroy its owner or switch timelines.
+  // The runner determines a batch before invoking its first moment. In
+  // reverse, it reaches a moment only when crossing its preceding key.
+  // Studio's timeline scrubber keeps its continuous wrap semantics.
   for (let loop=0;remaining>0;loop++) {
     if (loop>=128) throw new Error('한 스텝의 타임라인 반복 한도를 초과했습니다.')
     const to=from+sign*remaining
@@ -143,10 +144,23 @@ export function advanceTimeline(rt:GmlRuntime,i:Instance) {
       if (sign>0 ? keys[mid]<from : keys[mid]<=from) lo=mid+1
       else hi=mid
     }
-    for (let j=sign>0?lo:lo-1; j>=0 && j<keys.length && sign*(keys[j]-to)<0; j+=sign) {
+    for (let j=sign>0?lo:lo-1; j>=0 && j<keys.length; j+=sign) {
+      if (rt.liveRun && sign<0 ? j===0 || keys[j-1]<to : sign*(keys[j]-to)>=0) break
       rt.vm.spend()
       rt.vm.execute(rt.vm.sources.get(momentPath(t.name,keys[j]))!,i)
-      if (i.destroyed || !f.timeline_running || f.timeline_index!==id || f.timeline_position!==from) return
+      if (rt.liveRun && (rt.state.ended || rt.state.nextRoom !== undefined)) return
+      if (i.destroyed || f.timeline_index!==id) return
+      if (!rt.liveRun && (!f.timeline_running || f.timeline_position!==from)) return
+    }
+    if (rt.liveRun) {
+      // Non-looping clocks keep advancing past the last moment. Looping
+      // clocks restart on the next tick, never spending overshoot twice.
+      if (f.timeline_position===from) {
+        const last=length-1
+        const wrap=f.timeline_loop && (sign>0 ? to>last : to<0)
+        f.timeline_position=wrap ? (sign>0 ? 0 : last) : to
+      }
+      return
     }
     if (to>=0 && to<length) { f.timeline_position=to; return }
     if (!f.timeline_loop) { f.timeline_running=0; f.timeline_position=sign>0?length:0; return }

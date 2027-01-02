@@ -3,6 +3,34 @@ import { sortMarkersByTime } from "../studio/src/types/timeline.ts";
 import { validateGmlProject } from "../live-engine/src/types/gml.ts";
 import { previewSettings, validTimelines } from "../project/studioSettings.js";
 
+// Draft-only identity survives code edits via object spread. Symbols are
+// omitted from the GameMaker document, live engine messages and JSON.
+const origins = Symbol("eventOrigins");
+
+export function changeStudioEvent(object, from, to) {
+  const events = Object.fromEntries(Object.entries(object.events).map(([key, code]) =>
+    [key === from ? to : key, code]));
+  const ids = { ...object[origins], [to]: object[origins]?.[from] ?? from };
+  delete ids[from];
+  return { ...object, events, [origins]: ids };
+}
+
+export function studioEventMoves(before, after) {
+  const moves = [];
+  for (const object of after.objects) {
+    if (!object[origins]) continue;
+    const base = before.objects.find(item => item.name === object.name);
+    if (!base) continue;
+    for (const [to, id] of Object.entries(object[origins])) {
+      if (!Object.hasOwn(object.events, to) || Object.hasOwn(base.events, to)) continue;
+      const from = Object.keys(base.events).find(key => !Object.hasOwn(object.events, key) &&
+        (base[origins]?.[key] ?? key) === id);
+      if (from) moves.push({ name: object.name, from, to });
+    }
+  }
+  return moves;
+}
+
 // Width and height describe the launch viewport. The worker reports the
 // actual output size if a game subsequently changes rooms on its own.
 export function withProjectInfo(p, rooms, fps) {
@@ -75,12 +103,13 @@ export function liveDraft(p, source) {
   const {bpm,durationSec,beatOffsetSec:offset=0} = track;
   const roomTempos = p.roomTimelines.filter(t=>t.enabled && (t.bpm!==bpm || t.beatOffsetSec!==offset))
     .map(({room,bpm,beatOffsetSec})=>({room,bpm,beatOffsetSec}));
+  const studioTimelines = p.roomTimelines.filter(t=>t.enabled).map(({room,durationSec})=>({room,durationSec}));
   const {revision,order,warnings,config} = source.current;
   return {
     revision,order,warnings,
     config:{...config,width:p.width,height:p.height,
       studio:{...roles,targetRoom}},
-    code:{project:{...p.gml,room,durationSec},seed:p.seed,bpm,offset,roomTempos}
+    code:{project:{...p.gml,room,durationSec},seed:p.seed,bpm,offset,roomTempos,studioTimelines}
   };
 }
 

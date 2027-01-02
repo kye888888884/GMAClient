@@ -89,7 +89,8 @@ function planStructure(project, structure, {ProjectDisk,planSave}) {
     if (disk.text(file)!==entry.text) conflict(file);
   }
   const next = {...gml,...documentOf(structure.after)};
-  const changes = planSave({disk,roomLayers,project:{gml}}, {mode:"gml",gml:next,bpm:current.code.bpm,markers:[]});
+  const changes = planSave({disk,roomLayers,project:{gml}},
+    {mode:"gml",gml:next,bpm:current.code.bpm,markers:[]}, structure.eventMoves);
   const writes = new Map();
   for (const [file,bytes] of changes) writes.set(disk.checkWrite(file),bytes);
   return writes;

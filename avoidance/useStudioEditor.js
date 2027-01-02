@@ -53,11 +53,6 @@ export function useStudioEditor(local) {
   const [rangeSelection, setRangeSelection] = useState(null)
   const undoStack = useRef([])
   const redoStack = useRef([])
-  const [historyState,setHistoryState] = useState({ undo: false, redo: false })
-  const syncHistory = useCallback(() => {
-    const undo = !!undoStack.current.length, redo = !!redoStack.current.length
-    setHistoryState(last => last.undo === undo && last.redo === redo ? last : {undo,redo})
-  }, [])
   const markerDragSnapshot = useRef(null)
   const markerDragIds = useRef([])
   const copiedMarkersRef = useRef([])
@@ -105,11 +100,10 @@ export function useStudioEditor(local) {
       if (undoStack.current.length > 25) undoStack.current.shift()
       redoStack.current = []
     }
-    syncHistory()
     projectRef.current = next
     setProject(next)
     applyEngine(next,current,{typing})
-  }, [syncHistory, roomInfo, applyEngine, activeRoomRef, resetSelection])
+  }, [roomInfo, applyEngine, activeRoomRef, resetSelection])
 
   // External saves share the same worker path. Never let an old debounced
   // edit or an undo record overwrite a newer disk snapshot.
@@ -122,7 +116,6 @@ export function useStudioEditor(local) {
         redoStack.current = []
         editGroup.current = {path:'',time:0}
         markerDragSnapshot.current = null
-        syncHistory()
         if (engineKey(next) !== engineKey(previous)) next = showTimeline(next,next.gml.room)
         else if (next.timelineRoom !== activeRoomRef.current) next = showTimeline(next,activeRoomRef.current)
         if (next.timelineRoom !== previous.timelineRoom || next.markers !== previous.markers)
@@ -132,7 +125,7 @@ export function useStudioEditor(local) {
       }
       applyEngine(next,previous,{resources})
     },
-  }),[local.attach,applyEngine,syncHistory,resetSelection,activeRoomRef])
+  }),[local.attach,applyEngine,resetSelection,activeRoomRef])
 
   const updateGml = (value, path) => {
     if (value.instances.some(i => !i.nativeId)) {
@@ -152,7 +145,6 @@ export function useStudioEditor(local) {
     }
     updateProject(showTimeline({...p,roomTimelines:tracks}, activeRoomRef.current))
   }
-  const setSeed = seed => updateProject({...projectRef.current,seed})
 
   const restoreHistory = useCallback((snapshot) => {
     updateProject(showTimeline(snapshot,activeRoomRef.current),false)
@@ -294,7 +286,6 @@ export function useStudioEditor(local) {
     undoStack.current.push(previous)
     if (undoStack.current.length > 25) undoStack.current.shift()
     redoStack.current = []
-    syncHistory()
   }
   const moveMarkers = (markerIds, deltaSec) => {
     const ids = new Set(markerIds)
@@ -382,8 +373,8 @@ export function useStudioEditor(local) {
   useStudioKeys({transport,playbackShortcut,projectRef,addMarkerRef,copySelectedMarkers,pasteCopiedMarkers,deleteMarkers,
     setMultiSelectedIds,setSelectedId:inspectMarker,setRevealMarkerId,setRevealMarkerRequest,targetMarkers,undoTimeline,redoTimeline,selectedId})
   const inspected = selected.id === inspectedId ? selected : null
-  return {project,transport,toasts,setNotice,dismissToast,copyToastMessage,historyState,undoTimeline,redoTimeline,
-    setPreview,setRooms,setSeed,selected,updateGml,updateMarkerName,addMarker,copySelectedMarkers,pasteCopiedMarkers,
+  return {project,transport,toasts,setNotice,dismissToast,copyToastMessage,
+    setPreview,setRooms,updateGml,updateMarkerName,addMarker,copySelectedMarkers,pasteCopiedMarkers,
     copiedMarkerCount,targetMarkers,recentlyAddedMarkerId,selectedId,revealMarkerId,revealMarkerRequest,selectMarker,
     beginMarkerDrag,changeMarkerTime,endMarkerDrag,deleteMarkers,moveMarkers,updateMarkerColors,rangeSelection,
     setRangeSelection,setLoopRange,inspected,closeInspector:()=>setInspectedId(null),setMarkerFrame}

@@ -4,21 +4,33 @@ const preference = "gm_gemini_connection";
 const sessionKey = "gm_gemini_byok";
 
 export function geminiMode(authenticated) {
-  return authenticated && localStorage.getItem(preference) !== "byok" ? "server" : "byok";
+  try {
+    return authenticated && localStorage.getItem(preference) !== "byok" ? "server" : "byok";
+  } catch {
+    return authenticated ? "server" : "byok";
+  }
 }
 
 export function personalKey() {
-  return sessionStorage.getItem(sessionKey) || "";
+  try {
+    return sessionStorage.getItem(sessionKey) || "";
+  } catch {
+    return "";
+  }
 }
 
 export function saveGeminiSettings(form, authenticated) {
   const mode = form.get("geminiMode");
-  if (authenticated && mode) localStorage.setItem(preference, mode);
-  if (mode === "byok") {
-    const key = String(form.get("geminiKey") || "").trim();
-    if (key) sessionStorage.setItem(sessionKey, key);
-    else sessionStorage.removeItem(sessionKey);
-  } else if (mode === "server") sessionStorage.removeItem(sessionKey);
+  try {
+    if (authenticated && mode) localStorage.setItem(preference, mode);
+    if (mode === "byok") {
+      const key = String(form.get("geminiKey") || "").trim();
+      if (key) sessionStorage.setItem(sessionKey, key);
+      else sessionStorage.removeItem(sessionKey);
+    } else if (mode === "server") sessionStorage.removeItem(sessionKey);
+  } catch {
+    // Ignore storage quota or blocked storage errors.
+  }
 }
 
 export function geminiCredentials() {

@@ -26,7 +26,7 @@ function sleep(ms, signal) {
   });
 }
 
-async function generateSpriteImage(ctx, { name, prompt, width, height, frameCount = 1, folderPath }) {
+async function prepareSpriteImage(ctx, { name, prompt, width, height, frameCount = 1 }) {
   const authorization = ctx.connection?.authorization;
   if (!authorization) {
     throw new Error("이미지 생성은 로그인(중앙 서버 크레딧) 상태에서 사용할 수 있습니다.");
@@ -39,6 +39,9 @@ async function generateSpriteImage(ctx, { name, prompt, width, height, frameCoun
   const targetH = height ?? existing?.height ?? 64;
   if (existing && (existing.width !== targetW || existing.height !== targetH)) {
     throw new Error(`기존 스프라이트 크기(${existing.width}x${existing.height})와 요청 크기(${targetW}x${targetH})가 다릅니다.`);
+  }
+  if (existing && Array.isArray(existing.layers) && existing.layers.length > 1) {
+    throw new Error("다중 GameMaker 레이어를 가진 스프라이트는 AI 이미지로 직접 덮어쓸 수 없습니다. 새 스프라이트 이름을 지정하세요.");
   }
   const baseUrl = ctx.assetServerUrl || publicAssetUrl;
   const fetchFn = ctx.fetchImpl || fetch;
@@ -100,7 +103,11 @@ async function generateSpriteImage(ctx, { name, prompt, width, height, frameCoun
     }
     pngs.push(buf);
   }
+  return { targetW, targetH, pngs, enhancedPrompt: job.enhancedPrompt };
+}
 
+async function commitSpriteImage(ctx, { name, folderPath }, { targetW, targetH, pngs, enhancedPrompt }) {
+  const existing = dataOf(ctx, "sprites", name, true);
   const sprite = await ensure(ctx, "sprites", { name, folderPath }, { width: targetW, height: targetH }, existing);
   const oldIds = (sprite.frames || []).map((f) => f["%Name"] ?? f.name).filter(Boolean);
   const payload = pngs.length > 1
@@ -111,6 +118,7 @@ async function generateSpriteImage(ctx, { name, prompt, width, height, frameCoun
         frames: pngs.map((buf, index) => ({
           index,
           frameId: oldIds[index] || randomUUID(),
+          ...(index >= oldIds.length ? { newFrame: true } : {}),
           base64: buf.toString("base64")
         }))
       }
@@ -124,12 +132,12 @@ async function generateSpriteImage(ctx, { name, prompt, width, height, frameCoun
     width: targetW,
     height: targetH,
     frames: pngs.length,
-    enhancedPrompt: job.enhancedPrompt,
+    enhancedPrompt,
     note: "에셋 파일은 롤백 가능하지만 소모된 크레딧은 복구되지 않습니다."
   };
 }
 
-async function generateSoundSfx(ctx, { name, prompt, durationSeconds = 1, loop = false, modelId = "eleven_text_to_sound_v3", promptInfluence = 0.3, folderPath }) {
+async function prepareSoundSfx(ctx, { name, prompt, durationSeconds = 1, loop = false, modelId = "eleven_text_to_sound_v3", promptInfluence = 0.3 }) {
   const authorization = ctx.connection?.authorization;
   const personalKey = ctx.elevenLabsKey;
   if (!authorization && !personalKey) {
@@ -206,7 +214,10 @@ async function generateSoundSfx(ctx, { name, prompt, durationSeconds = 1, loop =
     mp3Buffer = Buffer.from(await response.arrayBuffer());
   }
   if (!mp3Buffer.length) throw new Error("빈 오디오 응답이 반환되었습니다.");
+  return { mp3Buffer, clampedDuration, authMode, usedPrompt };
+}
 
+async function commitSoundSfx(ctx, { name, folderPath }, { mp3Buffer, clampedDuration, authMode, usedPrompt }) {
   const existing = dataOf(ctx, "sounds", name, true);
   await ensure(ctx, "sounds", { name, folderPath }, {}, existing);
   if (typeof ctx.saveSoundBuffer !== "function") {
@@ -317,7 +328,7 @@ export const assetTools = [
     height:uint.min(16).max(512).optional(),
     frameCount:uint.min(1).max(16).optional(),
     folderPath:text.optional()
-  },args => targets("sprites",args.name),generateSpriteImage),
+  },(args,ctx) => [...targets("sprites",args.name), ...(ctx?.referencedTilesets ? ctx.referencedTilesets(args.name) : [])],commitSpriteImage,prepareSpriteImage),
   tool("sound_generate_sfx","유료 AI 효과음(ElevenLabs SFX)을 생성해 사운드에 저장한다. durationSeconds 기본값은 1초(0.5~10초 자율 설정 가능). 로그인 시 서버 크레딧, 비로그인 시 개인 ElevenLabs 키를 사용하며 자동 허가 OFF 시 사용자 승인을 기다린다.",{
     name:identifier,
     prompt:text.min(1).max(200),
@@ -326,7 +337,7 @@ export const assetTools = [
     modelId:z.enum(["eleven_text_to_sound_v3","eleven_text_to_sound_v2"]).optional(),
     promptInfluence:num.min(0).max(1).optional(),
     folderPath:text.optional()
-  },args => targets("sounds",args.name),generateSoundSfx),
+  },args => targets("sounds",args.name),commitSoundSfx,prepareSoundSfx),
   upsert("particles","particle_system_upsert","파티클 시스템과 이름별 이미터 병합. 기본 texture는 Pixel(0)부터 Snow(13), 색상은 ABGR. replaceAll은 이미터 전체 교체.",{
     emitters:z.array(emitter).optional(),replaceAll:bool.optional(),drawOrder:uint.max(1).optional(),
     ...optional("backdropHeight backdropImageOpacity backdropWidth backdropXOffset backdropYOffset xorigin yorigin"),
@@ -351,7 +362,8 @@ export const assetTools = [
     await ctx.crud("PUT /local/included-files/content",undefined,{path:relPath,content,create:true});
     const name = path.posix.basename(relPath), filePath = path.posix.dirname("datafiles/" + relPath);
     const yyp = ctx.requireProjectYyp();
-    if (!project(ctx).IncludedFiles.some(item => (item.filePath + "/" + item.name).toLowerCase() === ("datafiles/" + relPath).toLowerCase())) {
+    const includedFiles = Array.isArray(project(ctx).IncludedFiles) ? project(ctx).IncludedFiles : [];
+    if (!includedFiles.some(item => (item.filePath + "/" + item.name).toLowerCase() === ("datafiles/" + relPath).toLowerCase())) {
       const next = appendIncludedFile(fs.readFileSync(yyp,"utf8"),filePath,name);
       ctx.gmCli.writeYypWithResourceGuard(next);
     }

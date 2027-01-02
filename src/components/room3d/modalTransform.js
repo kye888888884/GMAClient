@@ -13,6 +13,77 @@ const AXIS_VECS = {
 };
 const MODE_NAMES = { g: "Grab", r: "Rotate", s: "Scale" };
 
+function entryLocalBounds(entry) {
+  if (Array.isArray(entry?.bounds) && entry.bounds.length === 6 && entry.bounds.every(Number.isFinite)) {
+    return entry.bounds;
+  }
+  if (Array.isArray(entry?.boxBounds) && entry.boxBounds.length === 6 && entry.boxBounds.every(Number.isFinite)) {
+    return entry.boxBounds;
+  }
+  const verts = entry?.visual?.userData?.uniqueLocalVertices;
+  if (verts?.length >= 3) {
+    let minX = Infinity, minY = Infinity, minZ = Infinity;
+    let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+    for (let i = 0; i < verts.length; i += 3) {
+      const x = verts[i], y = verts[i + 1], z = verts[i + 2];
+      if (x < minX) minX = x; if (x > maxX) maxX = x;
+      if (y < minY) minY = y; if (y > maxY) maxY = y;
+      if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+    }
+    if (Number.isFinite(minX)) return [minX, minY, minZ, maxX, maxY, maxZ];
+  }
+  return [-16, -16, -16, 16, 16, 16];
+}
+
+function projectItemBoundsAlongDir(bounds, pos, quat, scale, origin, dir) {
+  let minP = Infinity;
+  let maxP = -Infinity;
+  const corner = new THREE.Vector3();
+  for (let i = 0; i < 8; i++) {
+    corner.set(
+      bounds[i & 1 ? 3 : 0] * scale.x,
+      bounds[i & 2 ? 4 : 1] * scale.y,
+      bounds[i & 4 ? 5 : 2] * scale.z
+    ).applyQuaternion(quat).add(pos).sub(origin);
+    const p = corner.dot(dir);
+    if (p < minP) minP = p;
+    if (p > maxP) maxP = p;
+  }
+  return { min: minP, max: maxP };
+}
+
+function localScaleMultiplierForAxis(dir, itemQuat, factor) {
+  const invQuat = itemQuat.clone().invert();
+  const localDir = dir.clone().applyQuaternion(invQuat);
+  const lenSq = localDir.lengthSq();
+  if (lenSq < 1e-12) return new THREE.Vector3(1, 1, 1);
+  localDir.divideScalar(Math.sqrt(lenSq));
+  const wx = localDir.x * localDir.x;
+  const wy = localDir.y * localDir.y;
+  const wz = localDir.z * localDir.z;
+  return new THREE.Vector3(
+    1 + (factor - 1) * wx,
+    1 + (factor - 1) * wy,
+    1 + (factor - 1) * wz
+  );
+}
+
+function localScaleMultiplierForPlane(normalDir, itemQuat, factor) {
+  const invQuat = itemQuat.clone().invert();
+  const localN = normalDir.clone().applyQuaternion(invQuat);
+  const lenSq = localN.lengthSq();
+  if (lenSq < 1e-12) return new THREE.Vector3(factor, factor, factor);
+  localN.divideScalar(Math.sqrt(lenSq));
+  const wx = 1 - localN.x * localN.x;
+  const wy = 1 - localN.y * localN.y;
+  const wz = 1 - localN.z * localN.z;
+  return new THREE.Vector3(
+    1 + (factor - 1) * wx,
+    1 + (factor - 1) * wy,
+    1 + (factor - 1) * wz
+  );
+}
+
 export function createGuideLines(parent) {
   const lines = {};
   for (const [key, color] of Object.entries(AXIS_COLORS)) {
@@ -61,6 +132,7 @@ export function createModalTransform({ entries, entry, mode, space, camera, worl
     entry: item,
     root: item.root,
     cam: item.cam,
+    bounds: entryLocalBounds(item),
     startPos: item.root.position.clone(),
     startQuat: item.root.quaternion.clone(),
     startRot: item.root.rotation.clone(),
@@ -111,6 +183,7 @@ export function createModalTransform({ entries, entry, mode, space, camera, worl
   let plane = false;
   let input = "";
   let currentMouse = { ...startMouse };
+  let latchedGrowSign = 0;
 
   const basisQuat = () => (axisSpace === "local" ? startQuat : new THREE.Quaternion());
   const axisVec = (key) => AXIS_VECS[key].clone().applyQuaternion(basisQuat()).normalize();
@@ -138,6 +211,7 @@ export function createModalTransform({ entries, entry, mode, space, camera, worl
         plane = nextPlane;
         axisSpace = space;
       }
+      latchedGrowSign = 0;
       return true;
     }
     if (k === "backspace") {
@@ -174,7 +248,21 @@ export function createModalTransform({ entries, entry, mode, space, camera, worl
     return Number.isFinite(n) ? n : null;
   }
 
-  function update(mouse, shift = false) {
+  function projectAxisToScreen(dir) {
+    const tipWorld = pivotGm.clone().add(dir).applyMatrix4(world.matrixWorld);
+    const tipNdc = tipWorld.project(camera);
+    const tipPx = {
+      x: (tipNdc.x + 1) * rect.width * 0.5,
+      y: (1 - tipNdc.y) * rect.height * 0.5
+    };
+    const screenVec = new THREE.Vector2(tipPx.x - pivotPx.x, tipPx.y - pivotPx.y);
+    const pxPerUnit = screenVec.length();
+    if (pxPerUnit > 1e-4) screenVec.divideScalar(pxPerUnit);
+    else screenVec.set(1, 0);
+    return { screenDir: screenVec, pxPerUnit };
+  }
+
+  function update(mouse, shift = false, alt = false) {
     currentMouse = { ...mouse };
     restore();
     const fine = shift ? 0.1 : 1;
@@ -256,29 +344,100 @@ export function createModalTransform({ entries, entry, mode, space, camera, worl
       }
       hud += `: ${fmt(angleDeg)}°`;
     } else if (mode === "s") {
-      const curDist = Math.hypot(currentMouse.x - pivotPx.x, pivotPx.y - currentMouse.y);
-      const rawFactor = num !== null ? num : Math.max(0.01, 1 + ((curDist - initialDist) / initialDist) * fine);
-      const scaleVec = new THREE.Vector3(1, 1, 1);
       if (axis && !plane) {
-        scaleVec[axis] = rawFactor;
+        const dir = axisVec(axis);
         guides = [axis];
-      } else if (axis && plane) {
-        for (const k of ["x", "y", "z"]) {
-          if (k !== axis) scaleVec[k] = rawFactor;
+        const { screenDir, pxPerUnit } = projectAxisToScreen(dir);
+        const safePxPerUnit = Math.max(pxPerUnit, 0.25 / Math.max(1e-4, distPerPx));
+        const mouseDeltaPx = (currentMouse.x - startMouse.x) * screenDir.x + (currentMouse.y - startMouse.y) * screenDir.y;
+
+        let minProj = Infinity;
+        let maxProj = -Infinity;
+        for (const item of items) {
+          const span = projectItemBoundsAlongDir(item.bounds, item.startPos, item.startQuat, item.startScale, pivotGm, dir);
+          if (span.min < minProj) minProj = span.min;
+          if (span.max > maxProj) maxProj = span.max;
         }
-        guides = ["x", "y", "z"].filter((k) => k !== axis);
+        const totalSpan = Math.max(1e-3, maxProj - minProj);
+
+        if (alt) {
+          // Alt held: symmetric scaling around pivot center (legacy behavior).
+          const curDist = Math.hypot(currentMouse.x - pivotPx.x, pivotPx.y - currentMouse.y);
+          const rawFactor = num !== null ? Math.max(0.01, num) : Math.max(0.01, 1 + ((curDist - initialDist) / initialDist) * fine);
+          const scaleVec = new THREE.Vector3(1, 1, 1);
+          scaleVec[axis] = rawFactor;
+          const invBasis = guideQuat.clone().invert();
+          for (const item of items) {
+            if (multi) {
+              const relLocal = item.relPos.clone().applyQuaternion(invBasis).multiply(scaleVec).applyQuaternion(guideQuat);
+              item.root.position.copy(pivotGm).add(relLocal);
+            }
+            const itemMult = localScaleMultiplierForAxis(dir, item.startQuat, rawFactor);
+            item.root.scale.copy(item.startScale).multiply(itemMult);
+          }
+          hud += ` · 중심: ${fmt(rawFactor)}×`;
+        } else {
+          // Default: one-sided directional scaling — grows toward mouse direction while pinning the opposite face.
+          const startSidePx = (startMouse.x - pivotPx.x) * screenDir.x + (startMouse.y - pivotPx.y) * screenDir.y;
+          let growSign = 1;
+          if (Math.abs(startSidePx) > 10) {
+            growSign = startSidePx > 0 ? 1 : -1;
+          } else {
+            if (!latchedGrowSign && Math.abs(mouseDeltaPx) >= 3) {
+              latchedGrowSign = mouseDeltaPx > 0 ? 1 : -1;
+            }
+            growSign = latchedGrowSign || (mouseDeltaPx < 0 ? -1 : 1);
+          }
+          const deltaGm = (mouseDeltaPx * growSign * fine) / safePxPerUnit;
+          const rawFactor = num !== null
+            ? Math.max(0.01, num)
+            : Math.max(0.01, (totalSpan + deltaGm) / totalSpan);
+
+          const anchorOffset = growSign > 0 ? minProj : maxProj;
+          const anchorGm = pivotGm.clone().addScaledVector(dir, anchorOffset);
+
+          for (const item of items) {
+            const itemMult = localScaleMultiplierForAxis(dir, item.startQuat, rawFactor);
+            item.root.scale.copy(item.startScale).multiply(itemMult);
+            if (!multi) {
+              const after = projectItemBoundsAlongDir(item.bounds, item.startPos, item.startQuat, item.root.scale, pivotGm, dir);
+              const afterAnchor = growSign > 0 ? after.min : after.max;
+              item.root.position.copy(item.startPos).addScaledVector(dir, anchorOffset - afterAnchor);
+            } else {
+              const relFromAnchor = item.startPos.clone().sub(anchorGm);
+              const along = relFromAnchor.dot(dir);
+              item.root.position.copy(item.startPos).addScaledVector(dir, along * (rawFactor - 1));
+            }
+          }
+          pivotOut.copy(anchorGm);
+          hud += ` · ${growSign > 0 ? "+" : "-"}단방향(Alt 중심): ${fmt(rawFactor)}×`;
+        }
       } else {
-        scaleVec.setScalar(rawFactor);
-      }
-      const invBasis = guideQuat.clone().invert();
-      for (const item of items) {
-        if (multi) {
-          const relLocal = item.relPos.clone().applyQuaternion(invBasis).multiply(scaleVec).applyQuaternion(guideQuat);
-          item.root.position.copy(pivotGm).add(relLocal);
+        const curDist = Math.hypot(currentMouse.x - pivotPx.x, pivotPx.y - currentMouse.y);
+        const rawFactor = num !== null ? Math.max(0.01, num) : Math.max(0.01, 1 + ((curDist - initialDist) / initialDist) * fine);
+        const scaleVec = new THREE.Vector3(1, 1, 1);
+        const planeNormal = axis && plane ? axisVec(axis) : null;
+        if (axis && plane) {
+          for (const k of ["x", "y", "z"]) {
+            if (k !== axis) scaleVec[k] = rawFactor;
+          }
+          guides = ["x", "y", "z"].filter((k) => k !== axis);
+        } else {
+          scaleVec.setScalar(rawFactor);
         }
-        item.root.scale.copy(item.startScale).multiply(scaleVec);
+        const invBasis = guideQuat.clone().invert();
+        for (const item of items) {
+          if (multi) {
+            const relLocal = item.relPos.clone().applyQuaternion(invBasis).multiply(scaleVec).applyQuaternion(guideQuat);
+            item.root.position.copy(pivotGm).add(relLocal);
+          }
+          const itemMult = planeNormal
+            ? localScaleMultiplierForPlane(planeNormal, item.startQuat, rawFactor)
+            : scaleVec;
+          item.root.scale.copy(item.startScale).multiply(itemMult);
+        }
+        hud += `: ${fmt(rawFactor)}×`;
       }
-      hud += `: ${fmt(rawFactor)}×`;
     }
 
     if (multi) hud += ` · ${items.length}개`;
@@ -294,9 +453,7 @@ export function createModalTransform({ entries, entry, mode, space, camera, worl
     if (mode === "g") {
       for (const k of ["x", "y", "z"]) delta(k, item.startPos[k], item.root.position[k]);
     } else if (mode === "s") {
-      if (multi) {
-        for (const k of ["x", "y", "z"]) delta(k, item.startPos[k], item.root.position[k]);
-      }
+      for (const k of ["x", "y", "z"]) delta(k, item.startPos[k], item.root.position[k]);
       for (const k of ["X", "Y", "Z"]) delta("scale" + k, item.startScale[k.toLowerCase()], item.root.scale[k.toLowerCase()]);
     } else {
       if (multi) {
@@ -307,9 +464,17 @@ export function createModalTransform({ entries, entry, mode, space, camera, worl
         else delta("yaw", -deg(item.startRot.y), -deg(item.root.rotation.y));
         delta("pitch", -deg(item.startRot.x), -deg(item.root.rotation.x));
       } else {
-        delta("rotX", -deg(item.startRot.x), -deg(item.root.rotation.x));
-        delta("rotY", -deg(item.startRot.y), -deg(item.root.rotation.y));
-        delta("rotation", -deg(item.startRot.z), -deg(item.root.rotation.z));
+        const rotChanged = item.startQuat.angleTo(item.root.quaternion) > 1e-6
+          || Math.abs(item.startRot.x - item.root.rotation.x) > 1e-6
+          || Math.abs(item.startRot.y - item.root.rotation.y) > 1e-6
+          || Math.abs(item.startRot.z - item.root.rotation.z) > 1e-6;
+        if (rotChanged) {
+          if (can3d || multi || hasCam || Math.abs(item.startRot.x - item.root.rotation.x) > 1e-6 || Math.abs(item.startRot.y - item.root.rotation.y) > 1e-6) {
+            patch.rotX = clean(-deg(item.root.rotation.x));
+            patch.rotY = clean(-deg(item.root.rotation.y));
+          }
+          patch.rotation = clean(-deg(item.root.rotation.z));
+        }
       }
     }
     return patch;

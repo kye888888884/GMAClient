@@ -146,6 +146,21 @@ export function replacePane(
   return next;
 }
 
+// Selecting an event keeps the active slot and all splitter sizes. If the
+// requested file is already visible, exchange the two files, never duplicate it.
+export function showEventInPane(layout: EventSplitLayout, active: string | null, fileName: string) {
+  const target = (active && findPanePosition(layout, active)) || findPanePosition(layout, flattenLayout(layout)[0]);
+  if (!target) return createSinglePaneLayout(fileName);
+  const previous = layout.rows[target.rowIndex][target.colIndex];
+  if (previous === fileName) return layout;
+  const existing = findPanePosition(layout, fileName);
+  if (!existing) return replacePane(layout, previous, fileName);
+  const next = cloneLayout(layout);
+  next.rows[existing.rowIndex][existing.colIndex] = previous;
+  next.rows[target.rowIndex][target.colIndex] = fileName;
+  return next;
+}
+
 export function pruneLayoutToEvents(
   layout: EventSplitLayout,
   validFileNames: Set<string>

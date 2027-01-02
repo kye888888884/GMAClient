@@ -19,7 +19,7 @@ export function menuTrigger(show, actions) {
   };
 }
 
-export function StudioExplorerMenu({ menu, setMenu }) {
+export function ActionMenu({ menu, setMenu, label, className }) {
   const ref = useRef(null);
   function dismiss() {
     setMenu(null);
@@ -34,13 +34,19 @@ export function StudioExplorerMenu({ menu, setMenu }) {
     const outside = event => { if (!box.contains(event.target)) close(); };
     window.addEventListener("pointerdown", outside, true);
     window.addEventListener("focusin", outside, true);
-    window.addEventListener("scroll", outside, true);
+    // Ignore delayed scroll notifications from bringing the clicked row into view.
+    const anchor = menu.anchor.getBoundingClientRect();
+    const scrolled = () => {
+      const rect = menu.anchor.getBoundingClientRect();
+      if (rect.left !== anchor.left || rect.top !== anchor.top) close();
+    };
+    window.addEventListener("scroll", scrolled, true);
     window.addEventListener("resize", close);
     window.addEventListener("blur", close);
     return () => {
       window.removeEventListener("pointerdown", outside, true);
       window.removeEventListener("focusin", outside, true);
-      window.removeEventListener("scroll", outside, true);
+      window.removeEventListener("scroll", scrolled, true);
       window.removeEventListener("resize", close);
       window.removeEventListener("blur", close);
     };
@@ -60,7 +66,7 @@ export function StudioExplorerMenu({ menu, setMenu }) {
     }
   }
 
-  return createPortal(<div ref={ref} role="menu" aria-label="탐색기 작업" className="studio-explorer-menu"
+  return createPortal(<div ref={ref} role="menu" aria-label={label} className={className}
     onKeyDown={keyDown} onContextMenu={event => event.preventDefault()}>
     {menu.actions.map(([Icon, label, action]) => <button type="button" role="menuitem" tabIndex={-1}
       key={label} onClick={() => { dismiss(); action(); }}>

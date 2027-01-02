@@ -10,6 +10,9 @@ import type { Method, Source, Value } from './values.ts'
 import { GmlVM, ParseCache } from './vm.ts'
 import type { VmHost } from './vm.ts'
 import { VirtualData } from './virtualData.ts'
+import { RoomPhysics } from './physics.ts'
+import { CollisionIndex } from './collisionIndex.ts'
+import { releaseRoomResources } from './roomResources.ts'
 import { eventTypes, isGmliveScript, resolveProject } from './resources.ts'
 import type { GmlAssets, GmRoom, RoomInstance } from './resources.ts'
 import { advance, bounds, CURVE, FONT, INSTANCE, Instance, OBJECT, overlap, PARTICLE, ROOM, setField, SHADER, SOUND, SPRITE } from './geometry.ts'
@@ -45,6 +48,7 @@ export interface GmlInput {
   released?: number[]
   mouse?: { x: number; y: number; buttons: number; width?: number; height?: number }
   mousePressed?: number
+  wheel?: number
   mouseReleased?: number
   invincible?: boolean
   showHitbox?: boolean
@@ -53,6 +57,10 @@ export interface GmlInput {
   revive?: boolean
 }
 export interface PreviewOptions {
+  // A speculative VM can start at a captured room boundary after linking.
+  restore?: (rt:GmlRuntime)=>void
+  calendarStart?: number
+  saves?: import('./virtualData.ts').SaveEntry[]
   engine?: Partial<EngineOptions>
   particleStartFrame?: number
   roomTempos?: import('../worker/messages.ts').RoomTempo[]
@@ -71,24 +79,39 @@ interface ClassInfo {
   ancestry: number[]
   events: Map<string, Handler>
   collisions: Map<number, Handler>
-  input: [string, number, Handler][]
 }
 interface EventContext { instance: Instance; handler: Handler; other?: Instance; previous?: EventContext }
 export interface Layer {
+  automatic?: boolean
+  begin?:Method; end?:Method
   name: string; id: number; depth: number; visible: boolean
   x?: number; y?: number
-  background?: { sprite: number; htiled: boolean; vtiled: boolean; stretch: boolean; colour: number; frame?:number; speed?:number }
+  background?: { sprite: number; htiled: boolean; vtiled: boolean; stretch: boolean; colour: number; frame?:number; speed?:number; visible?:boolean; xscale?:number; yscale?:number }
   hspeed?:number; vspeed?:number
   map?:TileMap; tileset?:number; path?:number; colour?:number
   elements?:Element[]; effect?:RoomEffect; effectEnabled?:boolean
 }
 export class WorldState {
+  falloffModel = 0
+  listener = [0,0,0]
+  cursor = 0
+  debugOverlay = false
+  debugViews = new Map<number,string>()
+  debugViewId = 0
+  audioGains = new Map<number,{gain:number;target:number;ticks:number}>()
   frame = 0
+  speedStartMs = 0
+  speedStartFrame = 0
+  gameSpeed?: number
   currentRoom = ROOM
   roomStartFrame = 0
+  budgetCredit = 0
   nextRoom?: number
   restarting = false
   ended = false
+  drawSerial = 0
+  motionSerial = 0
+  collisionIndex = new CollisionIndex()
   lastPlayer?: { x: number; y: number; object: number; layer: number; effects?: Set<number> }
   viewX = 0
   viewY = 0
@@ -109,11 +132,13 @@ export class WorldState {
   elements?:Map<number,Element>
   elementSerial=10000
   serial = INSTANCE
+  placementIds = new Map<string,number>()
   instances = new Map<number, Instance>()
   caption = ''
   fullscreen = false
   volume = 1
   nextTimer = -100_000
+  timerFrame = 0
   timers = new Map<number, {
     callback: Method; owner: Struct; due: number; period: number; args: Value[]; remaining: number
   }>()
@@ -127,6 +152,7 @@ export class WorldState {
   mouseY: number
   mouse = 0
   mousePressed = 0
+  wheel = 0
   mouseReleased = 0
   logs: string[] = []
   data = new VirtualData()
@@ -149,12 +175,18 @@ export class GmlRuntime implements VmHost {
   // Fast event lookup by object id. Inheritance and hot edits share the same
   // handler object, so this stays valid across instance changes and seeks.
   private handlers = new Map<string, Handler[]>()
-  private boundaryTypes = new Set<number>()
+  private inputs: { type:string; code:number; key:string }[] = []
+  private ordered?: Instance[]
+  private boundaries: number[] = []
+  private collisionTypes = new Set<number>()
   readonly ids = new Map<string, number>()
   readonly assetNames = new Map<number, string>()
+  private readonly assetTypes = new Map<string, number>()
   readonly draw: DrawSystem
   private readonly scene?:RoomScene
   readonly particles: Particles
+  readonly physics = new RoomPhysics(this)
+  releaseVertices?: (keep: ReadonlySet<number>) => void
   readonly musicDuration: number
   get sounds() { return activeSounds(this) }
   private functions: Registry = Object.create(null)
@@ -167,6 +199,9 @@ export class GmlRuntime implements VmHost {
   private afterRoom?: () => void
   state: WorldState
   readonly config: Readonly<EngineOptions>
+  readonly liveRun: boolean
+  presentedFrame = -1
+  private readonly calendarStart: number
   readonly bundledTemplate: boolean
   private readonly playerId: number
   private readonly gameOverId: number
@@ -174,6 +209,11 @@ export class GmlRuntime implements VmHost {
 
   constructor(base: GmlAssets, project: GmlProject, options: PreviewOptions = {}) {
     this.config = projectOptions(base, options.engine,project.room)
+    this.liveRun = !!base.streamed && this.config.mode === 'run' && !this.config.studio
+    // Local wall time at the start of a live preview, then simulation time.
+    // Standalone replays keep a fixed epoch for deterministic seeking.
+    const start = new Date()
+    this.calendarStart = options.calendarStart ?? (base.streamed ? start.getTime()-start.getTimezoneOffset()*60000 : Date.UTC(2000,0,1))
     this.bundledTemplate = base.bundledTemplate === true && !base.native
     this.state = new WorldState(this.config)
     this.project = project
@@ -194,13 +234,18 @@ export class GmlRuntime implements VmHost {
       for (const id of this.classes.get(this.id(name))?.subclasses ?? []) this.hazardIds.add(id)
     }
     this.draw = new DrawSystem(this, options.renderer)
+    if (this.liveRun && options.saves) this.state.data.restore(options.saves,this.draw)
     if (this.assets.streamed) this.scene=new RoomScene(this)
     this.particles = new Particles(this)
     this.particles.visibleFrom = options.particleStartFrame ?? 0
     this.installBuiltins()
-    this.boot()
+    if (options.restore) options.restore(this)
+    else this.boot()
   }
   get frame() { return this.state.frame }
+  get gameSpeed() { return this.state.gameSpeed ?? this.config.fps }
+  get elapsedMs() { return this.state.speedStartMs + (this.frame-this.state.speedStartFrame)*1000/this.gameSpeed }
+  get calendarMs() { return this.calendarStart + this.elapsedMs }
   get global() { return this.vm.global }
   get mouseX() {
     const s = this.state
@@ -222,6 +267,7 @@ export class GmlRuntime implements VmHost {
   }
   get context() { return this.event }
   id(name?: string) { return name ? this.ids.get(name) ?? -1 : -1 }
+  assetType(name: string) { return this.assetTypes.get(name) ?? constants.asset_unknown }
   of(name: string) { return this.targets(this.id(name)) }
   box(i: Instance, x?: number, y?: number) { return bounds(i, this.assets.sprites, x, y, this.draw.state.dynamic) }
   layer(v: Value) { return this.state.layers.find(l => l.name === v || l.id === v) }
@@ -234,7 +280,11 @@ export class GmlRuntime implements VmHost {
     return layer
   }
   atDepth(depth: number) {
-    return this.state.layers.find(l => l.depth === depth && l.name.startsWith('_depth_')) ?? this.addLayer(depth)
+    const found=this.state.layers.find(l=>l.automatic && l.depth===depth)
+    if (found) return found
+    const layer:Layer=this.addLayer(depth)
+    layer.automatic=true
+    return layer
   }
   private link() {
     const a = this.assets
@@ -244,42 +294,48 @@ export class GmlRuntime implements VmHost {
       view_camera: [0], view_wport: [this.config.width], view_hport: [this.config.height], view_xport: [0], view_yport: [0],
       view_visible: [1], view_enabled: 1, view_current: 0,
     })
-    const link = (list: (string | { name: string })[], offset: number) => {
+    const link = (list: (string | { name: string })[], offset: number, type: number) => {
       list.forEach((item, index) => {
         const name = typeof item === 'string' ? item : item.name
         this.ids.set(name, offset + index)
         this.assetNames.set(offset + index, name)
+        this.assetTypes.set(name, type)
         this.vm.names[name] = offset + index
       })
     }
-    link(a.objects, OBJECT)
-    link(a.sprites, SPRITE)
-    link(a.rooms, ROOM)
-    link(a.sounds, SOUND)
-    link(a.shaders, SHADER)
-    link(a.particles, PARTICLE)
-    link(a.fonts, FONT)
-    link(a.curves ?? [], CURVE)
+    link(a.objects, OBJECT, constants.asset_object)
+    link(a.sprites, SPRITE, constants.asset_sprite)
+    link(a.rooms, ROOM, constants.asset_room)
+    link(a.sounds, SOUND, constants.asset_sound)
+    link(a.shaders, SHADER, constants.asset_shader)
+    link(a.particles, PARTICLE, constants.asset_particlesystem)
+    link(a.fonts, FONT, constants.asset_font)
+    link(a.curves ?? [], CURVE, constants.asset_animationcurve)
+    this.vm.collectAliases(a.scripts)
     if (a.streamed) {
+      a.audioGroups?.forEach((name,i) => { this.vm.names[name]=i })
       Object.assign(this.vm.names,bufferConstants,graphicsConstants)
-      link(a.paths??[],PATH)
-      link(a.sequences??[],SEQUENCE)
-      link(a.tilesets??[],TILESET)
-      link(this.project.timelines??[],TIMELINE)
+      link(a.paths ?? [], PATH, constants.asset_path)
+      link(a.sequences ?? [], SEQUENCE, constants.asset_sequence)
+      link(a.tilesets ?? [], TILESET, constants.asset_tiles)
+      link(this.project.timelines ?? [], TIMELINE, constants.asset_timeline)
       Object.assign(this.vm.names, {path_action_stop:0,path_action_restart:1,path_action_continue:2,path_action_reverse:3,
         tile_index_mask:0x7ffff,tile_mirror:0x10000000,tile_flip:0x20000000,tile_rotate:0x40000000})
       for (const t of this.project.timelines??[]) {
         for (const [n,body] of Object.entries(t.moments)) this.vm.register(momentPath(t.name,n),body)
       }
     }
-    for (const s of a.scripts) this.vm.register(scriptPath(s.name), s.code, true)
+    for (const s of a.scripts) {
+      this.assetTypes.set(s.name, constants.asset_script)
+      this.vm.register(scriptPath(s.name), s.code, true)
+    }
     for (const o of a.objects) {
       const id = this.id(o.name)
       const events = new Map<string, Handler>()
       for (const [key, text] of Object.entries(o.events)) {
         events.set(key, { object: id, key, source: this.vm.register(eventPath(o.name, key), text) })
       }
-      this.classes.set(id, { resource: o, ancestry: [], subclasses: new Set(), events, collisions: new Map(), input: [] })
+      this.classes.set(id, { resource: o, ancestry: [], subclasses: new Set(), events, collisions: new Map() })
     }
     this.indexEvents()
     for (const room of a.rooms) if (!room.deferred) this.linkRoom(room)
@@ -287,9 +343,7 @@ export class GmlRuntime implements VmHost {
   }
   private indexEvents() {
     this.handlers.clear()
-    this.boundaryTypes.clear()
     for (const [id, cls] of this.classes) {
-      cls.input=[]
       cls.collisions.clear()
       cls.ancestry=[]
       for (let parent = id; parent >= OBJECT;) {
@@ -304,14 +358,28 @@ export class GmlRuntime implements VmHost {
         let table = this.handlers.get(key)
         if (!table) this.handlers.set(key, table = [])
         table[id] = handler
-        if (key === 'Other_0' || key === 'Other_1') this.boundaryTypes.add(id)
         if (key.startsWith('Collision_')) cls.collisions.set(this.id(key.slice(10)), handler)
-        if (/^(Keyboard|KeyPress|KeyRelease)_/.test(key)) {
-          const [type, n] = key.split('_')
-          cls.input.push([type, Number(n), handler])
-        }
       }
     }
+    this.collisionTypes.clear()
+    for (const [id,cls] of this.classes) {
+      if (cls.collisions.size) this.collisionTypes.add(id)
+      for (const type of cls.collisions.keys()) {
+        const target = this.classes.get(type)
+        if (target) for (const obj of target.subclasses) this.collisionTypes.add(obj)
+      }
+    }
+    const phases = ['Keyboard','KeyPress','KeyRelease','Mouse']
+    if (!this.collisionTypes.size) this.state.collisionIndex = new CollisionIndex()
+    this.inputs = []
+    this.boundaries = []
+    for (const key of this.handlers.keys()) {
+      const [type, n] = key.split('_')
+      if (phases.includes(type)) this.inputs.push({ type, code:Number(n), key })
+      if (/^Other_([01]|[45][0-7])$/.test(key)) this.boundaries.push(Number(n))
+    }
+    this.boundaries.sort((a,b) => a-b)
+    this.inputs.sort((a,b) => phases.indexOf(a.type) - phases.indexOf(b.type) || a.code - b.code)
   }
   private linkRoom(room: GmRoom) {
     if (this.assets.streamed && this.project.roomCodes) {
@@ -332,11 +400,55 @@ export class GmlRuntime implements VmHost {
   symbols() { return { functions: Object.keys(this.functions), names: Object.keys(this.vm.names) } }
   installBuiltins() {
     this.functions = Object.assign(Object.create(null),
-      coreBuiltins(this.vm, this.rng, this.seed), this.state.data.builtins(this.vm,this.assets),
+      coreBuiltins(this.vm, this.rng, this.seed, this.assets.streamed ? this.assets.fonts : undefined),
+      this.state.data.builtins(this.vm,this.assets,this.draw),
       worldBuiltins(this), audioBuiltins(this), this.draw.builtins(), this.particles.builtins())
-    if (this.scene) Object.assign(this.functions,motionBuiltins(this),tileBuiltins(this),this.scene.builtins())
+    if (this.scene) Object.assign(this.functions,motionBuiltins(this),tileBuiltins(this),this.scene.builtins(),this.physics.builtins())
     if (this.assets.gmliveDisabled) this.functions.live_call = () => 0
-    this.byClass.clear()
+    if (this.assets.streamed) {
+      const events=new Set<string>()
+      this.functions.debug_event = a => {
+        const label=str(a[0]).slice(0,256)
+        if (events.size<64 && !events.has(label)) {
+          events.add(label)
+          this.log('debug_event: '+label)
+        }
+        return undefined
+      }
+      this.functions.http_get_file = () => { this.log('라이브 미리보기에서는 외부 다운로드를 차단합니다.'); return -1 }
+      this.functions.http_request = () => { this.log('라이브 미리보기에서는 외부 서버로 요청을 보내지 않습니다.'); return -1 }
+      this.functions.http_post_string = this.functions.http_request
+      // Native debug windows cannot be opened by a preview worker. Keep
+      // their lifetime and reference descriptors, without editing the game.
+      this.functions.dbg_view = a => {
+        const s=this.state
+        if (s.debugViews.size>=64) throw new Error('디버그 창 한도를 초과했습니다.')
+        const label=str(a[0]).slice(0,128)
+        s.debugViews.set(++s.debugViewId,label)
+        this.log(label+' · 미리보기에서는 GameMaker 디버그 창과 조작 위젯이 표시되지 않습니다.')
+        return s.debugViewId
+      }
+      this.functions.dbg_view_exists = a => +(typeof a[0]==='number' && this.state.debugViews.has(a[0]))
+      this.functions.dbg_view_delete = a => { this.state.debugViews.delete(int(a[0])); return undefined }
+      this.functions.ref_create = a => {
+        const ref=new Struct()
+        ref.fields.target=a[0]
+        ref.fields.name=a[1]
+        return ref
+      }
+      this.functions.dbg_section = this.functions.dbg_slider = this.functions.dbg_drop_down = () => undefined
+      // The worker cannot open a blocking native dialog. Match cancelling
+      // the prompt and leave the game's own default in place.
+      this.functions.get_string = a => {
+        this.log('라이브 미리보기에서는 문자 입력 창에 기본값을 사용합니다.')
+        return str(a[1] ?? '')
+      }
+      this.functions.get_integer = a => {
+        this.log('라이브 미리보기에서는 숫자 입력 창에 기본값을 사용합니다.')
+        return num(a[1] ?? 0)
+      }
+    }
+    this.invalidate()
   }
   // A playing preview can replace ordinary event bodies without rewinding
   // player input, alarms or particles. Structural changes require a fresh boot.
@@ -416,11 +528,28 @@ export class GmlRuntime implements VmHost {
     return true
   }
   private boot() {
-    const selected = this.id(this.project.room)
+    const setup = this.config.mode==='run' && this.assets.streamed && !this.config.studio
+      ? this.assets.startupRooms ?? [] : []
+    const selected = this.id(setup[0] ?? this.project.room)
     this.state.currentRoom = selected
+    // Global initialization can enumerate every font glyph before the first room.
+    if (this.assets.streamed) this.vm.resetBudget(true)
     this.vm.initialize(new Struct())
+    if (this.assets.streamed) this.vm.resetBudget(true)
     const started = this.bundledTemplate && initializeSampleArena(this,selected,() => this.setupLayers())
     this.enter(selected,true,started)
+    if (setup.length) {
+      this.log('선택한 시작 룸에 필요한 초기화 룸을 먼저 실행합니다. ' + setup.join(' → '))
+      for (const name of [...setup.slice(1), this.project.room]) {
+        if (this.state.ended) break
+        // Redirect only the setup transition. No Step, Draw or extra Game
+        // Start runs before the destination, which may itself change rooms.
+        this.state.nextRoom = undefined
+        this.state.restarting = false
+        this.vm.resetBudget(true)
+        this.enter(this.id(name),false)
+      }
+    }
     // An explicit initializer uses ordinary room events and persistence. It
     // only redirects the first transition, never a later room_goto or restart.
     const target = this.config.studio?.targetRoom
@@ -431,8 +560,11 @@ export class GmlRuntime implements VmHost {
       this.goto(id)
     }
     this.transition()
-    if (this.pendingRoom) this.afterRoom = () => this.render(true)
-    else this.render(true)
+    // The runner draws only after its first Step. Studio also displays the
+    // authored scene before playback, so it still needs a frame-zero render.
+    const initialDraw = () => { if (!this.liveRun) this.render(true) }
+    if (this.pendingRoom) this.afterRoom = initialDraw
+    else initialDraw()
   }
   private setupLayers() {
     if (this.scene && this.room.scene) return this.scene.setup()
@@ -450,21 +582,48 @@ export class GmlRuntime implements VmHost {
       })
     }
   }
+  private get leaving() {
+    return this.state.nextRoom !== undefined || (this.liveRun && this.state.ended)
+  }
+  private leave(gameEnd: boolean) {
+    const s = this.state
+    // Room lifecycle events walk the live creation list. An instance made
+    // during Room End receives that event before the cleanup pass as well.
+    if (this.liveRun) {
+      const {ended,restarting} = s
+      for (const i of s.instances.values()) {
+        if (alive(i)) this.dispatch(i, 'Other_5')
+        if (s.nextRoom !== undefined || s.ended !== ended || s.restarting !== restarting) break
+      }
+      if (gameEnd) for (const i of s.instances.values()) if (alive(i)) this.dispatch(i, 'Other_3')
+      // The runner has already committed the destination. A request during
+      // Room End cuts that event short but cannot redirect this transition.
+      s.ended = ended
+      s.restarting = restarting
+      s.nextRoom = undefined
+    } else this.emit('Other_5')
+    this.scene?.clear()
+    for (const i of Array.from(s.instances.values())) {
+      if (gameEnd || !i.fields.persistent) this.destroy(i, false)
+    }
+    this.purge()
+    s.collisionIndex = new CollisionIndex()
+    this.particles.roomEnd()
+    this.physics.reset()
+    if (this.assets.streamed) releaseRoomResources(this)
+  }
   private enter(room: number, initial: boolean, initializedWorld = false) {
     const s = this.state
     const gameStart = initial || s.restarting || (!this.assets.native && room === ROOM)
-    s.restarting = false
     if (!this.assets.rooms[room - ROOM]) throw new Error(`룸을 찾을 수 없습니다. ${room}`)
-    if (!initial) {
-      this.emit('Other_5')
-      this.scene?.clear()
-      for (const i of Array.from(s.instances.values())) {
-        if (!i.fields.persistent) this.destroy(i, false)
-      }
-      this.purge()
-      this.particles.roomEnd()
-    }
+    if (!initial) this.leave(this.liveRun && s.restarting)
+    if (s.restarting) s.debugViews.clear()
+    s.restarting = false
     s.currentRoom = room
+    // A room may build geometry over multiple Steps. Its extra bootstrap
+    // allowance expires shortly after entry.
+    s.budgetCredit = this.assets.streamed ? 8_500_000 : 0
+    if (this.room.warning) this.log(this.room.warning)
     if (this.assets.native) {
       s.roomStartFrame = s.frame
       s.music = []
@@ -491,16 +650,26 @@ export class GmlRuntime implements VmHost {
         values[slot] = value
         return values
       }
-      Object.assign(this.vm.names,{
+      const vars={
         view_current:slot,view_camera:slots(0,-1),view_enabled:Number(!!view),view_visible:slots(Number(!!view)),
         view_wport:slots(s.outputWidth),view_hport:slots(s.outputHeight),
         view_xport:slots(view?.xport ?? 0),view_yport:slots(view?.yport ?? 0),
+      }
+      this.room.viewSlots?.forEach((v,i)=>{
+        if (!v || i===slot) return
+        vars.view_visible[i]=+v.visible
+        vars.view_camera[i]=10000+i
+        vars.view_wport[i]=v.wport; vars.view_hport[i]=v.hport
+        vars.view_xport[i]=v.xport??0; vars.view_yport[i]=v.yport??0
       })
+      Object.assign(this.vm.names,vars)
     }
     this.particles.enterRoom(previousLayers)
     for (const i of s.instances.values()) {
       i.active = true
       i.placement = undefined
+      i.outsideRoom = false
+      i.motionStamp = ++s.motionSerial
       // Numeric layer IDs are local to each room. Carry the named layer
       // with a persistent instance if the destination has no matching layer.
       const previous = previousLayers.get(i.fields.layer)
@@ -510,26 +679,45 @@ export class GmlRuntime implements VmHost {
       i.fields.layer = l.id
       i.fields.depth = l.depth
     }
-    this.byClass.clear()
+    this.invalidate()
     const r = this.room
     const native = this.assets.native && (!this.assets.streamed || this.project.roomCodes)
       ? new Map(r.instances.map(i => [i.name,i])) : undefined
+    // All room instances exist when the first Create runs. Their Create and
+    // instance creation code still execute together in instanceCreationOrder.
+    const pending: [Instance, string?][] = []
+    const place = (object:number, x:number, y:number, layer:Layer, data?:GmRoom['instances'][number], code?:string) => {
+      const i = this.allocate(object,x,y,layer,undefined,data)
+      if (data) {
+        i.placement = data.name
+        i.drawOrder = -(data.layerOrder ?? 0)
+      }
+      if (this.liveRun) pending.push([i,code])
+      else this.initializePlacement(i,code)
+    }
+    this.state.placementIds.clear()
+    for (const data of r.instances) if (!data.ignore) this.reservePlacement(data.name)
     for (const data of native ? [] : r.instances) {
       if (data.ignore) continue
       const layer = this.layer(data.layer)
       if (!layer) continue
-      this.spawnPlacement(data,layer)
+      place(this.id(data.objectId.name),data.x,data.y,layer,data,data.code ? roomInstancePath(r.name,data.name) : undefined)
     }
     this.project.instances.forEach((item, index) => {
       if (item.room !== r.name) return
       const original = item.nativeId ? native?.get(item.nativeId) : undefined
-      const obj = this.create(this.id(item.object), item.x, item.y, this.layer(item.layer)!, undefined, original)
-      if (!obj.destroyed && item.code) this.vm.execute(this.vm.sources.get(placementPath(index, item))!, obj)
+      place(this.id(item.object),item.x,item.y,this.layer(item.layer)!,original,item.code ? placementPath(index,item) : undefined)
     })
+    for (const [i,code] of pending) {
+      if (this.leaving) break
+      if (alive(i)) this.initializePlacement(i,code)
+    }
+    this.syncView()
     this.scene?.step(false)
     if (gameStart) {
-      for (const i of this.targets(ALL)) {
-        if (!initializedWorld || i.fields.object_index !== this.id(avoidance.world)) this.dispatch(i, 'Other_2')
+      for (const i of this.liveRun ? s.instances.values() : this.targets(ALL)) {
+        if (this.liveRun && this.leaving) break
+        if (alive(i) && (!initializedWorld || i.fields.object_index !== this.id(avoidance.world))) this.dispatch(i, 'Other_2')
       }
     }
     if (this.project.roomCodes ? this.project.roomCodes[r.name] : r.code)
@@ -537,17 +725,57 @@ export class GmlRuntime implements VmHost {
     // The export appends scrPlayMusic to objWorld's Room Start. Keep the
     // same handle visible to later Room Start events when a BGM is attached.
     const music = this.bundledTemplate && this.musicDuration > 0 && r.name === this.project.room
-    for (const i of this.targets(ALL)) {
+    for (const i of this.liveRun ? s.instances.values() : this.targets(ALL)) {
+      if (this.liveRun && this.leaving) break
       if (!alive(i)) continue
       this.dispatch(i, 'Other_4')
       if (music && alive(i)) startMusic(this,i)
     }
     this.purge()
   }
+  private syncView() {
+    const views=this.room.viewSlots, names=this.vm.names, visible=names.view_visible
+    if (!this.config.roomViewport || !views || !Array.isArray(visible)) return
+    const slot=views.findIndex((v,i)=>v && truth(visible[i]))
+    const view=views[slot]
+    if (!view || slot===names.view_current) return
+    const s=this.state
+    names.view_current=slot
+    s.viewX=view.x; s.viewY=view.y; s.viewWidth=view.width; s.viewHeight=view.height
+    const id=this.id(view.target)
+    s.viewTarget=this.classes.has(id)?id:NOONE
+    this.draw.setOutput(view.wport,view.hport)
+  }
+  persistentObject(id:number) {
+    const obj=this.classes.get(id)?.resource
+    return obj?.persistent ? obj.name : undefined
+  }
+  placementId(name:string) {
+    const ids=this.state.placementIds
+    const exact=ids.get(name)
+    if (exact!==undefined || !this.assets.streamed || !/^inst_[0-9a-f]{8}$/i.test(name)) return exact
+    // Room duplication may suffix the authored ID without rewriting a
+    // creation-code reference. Only resolve an unambiguous numbered copy.
+    let match:string|undefined
+    for (const id of ids.keys()) if (id.startsWith(name) && /^_?\d+(?:_\d+)*$/.test(id.slice(name.length))) {
+      if (match) return undefined
+      match=id
+    }
+    if (match) {
+      this.log(name+' 대신 현재 룸의 복제 인스턴스 '+match+'을 사용합니다.')
+      return ids.get(match)
+    }
+  }
+  reservePlacement(name:string) { this.state.placementIds.set(name,this.state.serial++) }
   spawnPlacement(data:GmRoom['instances'][number], layer:Layer) {
-    const obj = this.create(this.id(data.objectId.name), data.x, data.y, layer, undefined, data)
+    const obj = this.allocate(this.id(data.objectId.name), data.x, data.y, layer, undefined, data)
     obj.placement = data.name
-    if (!obj.destroyed && data.code) this.vm.execute(this.vm.sources.get(roomInstancePath(this.room.name,data.name))!,obj)
+    obj.drawOrder = -(data.layerOrder ?? 0)
+    this.initializePlacement(obj,data.code ? roomInstancePath(this.room.name,data.name) : undefined)
+  }
+  private initializePlacement(obj:Instance, code?:string) {
+    this.dispatch(obj,'Create_0')
+    if (code && !obj.destroyed && !(this.liveRun && this.leaving)) this.vm.execute(this.vm.sources.get(code)!,obj)
   }
   redraw() {
     this.vm.resetBudget()
@@ -561,6 +789,7 @@ export class GmlRuntime implements VmHost {
     this.linkRoom(room)
     this.assets.rooms[this.id(room.name)-ROOM] = room
     this.pendingRoom = undefined
+    this.vm.resetBudget(true)
     this.transition(true)
     if (!this.pendingRoom) {
       const finish = this.afterRoom
@@ -573,7 +802,13 @@ export class GmlRuntime implements VmHost {
     this.inTransition = true
     if (!resuming) this.roomChanges = 0
     try {
-      while (this.state.nextRoom !== undefined) {
+      while (this.leaving) {
+        if (this.liveRun && this.state.ended) {
+          this.leave(true)
+          this.state.nextRoom = undefined
+          return
+        }
+        if (this.state.nextRoom === undefined) break
         const target = this.assets.rooms[this.state.nextRoom-ROOM]
         if (target && (target.deferred || (this.assets.streamed && !resuming))) {
           this.pendingRoom = target.name
@@ -612,8 +847,24 @@ export class GmlRuntime implements VmHost {
     this.byClass.set(value, result)
     return result
   }
-  invalidate() { this.byClass.clear() }
+  invalidate() {
+    this.byClass.clear()
+    this.ordered = undefined
+  }
+  // Step and alarm lists follow object resource order, then creation order
+  // within each class. Never sort the instance list used by with/instance_find.
+  // A new instance joins the next event, not an event already being iterated.
+  private eventInstances() {
+    if (!this.liveRun) return this.targets(ALL)
+    return this.ordered ??= [...this.targets(ALL)].sort((a,b) => a.fields.object_index - b.fields.object_index)
+  }
   create(object: number, x: number, y: number, layer: Layer, init?: Struct, data?: RoomInstance): Instance {
+    const i = this.allocate(object,x,y,layer,init,data)
+    if (this.liveRun) i.drawOrder = ++this.state.drawSerial
+    this.dispatch(i, 'Create_0')
+    return i
+  }
+  private allocate(object: number, x: number, y: number, layer: Layer, init?: Struct, data?: RoomInstance): Instance {
     const s = this.state
     if (s.instances.size >= 6000) throw new Error('동시 인스턴스가 6,000개를 넘었습니다. 룸 밖의 탄을 정리하세요.')
     if (!layer) throw new Error('인스턴스 레이어가 없습니다.')
@@ -621,7 +872,9 @@ export class GmlRuntime implements VmHost {
     const resource = cls?.resource
     if (!resource) throw new Error(`오브젝트를 찾을 수 없습니다. ${object}`)
     if (!Number.isFinite(x) || !Number.isFinite(y)) throw new Error('생성할 위치가 올바르지 않습니다.')
-    const i = new Instance(s.serial++, object, x, y, layer.id, layer.depth)
+    const reserved = data && s.placementIds.get(data.name)
+    const i = new Instance(reserved !== undefined && !s.instances.has(reserved) ? reserved : s.serial++, object, x, y, layer.id, layer.depth)
+    i.motionStamp = ++s.motionSerial
     if (this.assets.streamed) initMotion(i)
     const f = i.fields
     f.mask_index = this.id(resource.mask)
@@ -639,9 +892,12 @@ export class GmlRuntime implements VmHost {
       f.image_blend = colour & 0xffffff
       f.image_alpha = (colour >>> 24) / 255
     }
-    if (cls.defaults) initProperties(f,cls.defaults,data?.properties)
+    if (cls.defaults) initProperties(f,cls.defaults,this.ids,data?.properties)
     if (init) for (const [key, value] of Object.entries(init.fields)) this.writeField(i, key, value)
     s.instances.set(i.id, i)
+    // Register the initial mask before Create. Movement in Create then
+    // reinserts the instance in the same pass as other motion this tick.
+    if (this.liveRun && this.collisionTypes.has(object)) s.collisionIndex.add(i,this.box(i))
     // Track children by emitter identity. Unrelated blood in the room belongs
     // to the project even when it happens to be at the same position.
     const effects = s.lastPlayer?.effects
@@ -649,7 +905,6 @@ export class GmlRuntime implements VmHost {
       effects.add(i.id)
     }
     this.invalidate()
-    this.dispatch(i, 'Create_0')
     return i
   }
   destroy(i: Instance, event = true) {
@@ -661,11 +916,20 @@ export class GmlRuntime implements VmHost {
     }
     if (event) this.dispatch(i, 'Destroy_0')
     this.dispatch(i, 'CleanUp_0')
+    this.physics.destroy(i)
     i.destroyed = true
     this.invalidate()
   }
   private purge() {
     for (const [id, obj] of this.state.instances) if (obj.destroyed) this.state.instances.delete(id)
+    // Assigning a changing depth every Draw must not leak one layer per
+    // frame. Only reclaim empty engine-created layers, never named assets.
+    if (this.state.layers.some(l=>l.automatic)) {
+      const used=new Set<number>()
+      for (const i of this.state.instances.values()) used.add(i.fields.layer)
+      for (const sys of this.particles.state.systems.values()) used.add(sys.layer)
+      this.state.layers=this.state.layers.filter(l=>!l.automatic || used.has(l.id) || l.elements?.length)
+    }
   }
   private invoke(instance: Instance, handler: Handler, other?: Instance) {
     const previous = this.event
@@ -687,11 +951,12 @@ export class GmlRuntime implements VmHost {
   private emit(key: string, items?: readonly Instance[]) {
     const table = this.handlers.get(key)
     if (!table) return
+    const drawing = this.liveRun && key.startsWith('Draw_')
     for (const i of items ?? this.targets(ALL)) {
       const handler = table[i.fields.object_index]
-      if (handler && alive(i)) {
+      if (handler && alive(i) && (!drawing || truth(i.fields.visible))) {
         this.invoke(i,handler)
-        if (this.state.nextRoom !== undefined && key.startsWith('Step_')) return
+        if (this.leaving && (this.liveRun || key.startsWith('Step_'))) return
       }
     }
   }
@@ -704,7 +969,14 @@ export class GmlRuntime implements VmHost {
       case 'mouse_x': return this.mouseX
       case 'mouse_y': return this.mouseY
       case 'mouse_button': return s.mouse & 1 ? 1 : s.mouse & 2 ? 2 : s.mouse & 4 ? 3 : 0
-      case 'current_time': return s.frame * 1000 / this.config.fps
+      case 'current_time': return this.elapsedMs
+      case 'current_year': return new Date(this.calendarMs).getUTCFullYear()
+      case 'current_month': return new Date(this.calendarMs).getUTCMonth()+1
+      case 'current_day': return new Date(this.calendarMs).getUTCDate()
+      case 'current_weekday': return new Date(this.calendarMs).getUTCDay()+1
+      case 'current_hour': return new Date(this.calendarMs).getUTCHours()
+      case 'current_minute': return new Date(this.calendarMs).getUTCMinutes()
+      case 'current_second': return new Date(this.calendarMs).getUTCSeconds()
       case 'instance_count': return this.targets(ALL).length
       case 'instance_id': return this.targets(ALL).map(instance => instance.id)
       case 'keyboard_key': return Array.from(s.keys).at(-1) ?? 0
@@ -718,6 +990,7 @@ export class GmlRuntime implements VmHost {
       case 'studio_beat': return (this.roomFrame / this.config.fps - this.offset) * this.bpm / 60
     }
     if (!(i instanceof Instance)) return undefined
+    if (name.startsWith('phy_') && this.physics.has(i)) return this.physics.read(i,name)
     const f = i.fields, sprite = this.draw.spriteInfo(f.sprite_index)
     switch (name) {
       case 'image_number': return sprite?.frames.length ?? 0
@@ -734,15 +1007,23 @@ export class GmlRuntime implements VmHost {
   }
   writeField(i: Struct, name: string, value: Value) {
     if (!(i instanceof Instance)) { i.fields[name] = value; return }
+    if (name.startsWith('phy_') && this.physics.write(i,name,value)) return
     if (name === 'layer') {
       const layer = this.layer(value)
       if (!layer) throw new Error(`현재 룸에 없는 레이어입니다. ${str(value)}`)
+      if (this.liveRun && i.fields.layer !== layer.id) i.drawOrder = ++this.state.drawSerial
       i.fields.depth = layer.depth
       i.fields.layer = layer.id
       return
     }
-    if (name === 'depth') i.fields.layer = this.atDepth(num(value)).id
+    if (name === 'depth') {
+      const layer = this.atDepth(num(value))
+      if (this.liveRun && i.fields.layer !== layer.id) i.drawOrder = ++this.state.drawSerial
+      i.fields.layer = layer.id
+    }
     if (name === 'room') { this.goto(int(value)); return }
+    if (this.liveRun && (name === 'x' || name === 'y') && i.fields[name] !== value)
+      i.motionStamp = ++this.state.motionSerial
     setField(i, name, value)
   }
   callBuiltin(name: string, args: Value[], self: Struct, other?: Struct) {
@@ -774,6 +1055,7 @@ export class GmlRuntime implements VmHost {
     for (const key of s.keys) if (!keys.has(key)) s.released.add(key)
     s.keys = keys
     const buttons = input.mouse?.buttons ?? 0
+    s.wheel=input.wheel??0
     s.mousePressed = (buttons & ~s.mouse) | (input.mousePressed ?? 0)
     s.mouseReleased = (s.mouse & ~buttons) | (input.mouseReleased ?? 0)
     s.mouse = buttons
@@ -788,7 +1070,10 @@ export class GmlRuntime implements VmHost {
   }
 
   private runTimers() {
-    const { timers, frame } = this.state
+    // One frame elapses here, not at Begin Step. A one-frame callback set
+    // in Begin Step or a timeline can therefore run on this very tick.
+    const { timers } = this.state
+    const frame = this.liveRun ? ++this.state.timerFrame : this.frame
     if (!timers.size) return
     // Callbacks may add and cancel other callbacks; new ones begin next tick.
     for (const [id,timer] of Array.from(timers)) {
@@ -798,10 +1083,46 @@ export class GmlRuntime implements VmHost {
       if (timer.remaining !== 0) timer.due += timer.period
       else timers.delete(id)
       this.vm.invoke(timer.callback,timer.owner,timer.args)
-      if (this.state.nextRoom !== undefined) return
+      if (this.leaving) return
+    }
+  }
+  private runAlarms() {
+    // One snapshot for all twelve slots. Earlier alarms can arm a later slot
+    // on an existing instance, but a newborn waits for the next alarm pass.
+    const items = this.eventInstances()
+    for (let n = 0; n < 12; n++) {
+      const handlers = this.handlers.get('Alarm_' + n)
+      if (this.liveRun && !handlers) continue
+      for (const i of items) {
+        const handler = handlers?.[i.fields.object_index]
+        if (this.liveRun && !handler) continue
+        const alarm = i.fields.alarm
+        const time = alarm[n]
+        if (typeof time !== 'number' || time < 0 || !alive(i)) continue
+        alarm[n] = time - 1
+        if (time !== 1) continue
+        if (handler) this.invoke(i,handler)
+        if (this.leaving) return
+      }
+    }
+  }
+  private runInput() {
+    const s = this.state
+    for (const {type,code,key} of this.inputs) {
+      if (type === 'Mouse') {
+        const buttons = code < 53 ? s.mouse : code < 56 ? s.mousePressed : s.mouseReleased
+        if (code === 60 ? s.wheel >= 0 : code === 61 ? s.wheel <= 0 : !(buttons & (1 << ((code-50)%3)))) continue
+      } else {
+        const keys = type === 'Keyboard' ? s.keys : type === 'KeyPress' ? s.pressed : s.released
+        if (!this.key(keys,code)) continue
+      }
+      this.emit(key,this.eventInstances())
+      if (this.leaving) return
     }
   }
   private handleCollisions() {
+    if (!this.collisionTypes.size) return
+    if (this.liveRun) return this.liveCollisions()
     for (const i of this.targets(ALL)) {
       if (!alive(i)) continue
       const events = this.classes.get(i.fields.object_index)!.collisions
@@ -812,9 +1133,10 @@ export class GmlRuntime implements VmHost {
         for (const other of candidates) {
           if (i === other || !alive(i) || !alive(other)) continue
           if (events.size > 1 && this.classes.get(other.fields.object_index)!.ancestry.find(id => events.has(id)) !== type) continue
-          if (!overlap(this.box(i), this.box(other), this.vm)) continue
+          const physical=this.physics.has(i) && this.physics.has(other)
+          if (physical ? !this.physics.touching(i,other) : !overlap(this.box(i), this.box(other), this.vm)) continue
           const f = i.fields
-          if (other.fields.solid) {
+          if (!physical && other.fields.solid) {
             f.x = f.xprevious
             f.y = f.yprevious
             i.box = undefined
@@ -825,26 +1147,113 @@ export class GmlRuntime implements VmHost {
       }
     }
   }
+  private collisionHandler(i:Instance, other:Instance) {
+    const handlers = this.classes.get(i.fields.object_index)!.collisions
+    if (handlers.size) for (const id of this.classes.get(other.fields.object_index)!.ancestry) {
+      const match = handlers.get(id)
+      if (match) return match
+    }
+  }
+  private liveCollisions() {
+    const items = this.targets(ALL).filter(i => this.collisionTypes.has(i.fields.object_index))
+    const index = this.state.collisionIndex
+    const slots = index.update(items,this.collisionTypes,i => this.box(i))
+    const count = items.length
+    // Freeze actual contacts before calling GML. Encode a pair as a single
+    // sortable integer to avoid per-pair objects in projectile-heavy rooms.
+    const pairs: number[] = []
+    const nearby: Instance[] = []
+    for (const i of items) {
+      const events = this.classes.get(i.fields.object_index)!.collisions
+      for (const [type,handler] of events) {
+        const cls = this.classes.get(type)
+        if (!cls) continue
+        const all = this.targets(type)
+        const candidates = this.physics.has(i) ? all : index.candidates(i,all,cls.subclasses,nearby)
+        this.vm.spend(candidates.length)
+        for (const other of candidates) {
+          if (i === other || (events.size > 1 && this.collisionHandler(i,other) !== handler)) continue
+          const a = i.collisionRank, b = other.collisionRank
+          if (a > b && this.collisionHandler(other,i)) continue
+          const physical = this.physics.has(i) && this.physics.has(other)
+          if (physical ? !this.physics.touching(i,other) : !overlap(this.box(i),this.box(other),this.vm)) continue
+          pairs.push(a < b ? a*count+other.collisionSlot : b*count+i.collisionSlot)
+        }
+      }
+    }
+    pairs.sort((a,b) => a-b)
+    for (const pair of pairs) {
+      const a = items[Math.floor(pair/count)], b = slots[pair%count]
+      if (!alive(a) || !alive(b)) continue
+      const first = this.collisionHandler(a,b), second = this.collisionHandler(b,a)
+      if ((a.fields.solid || b.fields.solid) && !(this.physics.has(a) && this.physics.has(b))) {
+        for (const i of [a,b]) {
+          const f = i.fields
+          if (f.x !== f.xprevious || f.y !== f.yprevious) i.motionStamp = ++this.state.motionSerial
+          f.x = f.xprevious
+          f.y = f.yprevious
+          i.box = undefined
+        }
+      }
+      // Both callbacks belong to one contact, even if the first destroys
+      // its partner. Destruction excludes the instance from later pairs.
+      if (first) this.invoke(a,first,b)
+      if (this.leaving) return
+      if (second) this.invoke(b,second,a)
+      if (this.leaving) return
+    }
+  }
   private updateAnimation(i: Instance) {
     const f = i.fields, sprite = this.draw.spriteInfo(f.sprite_index)
-    if (!sprite?.frames.length || !f.image_speed) return
+    if (!sprite?.frames.length || !f.image_speed && (!this.liveRun || f.image_index >= 0 && f.image_index < sprite.frames.length)) return
     const prev = f.image_index
-    const next = prev + f.image_speed * sprite.speed
+    const speed=sprite.speedType===0 && sprite.playbackSpeed!==undefined ? sprite.playbackSpeed/this.gameSpeed : sprite.speed
+    const next = prev + f.image_speed * speed
     const wrap = next >= sprite.frames.length || next < 0
     f.image_index = wrap ? (next % sprite.frames.length + sprite.frames.length) % sprite.frames.length : next
     if (Math.floor(prev) !== Math.floor(f.image_index)) i.box = undefined
     if (wrap) this.dispatch(i, 'Other_7')
   }
-  private boundary(i: Instance) {
-    if (!this.boundaryTypes.has(i.fields.object_index)) return
-    const b = this.box(i), r = this.room
-    if (b.right <= 0 || b.bottom <= 0 || b.left >= r.width || b.top >= r.height) this.dispatch(i, 'Other_0')
-    else if (b.left < 0 || b.top < 0 || b.right > r.width || b.bottom > r.height) this.dispatch(i, 'Other_1')
+  private runBoundaries() {
+    // Resolve a fresh mask for each phase. Outside Room can teleport an
+    // instance back inside before Intersect Boundary and the view events.
+    const r = this.room
+    for (const n of this.boundaries) {
+      const handlers = this.handlers.get('Other_' + n)!
+      const { view_enabled, view_visible, view_current } = this.vm.names
+      const slot = n % 10
+      if (n >= 40 && (!truth(view_enabled) || !Array.isArray(view_visible) || !truth(view_visible[slot]))) continue
+      const view = n < 40 ? undefined : slot === view_current ? {
+        x:this.state.viewX, y:this.state.viewY, width:this.state.viewWidth, height:this.state.viewHeight,
+      } : r.viewSlots?.[slot]
+      if (n >= 40 && !view) continue
+      for (const i of this.eventInstances()) {
+        const handler = handlers[i.fields.object_index]
+        if (!handler || !alive(i)) continue
+        const b = this.box(i)
+        // The collision engine uses half-open bounds. Runner boundary events
+        // compare the inclusive bbox_right/bottom, or the unmasked origin.
+        const right = b.sprite ? b.right - 1 : b.right
+        const bottom = b.sprite ? b.bottom - 1 : b.bottom
+        if (view) {
+          const x2 = view.x + view.width, y2 = view.y + view.height
+          const outside = !b.sprite || right <= view.x || bottom <= view.y || b.left >= x2 || b.top >= y2
+          if (n < 50 ? !outside : outside || (b.left >= view.x && b.top >= view.y && right <= x2 && bottom <= y2)) continue
+        } else if (n === 0) {
+          const outside = right < 0 || bottom < 0 || b.left > r.width || b.top > r.height
+          const entered = outside && !i.outsideRoom
+          i.outsideRoom = outside
+          if (!entered) continue
+        } else if (b.left >= 0 && b.top >= 0 && right <= r.width && bottom <= r.height) continue
+        this.invoke(i,handler)
+        if (this.leaving) return
+      }
+    }
   }
   tick(input: GmlInput = {}, present = true) {
     const s = this.state
     if (s.ended) return
-    this.vm.resetBudget()
+    this.vm.resetBudget(false,s.budgetCredit)
     const deaths = this.global.deaths
     this.firstIdThisTick = s.serial
     s.frame++
@@ -868,86 +1277,133 @@ export class GmlRuntime implements VmHost {
       i.fields.xprevious = i.fields.x
       i.fields.yprevious = i.fields.y
     }
-    this.emit('Step_1')
-    if (s.nextRoom !== undefined) return
-    this.runTimers()
-    if (s.nextRoom !== undefined) return
-    for (const i of this.targets(ALL)) {
-      if (this.scene && i.fields.timeline_running && alive(i)) advanceTimeline(this,i)
-      if (s.nextRoom !== undefined) return
-      if (!alive(i)) continue
-      const alarm = i.fields.alarm
-      for (let n = 0; n < 12; n++) {
-        const time = alarm[n]
-        if (typeof time === 'number' && time >= 0) {
-          alarm[n] = time - 1
-          if (time === 1) this.dispatch(i, 'Alarm_' + n)
-          if (s.nextRoom !== undefined) return
-        }
-      }
-      for (const [type, key, handler] of this.classes.get(i.fields.object_index)!.input) {
-        const set = type === 'Keyboard' ? s.keys : type === 'KeyPress' ? s.pressed : s.released
-        if (this.key(set, key) && alive(i)) this.invoke(i, handler)
-        if (s.nextRoom !== undefined) return
-      }
-    }
-    this.emit('Step_0')
-    if (s.nextRoom !== undefined) return
-    this.scene?.step(true)
-    if (s.nextRoom !== undefined) return
-    for (const i of this.targets(ALL)) {
-      if (!alive(i)) continue
-      if (!i.pathStart || !advancePath(this,i)) advance(i)
-      if (s.nextRoom !== undefined) return
-      this.boundary(i)
-      if (s.nextRoom !== undefined) return
-    }
-    this.handleCollisions()
-    if (s.nextRoom !== undefined) return
-    this.emit('Step_2')
-    if (s.nextRoom !== undefined) return
-    for (const i of this.targets(ALL)) {
+    // Animation End walks creation order before Begin Step, including
+    // instances made by another Animation End. xprevious is already saved.
+    if (this.liveRun) for (const i of s.instances.values()) {
       if (alive(i)) this.updateAnimation(i)
-      if (s.nextRoom !== undefined) return
+      if (this.leaving) return
+    }
+    this.emit('Step_1', this.eventInstances())
+    if (this.leaving) return
+    s.data.dispatchLoads(id=>{
+      this.vm.names.async_load=id
+      try { this.emit('Other_72') } finally { delete this.vm.names.async_load }
+    })
+    if (this.leaving) return
+    const updates = this.targets(ALL)
+    if (this.scene) for (const i of updates) {
+      if (i.fields.timeline_running && alive(i)) advanceTimeline(this,i)
+      if (this.leaving) return
+    }
+    this.runTimers()
+    if (this.leaving) return
+    this.runAlarms()
+    if (this.leaving) return
+    this.runInput()
+    if (this.leaving) return
+    this.emit('Step_0', this.liveRun ? this.eventInstances() : updates)
+    if (this.leaving) return
+    this.scene?.step(true)
+    if (this.leaving) return
+    this.physics.step()
+    for (const i of this.targets(ALL)) {
+      if (!alive(i)) continue
+      const {x,y} = i.fields
+      if (!this.physics.has(i) && (!i.pathStart || !advancePath(this,i))) advance(i)
+      if (this.liveRun && (x !== i.fields.x || y !== i.fields.y)) i.motionStamp = ++s.motionSerial
+      if (this.leaving) return
+    }
+    this.runBoundaries()
+    if (this.leaving) return
+    this.handleCollisions()
+    if (this.leaving) return
+    this.emit('Step_2', this.eventInstances())
+    if (this.leaving) return
+    if (!this.liveRun) for (const i of this.targets(ALL)) {
+      if (alive(i)) this.updateAnimation(i)
+      if (this.leaving) return
     }
     this.particles.update()
   }
   private finishTick(present:boolean, deaths:Value) {
+    if (this.liveRun && this.state.ended) return
+    this.syncView()
     const s = this.state
     const target = this.targets(s.viewTarget)[0]
     if (target) {
-      const view = this.config.roomViewport && this.room.view?.target ? this.room.view : undefined
+      const active=this.room.viewSlots?.[Number(this.vm.names.view_current)]??this.room.view
+      const view = this.config.roomViewport && active?.target ? active : undefined
       s.viewX = followCamera(s.viewX,target.fields.x,s.viewWidth,this.room.width,view?.hborder,view?.hspeed)
       s.viewY = followCamera(s.viewY,target.fields.y,s.viewHeight,this.room.height,view?.vborder,view?.vspeed)
     }
     this.render(present || s.ended || this.bundledTemplate && deaths !== this.global.deaths && !this.player)
+    // Draw can request a room change too. Finish it without consuming a
+    // second simulation tick or drawing the destination before its Step.
+    if (this.liveRun && this.leaving) {
+      this.transition()
+      if (this.pendingRoom) this.afterRoom = () => {}
+    }
+    // Carry only unused operations to cover occasional layout/mesh bursts.
+    // The sustained budget stays 1.5M per tick, even for streamed projects.
+    if (this.assets.streamed && this.roomFrame>0)
+      s.budgetCredit=this.vm.carryBudget(this.roomFrame<Math.ceil(this.gameSpeed/2)?8_500_000:4_500_000)
   }
 
   // Draw programs can change GML variables. During a seek only skip raster work,
   // never skip executing the user's Draw events or updating a persistent surface.
   private render(present: boolean) {
+    // Live transitions end the outgoing tick. The destination has run Create
+    // and Room Start, but its first Step has not populated draw variables yet.
+    // Keep the previous frame until that Step. Studio still renders frame 0.
+    if (this.assets.streamed && this.config.mode==='run' && (this.frame>0 || this.assets.startupRooms?.length)
+        && this.roomFrame===0 && !this.state.ended) return
     this.draw.begin(present)
     this.particles.beginFrame()
-    const items = this.targets(ALL).filter(i => truth(i.fields.visible) && this.layer(i.fields.layer)?.visible !== false)
-      .sort((a, b) => b.fields.depth - a.fields.depth)
-    const pass = (name: string) => this.emit(name,items)
+    // Keep layer order independent of Step order. Runtime insertions go to
+    // the front of their layer, while room placements keep authored order.
+    const visible = () => this.targets(ALL)
+      .filter(i => truth(i.fields.visible) && this.layer(i.fields.layer)?.visible !== false)
+      .sort((a,b) => b.fields.depth - a.fields.depth ||
+        (this.liveRun ? b.fields.layer - a.fields.layer || b.drawOrder - a.drawOrder : 0))
+    const fixed = this.liveRun ? undefined : visible()
+    const pass = (name: string) => {
+      if (this.handlers.has(name) && !(this.liveRun && this.leaving)) this.emit(name,fixed ?? visible())
+    }
     pass('Draw_76')
     pass('Draw_72')
+    const items = fixed ?? visible()
     const extra = this.particles.drawingOrder()
     for (const layer of this.state.layers) {
       if (!layer.visible) continue
       if (this.scene) {
-        if (layer.background || layer.elements || layer.map || layer.path || layer.effect)
-          extra.push({depth:layer.depth,draw:()=>this.scene!.draw(layer)})
+        if (layer.background || layer.elements || layer.map || layer.path || layer.effect || layer.begin || layer.end)
+          extra.push({depth:layer.depth,draw:()=>{
+            if (layer.begin) this.vm.invoke(layer.begin,this.vm.state.global,[layer.id])
+            this.scene!.draw(layer)
+          }})
       } else if (layer.background) extra.push({ depth: layer.depth, draw: () => this.draw.background(layer) })
     }
     for (const depth of this.room.tileDepths) extra.push({ depth, draw: () => this.draw.tiles(depth) })
     extra.sort((a, b) => b.depth - a.depth)
+    // At equal depth, layer-end scripts run after the instances have drawn.
+    const endings=this.state.layers.filter(l=>l.visible && l.end).sort((a,b)=>b.depth-a.depth)
+    let end=0
+    const finish=(depth:number)=>{
+      while(end<endings.length && endings[end].depth>depth) {
+        const layer=endings[end++]
+        if (layer.end) this.vm.invoke(layer.end,this.vm.state.global,[layer.id])
+      }
+    }
     let next = 0
     const draw = this.handlers.get('Draw_0')
     for (const i of items) {
-      while (next < extra.length && extra[next].depth >= i.fields.depth) extra[next++].draw()
-      if (!alive(i)) continue
+      if (this.liveRun && this.leaving) break
+      while (next < extra.length && extra[next].depth >= i.fields.depth) {
+        finish(extra[next].depth)
+        extra[next++].draw()
+      }
+      finish(i.fields.depth)
+      if (!alive(i) || this.liveRun && !truth(i.fields.visible)) continue
       const handler = draw?.[i.fields.object_index]
       const layer=this.scene && this.layer(i.fields.layer)
       const view=layer && (layer.x || layer.y) ? this.draw.pipeline.view : undefined
@@ -956,7 +1412,10 @@ export class GmlRuntime implements VmHost {
       else if (this.draw.active) this.draw.self(i)
       if (view) this.draw.pipeline.view=view
     }
-    while (next < extra.length) extra[next++].draw()
+    if (!(this.liveRun && this.leaving)) {
+      while (next < extra.length) {finish(extra[next].depth);extra[next++].draw()}
+      finish(-Infinity)
+    }
     pass('Draw_73')
     this.draw.gui()
     pass('Draw_77')
@@ -964,6 +1423,7 @@ export class GmlRuntime implements VmHost {
     pass('Draw_64')
     pass('Draw_75')
     this.draw.end()
+    if (present) this.presentedFrame = this.frame
     captureMusic(this)
   }
 }

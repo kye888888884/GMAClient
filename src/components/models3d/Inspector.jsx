@@ -116,7 +116,7 @@ function Toggle({value,onChange,children}) {
   return <label className="m3-check"><input type="checkbox" checked={!!value} onChange={e=>onChange(e.target.checked)} />{children}</label>;
 }
 
-function Parts({upAxis,model,change,index,select,selection,objectSelection,sprites,spriteFolders,uploadTexture}) {
+function Parts({upAxis,model,change,index,select,selection,objectSelection,sprites,spriteFolders,uploadTexture,ensure3dTexture}) {
   const {parts} = model;
   const part = parts[index];
   const [texDrag,setTexDrag] = useState(false);
@@ -148,6 +148,7 @@ function Parts({upAxis,model,change,index,select,selection,objectSelection,sprit
       targetIndices, faceIds, editingPartIndex: index, activeSlot, texRepeat: targetRepeat
     });
     if (patch) change(patch);
+    if (spriteName) void ensure3dTexture?.(spriteName);
   }
   function assignSlot(slot) {
     if (!part) return;
@@ -307,14 +308,14 @@ function Transform({model,change,convertToBlock}) {
   </>;
 }
 
-export default function Inspector({ upAxis, model, change, meshes, sprites, spriteFolders = [], enable, index, select, selection, objectSelection, canApplySmfTextures, applySmfTextures, uploadTexture, convertToBlock }) {
+export default function Inspector({ upAxis, model, change, meshes, sprites, spriteFolders = [], enable, ensure3dTexture, index, select, selection, objectSelection, canApplySmfTextures, applySmfTextures, uploadTexture, convertToBlock }) {
   if (!model) return <div className="m3-section m3-muted">모델을 선택하면 속성을 편집할 수 있습니다.</div>;
   const spriteList = [...sprites.values()];
   const collision = model.collision ?? { enabled: true, mode: "aabb" };
   const updateCollision = patch => change({ collision: { enabled: collision.enabled !== false, mode: collision.mode === "mesh" ? "mesh" : "aabb", ...patch } });
   return <>
     <section className="m3-section m3-stack">
-      {model.mode === "block" ? <Parts {...{upAxis,model,change,index,select,selection,objectSelection,sprites,spriteFolders,uploadTexture}}/> : <Transform {...{model,change,convertToBlock}}/>}
+      {model.mode === "block" ? <Parts {...{upAxis,model,change,index,select,selection,objectSelection,sprites,spriteFolders,uploadTexture,ensure3dTexture}}/> : <Transform {...{model,change,convertToBlock}}/>}
     </section>
     <section className="m3-section m3-stack">
       <h3>Collision</h3>
@@ -364,7 +365,10 @@ export default function Inspector({ upAxis, model, change, meshes, sprites, spri
                 selectedName={props.spriteName || null}
                 defaultLabel="단색 · Sprite 없음"
                 placeholder="스프라이트 또는 폴더 검색"
-                onChange={name => update({spriteName: name || "", subimg: 0})}
+                onChange={name => {
+                  update({spriteName: name || "", subimg: 0});
+                  if (name) void ensure3dTexture?.(name);
+                }}
               />
             </div>
           </div>
@@ -377,7 +381,11 @@ export default function Inspector({ upAxis, model, change, meshes, sprites, spri
           </div>}
           {sprite && !sprite.For3D && <div className="m3-warning">
             <span><TriangleAlert/>{props.texRepeat ? "반복 사용 시 텍스처가 섞일 수 있습니다." : "아틀라스 UV가 다를 수 있습니다."}</span>
-            <button onClick={()=>enable(sprite.name)}>Separate Texture Page 활성화</button>
+            <button onClick={()=>enable(sprite.name)}>Separate Texture Page + Textures3D 적용</button>
+          </div>}
+          {sprite && sprite.For3D && (sprite.textureGroupId?.name || "Default") === "Default" && <div className="m3-warning">
+            <span><TriangleAlert/>현재 Default 그룹에 있습니다. 3D 전용 Textures3D 그룹으로 분리하면 mipmap/autocrop 설정을 따로 관리할 수 있습니다.</span>
+            <button onClick={()=>enable(sprite.name)}>Textures3D 그룹으로 이동</button>
           </div>}
         </div>;
       })}

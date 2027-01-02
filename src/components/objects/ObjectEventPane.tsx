@@ -1,8 +1,9 @@
-import { useEffect, useMemo } from "react";
+import { useLayoutEffect, useMemo } from "react";
 import { GripVertical, PictureInPicture2, Save, X } from "lucide-react";
 import GmObjectEventIcon from "../GmObjectEventIcon";
 import { GmGmlEditor } from "../GmGmlEditor";
 import { useAutoSaveResource } from "../../utils/useAutoSaveResource";
+import { checkGmlAutoSave } from "../../utils/gmlAutoSave";
 
 export type ObjectEventItem = {
   fileName: string;
@@ -20,10 +21,45 @@ export type ObjectEventBuffer = {
   saving: boolean;
   loaded: boolean;
   error?: string;
+  saveError?: string;
 };
 
-type ObjectEventPaneProps = {
+// A draft can outlive its visible split pane. Keep its pending diagnostics,
+// save timer and navigation guard mounted under the object, keyed by file.
+type EventSaveProps = {
   active: boolean;
+  objectName: string;
+  fileName: string;
+  buffer: ObjectEventBuffer;
+  autoSaveEnabled: boolean;
+  autoSaveIntervalSec: number;
+  onSave: (fileName: string, silent: boolean) => Promise<boolean>;
+  onError: (message: string) => void;
+  registerFlush: (fileName: string, flush: ((mode?: "manual") => Promise<boolean>) | null, blocked?: string) => void;
+};
+
+export function ObjectEventSave({
+  active, objectName, fileName, buffer, autoSaveEnabled, autoSaveIntervalSec, onSave, onError, registerFlush
+}: EventSaveProps) {
+  const { flush, blocked } = useAutoSaveResource({
+    enabled: autoSaveEnabled,
+    intervalSec: autoSaveIntervalSec,
+    active,
+    resourceKey: `${objectName}:${fileName}`,
+    isDirty: buffer.loaded && !buffer.loading && buffer.code !== buffer.originalCode,
+    revision: buffer.code,
+    checkAutoSave: signal => checkGmlAutoSave(`objects/${objectName}/${fileName}`, buffer.code, signal),
+    onError,
+    save: () => onSave(fileName, true)
+  });
+  useLayoutEffect(() => {
+    registerFlush(fileName, flush, blocked);
+    return () => registerFlush(fileName, null);
+  }, [fileName, flush, registerFlush, blocked]);
+  return null;
+}
+
+type ObjectEventPaneProps = {
   objectName: string;
   event: ObjectEventItem;
   buffer: ObjectEventBuffer;
@@ -31,24 +67,20 @@ type ObjectEventPaneProps = {
   canClose: boolean;
   showPaneChrome: boolean;
   autoSaveEnabled: boolean;
-  autoSaveIntervalSec: number;
   lintRefreshKey: number;
   isNewlyAdded: boolean;
   objects: Array<{ name: string; detail: string }>;
   sprites: Array<{ name: string; detail: string }>;
   onActivate: () => void;
   onChange: (nextCode: string) => void;
-  onSave: (silent?: boolean) => Promise<boolean>;
+  onSave: () => Promise<boolean>;
   onFloat: () => void;
   onClose: () => void;
-  onError: (message: string) => void;
   onDragStartPane: (dragEvent: React.DragEvent<HTMLElement>) => void;
   onDragEndPane: () => void;
-  registerFlush: (fileName: string, flush: (() => Promise<boolean>) | null) => void;
 };
 
 export default function ObjectEventPane({
-  active,
   objectName,
   event,
   buffer,
@@ -56,7 +88,6 @@ export default function ObjectEventPane({
   canClose,
   showPaneChrome,
   autoSaveEnabled,
-  autoSaveIntervalSec,
   lintRefreshKey,
   isNewlyAdded,
   objects,
@@ -66,45 +97,11 @@ export default function ObjectEventPane({
   onSave,
   onFloat,
   onClose,
-  onError,
   onDragStartPane,
-  onDragEndPane,
-  registerFlush
+  onDragEndPane
 }: ObjectEventPaneProps) {
   const dirty = buffer.loaded && buffer.code !== buffer.originalCode;
   const relativePath = `objects/${objectName}/${event.fileName}`;
-
-  const { flush } = useAutoSaveResource({
-    enabled: autoSaveEnabled,
-    intervalSec: autoSaveIntervalSec,
-    active,
-    resourceKey: objectName && event.fileName ? `${objectName}:${event.fileName}` : "",
-    isDirty: dirty && !buffer.loading,
-    revision: buffer.code,
-    onError,
-    save: () => onSave(true),
-    keepaliveSave: () => {
-      if (!objectName || !event.fileName) return;
-      const payload = JSON.stringify({ fileName: event.fileName, code: buffer.code });
-      const sent = navigator.sendBeacon?.(
-        `/local/objects/${encodeURIComponent(objectName)}/event/save`,
-        new Blob([payload], { type: "application/json" })
-      );
-      if (!sent) {
-        void fetch(`/local/objects/${encodeURIComponent(objectName)}/event/save`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: payload,
-          keepalive: true
-        }).catch(() => {});
-      }
-    }
-  });
-
-  useEffect(() => {
-    registerFlush(event.fileName, flush);
-    return () => registerFlush(event.fileName, null);
-  }, [event.fileName, flush, registerFlush]);
 
   const resources = useMemo(() => ({
     objects,
@@ -158,14 +155,14 @@ export default function ObjectEventPane({
             </span>
           )}
           <div className="ml-auto flex shrink-0 items-center gap-1">
-            {dirty && (
+            {!autoSaveEnabled && dirty && (
               <button
                 type="button"
                 disabled={buffer.saving}
                 onMouseDown={(mouseEvent) => mouseEvent.stopPropagation()}
                 onClick={(clickEvent) => {
                   clickEvent.stopPropagation();
-                  void flush();
+                  void onSave();
                 }}
                 className="grid h-6 w-6 place-items-center rounded-[3px] text-[#C9C9C9] hover:bg-[#355A44] hover:text-[#D9F7E4] disabled:opacity-50"
                 title="이 이벤트 저장 (Ctrl+S)"
@@ -221,7 +218,7 @@ export default function ObjectEventPane({
             lintRefreshKey={lintRefreshKey}
             objectAiContext={objectAiContext}
             onChange={onChange}
-            onSave={() => { void flush(); }}
+            onSave={() => { void onSave(); }}
             resources={resources}
           />
         )}

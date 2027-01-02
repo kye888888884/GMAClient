@@ -1,4 +1,5 @@
 export const GEMINI_CODE_MODEL = "gemini-helium";
+export const MAI_CODE_2_FLASH_MODEL = "mai-code-2-flash";
 export const GEMINI_FLASH_LITE_35_MODEL = "gemini-3.5-flash-lite";
 export const GEMINI_FLASH_LITE_MODEL = "gemini-3.1-flash-lite";
 export const GEMINI_CODE_MODELS = [

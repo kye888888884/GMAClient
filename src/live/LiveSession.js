@@ -1,18 +1,20 @@
 import { LiveEngine } from "@gma/live-engine";
 import { WorkspaceAssets } from "./WorkspaceAssets.js";
 import { LiveAudio } from "./LiveAudio.js";
+import { LiveSaves } from "./LiveSaves.js";
 
 // Own a single clock, input surface and project feed across toolbar changes.
 // React receives throttled status snapshots; the render loop never calls setState.
 export class LiveSession {
   playing = true;
   running = false;
+  gameRate = 1;
   position = 0;
   connection = "connecting";
   closed = false;
   rate = 1;
   duration = Infinity;
-  constructor(stage, workspaceId, update, provider) {
+  constructor(stage, workspaceId, update, provider, yypPath) {
     this.stage = stage;
     this.update = delta => { if (!this.closed) update(delta); };
     this.ownsAssets = !provider;
@@ -37,6 +39,7 @@ export class LiveSession {
       update: (info, patch, images) => this.apply(info, patch, images)
     });
     this.audio = new LiveAudio(this.assets, audioError => this.update({ audioError }));
+    this.yypPath = yypPath;
     if (this.ownsAssets) this.assets.start();
     else {
       this.playing = false;
@@ -44,7 +47,17 @@ export class LiveSession {
     }
   }
   clock = () => {
-    const time = this.position + (this.running ? (performance.now() - this.anchor) * this.rate / 1000 : 0);
+    const now = performance.now();
+    let time = this.position + (this.running ? (now - this.anchor) * this.rate * this.gameRate / 1000 : 0);
+    // Keep input responsive when room paging or a heavy Draw stalls the
+    // worker. Limit live catch-up without skipping game ticks or studio seeks.
+    if (this.running && this.ownsAssets && this.engine?.config.mode === "run") {
+      const limit = (this.engine.getGmlStatus().frame + 4) / this.engine.config.fps;
+      if (time > limit) {
+        this.anchor = now;
+        this.position = time = limit;
+      }
+    }
     const loop = this.loop;
     if (loop && time >= loop.endSec) return loop.startSec + (time-loop.startSec) % (loop.endSec-loop.startSec);
     return Math.min(this.duration,time);
@@ -137,18 +150,33 @@ export class LiveSession {
     for (const type of ["pointermove","pointerup","pointercancel"]) canvas.addEventListener(type,pointer,{signal});
     canvas.addEventListener("pointerleave", () => { this.pointer = null; }, {signal});
     canvas.addEventListener("contextmenu", e => e.preventDefault(), { signal });
+    canvas.addEventListener("wheel", e => {
+      if (this.suspended || document.activeElement!==canvas || !e.deltaY) return;
+      e.preventDefault();
+      engine.setGmlWheel(e.deltaY);
+    }, {passive:false,signal});
   }
   movePlayerToPointer() {
     if (!this.pointer || !this.canvas || !this.engine) return false;
     this.engine.movePlayerTo(this.pointer.x*this.canvas.width, this.pointer.y*this.canvas.height);
     return true;
   }
+  restartWithCode(code) {
+    // Ctrl+Enter already includes the newest draft, even when an earlier
+    // edit hasn't finished yet. Don't reapply a queued version on frame zero.
+    this.queuedEdit = null;
+    this.loading = false;
+    this.engine.setCode(code,true);
+  }
   apply(info, patch, images) {
     if (!this.loading) this.started = performance.now();
     const { config, code, order, warnings, revision } = info;
     this.readError = "";
     this.loading = false;
-    if (this.ownsAssets && this.pending && !this.restart) {
+    // Studio drafts contain the full source and can share a revision number.
+    // Keep the newest one while the previous frame is still being rendered.
+    const studioCode = config.studio && patch && !images && !this.imageFailed;
+    if ((this.ownsAssets || studioCode) && this.pending && !this.restart) {
       this.queuedEdit = {info,patch,images};
       this.loading = true;
       return;
@@ -209,6 +237,9 @@ export class LiveSession {
     this.width = config.width;
     this.height = config.height;
     canvas.style.setProperty("--live-aspect", String(config.width / config.height));
+    if (this.ownsAssets && this.yypPath) {
+      this.assets.saves = new LiveSaves(this.yypPath, saveError => this.update({saveError}));
+    }
     this.engine = new LiveEngine(canvas, this.assets, code, this.clock, config);
     this.engine.pauseOnDeath = false;
     this.attach(canvas, this.engine);
@@ -255,6 +286,12 @@ export class LiveSession {
         elapsed: Math.round(performance.now() - this.started), error: this.readError });
     }
     if (status.ended) { this.playing = false; data.playing = false; }
+    const gameRate = status.gameSpeed ? status.gameSpeed / this.engine.config.fps : 1;
+    if (this.gameRate !== gameRate) {
+      this.position = this.clock();
+      this.anchor = performance.now();
+      this.gameRate = gameRate;
+    }
     if (!this.running) this.position = status.frame / this.engine.config.fps;
     this.update(data);
     this.syncClock();
@@ -264,9 +301,10 @@ export class LiveSession {
   flushQueuedEdit() {
     const pending = this.queuedEdit;
     if (!pending || this.pending) return;
-    this.queuedEdit = null;
     queueMicrotask(() => {
-      if (!this.closed && pending.info.revision > this.version) this.apply(pending.info,pending.patch,pending.images);
+      if (this.closed || this.queuedEdit !== pending || this.pending) return;
+      this.queuedEdit = null;
+      if (!this.ownsAssets || pending.info.revision > this.version) this.apply(pending.info,pending.patch,pending.images);
     });
   }
 

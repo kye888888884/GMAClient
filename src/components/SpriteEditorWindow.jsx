@@ -1,9 +1,10 @@
-import { flushSync } from "react-dom";
 import { useAutoSaveResource } from "../utils/useAutoSaveResource";
-import { hasEditingFocus } from "../utils/editorKeys";
+import { flushSync } from "react-dom";
+import { usePaneSave } from "../editor-shell/usePane";
+import { useStableHandlers } from "../utils/useStableHandlers";
 import { DeferredInput } from "./DeferredInput";
 import SpriteAiPanel from "./SpriteAiPanel";
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useLayoutEffect, useEffect, useMemo, useRef, useState } from "react";
 import { EditorOption, SpriteEditorIcon, spriteEditorTools } from "./SpriteEditorIcon";
 import { SpriteEditorProperties, SpriteEditorTimeline } from "./SpriteEditorTimeline";
 
@@ -20,19 +21,7 @@ import { SpriteEditMenu, SpriteExportPanel, SpriteResizeDialog } from "./SpriteE
 import { getPngExportLayout, originCoordinates, renderPngExport, resizeSpriteGeometry, resizePixels } from "./spriteResize";
 
 import { nextLayerName, SpriteLayerThumbnail } from "./SpriteLayerThumbnail";
-
-import { fitEditorWindow, readEditorWindowSize, resizeEditorWindow, saveEditorWindowSize } from "./spriteEditorWindowGeometry";
-
-const WINDOW_RESIZE_HANDLES = [
-  ["n", "inset-x-3 top-0 h-1 cursor-ns-resize"],
-  ["s", "inset-x-3 bottom-0 h-1 cursor-ns-resize"],
-  ["w", "inset-y-3 left-0 w-1 cursor-ew-resize"],
-  ["e", "inset-y-3 right-0 w-1 cursor-ew-resize"],
-  ["nw", "left-0 top-0 h-3 w-3 cursor-nwse-resize"],
-  ["ne", "right-0 top-0 h-3 w-3 cursor-nesw-resize"],
-  ["sw", "bottom-0 left-0 h-3 w-3 cursor-nesw-resize"],
-  ["se", "bottom-0 right-0 grid h-4 w-4 place-items-center cursor-nwse-resize"],
-];
+import { SpriteFramePreview } from "./SpriteFramePreview";
 
 const EYEDROPPER_CURSOR = `url("data:image/svg+xml,${encodeURIComponent(
   '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 20 20">'
@@ -207,9 +196,6 @@ function renderTextFloating(draft, options, foreground) {
   };
 }
 
-function getWindowViewport() {
-  return { width: window.innerWidth, height: window.innerHeight };
-}
 
 const DEFAULT_ASEPRITE_PALETTE = [
   "#000000", "#222034", "#45283c", "#663931", "#8f563b", "#df7126", "#d9a066", "#eec39a",
@@ -457,25 +443,15 @@ function isPixelCorner(a, b, c) {
     && Math.abs(a.x - c.x) === 1 && Math.abs(a.y - c.y) === 1;
 }
 
-function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focusAreaRef, modalOpen, pane, reload }) {
-  const [documents, setDocuments] = useState([]);
-  const [activeName, setActiveName] = useState("");
-  const [collapsed, setMinimized] = useState(false);
-  const minimized = pane ? !pane.isActive : collapsed;
-  const [maximized, setMaximized] = useState(false);
-  const [viewport, setViewport] = useState(getWindowViewport);
-  const [windowRect, setWindowRect] = useState(() => {
-    const size = readEditorWindowSize();
-    return { ...size, x: Math.max(0, window.innerWidth - size.width - 32), y: 48 };
-  });
-  const [resizingWindow, setResizingWindow] = useState(false);
-  const windowBounds = fitEditorWindow(windowRect, viewport);
-
-  useEffect(() => {
-    const updateViewport = () => setViewport(getWindowViewport());
-    window.addEventListener("resize", updateViewport);
-    return () => window.removeEventListener("resize", updateViewport);
-  }, []);
+// One retained shell tab owns one document, including its pixel and layer history.
+function SpriteEditorWindow(props) {
+  const { resourceName: activeName, isActive, isFocused, baseUrl, apiKey, clipboardRef, modalOpen } = props;
+  const [activeDoc, setActiveDoc] = useState(() => ({
+    name: activeName, loading: true, frames: [], undo: [], redo: [], dirty: false
+  }));
+  const [loadError, setLoadError] = useState("");
+  const [drawing, setDrawing] = useState(false);
+  const minimized = !isActive;
   const [tool, setTool] = useState("pencil");
   const [brushSize, setBrushSize] = useState(1);
   const [brushShape, setBrushShape] = useState("square");
@@ -532,7 +508,6 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
   const [textDraft, setTextDraft] = useState(null);
   const importFileInputRef = useRef(null);
   const dragDepthRef = useRef(0);
-  const textInputRef = useRef(null);
   const gridPopoverRef = useRef(null);
   const gridButtonRef = useRef(null);
   const [gridSettings, setGridSettings] = useState(() => {
@@ -553,6 +528,8 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
   });
   const editorWindowRef = useRef(null);
   const canvasRef = useRef(null);
+  const previewCanvasRef = useRef(null);
+  const renderFloatingPreviewRef = useRef(null);
   const repeatedTilesRef = useRef(new Map());
   const overlayCanvasRef = useRef(null);
   const canvasPositionRef = useRef(null);
@@ -561,8 +538,6 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
   const shapeGhostRef = useRef(null);
   const stripRequestRef = useRef(0);
   const viewportRef = useRef(null);
-  const dragRef = useRef(null);
-  const resizeRef = useRef(null);
   const strokeRef = useRef(null);
   const spaceRef = useRef(false);
   const panRef = useRef(null);
@@ -572,6 +547,7 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
   const animationRef = useRef(null);
   const fxButtonRef = useRef(null);
   const editButtonRef = useRef(null);
+  const restoreFocus = useRef(null);
   const exportButtonRef = useRef(null);
   const commandPopupRef = useRef(null);
   const fxMenuRef = useRef(null);
@@ -585,13 +561,11 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
   const saveNoticeTimer = useRef(null);
   const altToolRef = useRef(false);
   const lastPencilPointRef = useRef(null);
-  const clipboardRef = useRef(null);
 
   useEffect(() => {
-    localStorage.setItem("gm_sprite_editor_grid", JSON.stringify(gridSettings));
+    try { localStorage.setItem("gm_sprite_editor_grid", JSON.stringify(gridSettings)); } catch {}
   }, [gridSettings]);
 
-  const activeDoc = documents.find((document) => document.name === activeName);
   const activeFrame = activeDoc?.frames?.[frameIndex];
   // Bound the display and overlay surfaces before the fit-to-window effect runs.
   const maxZoom = activeFrame ? Math.max(1, Math.floor(Math.min(
@@ -614,47 +588,50 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
     }, foreground);
   }, [textDraft, textFont, textSize, textBold, textItalic, textAntiAlias, foreground]);
 
+  const dirty = modified || drawing || Boolean(floatingSelection || textDraft?.value);
   const { flush: flushDocument, status } = useAutoSaveResource({
-    active: pane?.isActive ?? true,
-    resourceKey: activeDoc?.frames?.length ? activeName : "",
-    revision: activeDoc,
-    isDirty: modified || Boolean(floatingSelection),
-    // Moving a floating selection or previewing an effect is not a commit.
-    enabled: !floatingSelection && !fxSession && !resizeKind && !textDraft,
-    save: () => saveDocument(false)
+    resourceKey: activeDoc.frames.length ? activeName : "",
+    revision: activeDoc, active: isActive, standalone: true, isDirty: modified,
+    enabled: !drawing && !floatingSelection && !fxSession && !resizeKind && !textDraft,
+    save: saveDocument
   });
-  const paneDirty = modified || Boolean(floatingSelection || textDraft?.value);
-  useEffect(() => { pane?.onDirtyChange(paneDirty); }, [pane?.onDirtyChange, paneDirty]);
-  useEffect(() => {
-    pane?.onStatusChange({ saving: status === "saving", error: status === "error" ? "스프라이트 저장 실패" : null });
-  }, [pane?.onStatusChange, status]);
-  useEffect(() => {
-    if (!pane) return;
-    pane.onRegisterHandle({
-      save: async () => {
-        if (textDraft?.value) flushSync(() => commitTextDraft());
-        return flushDocument();
-      },
-      reload: () => {
-        if (paneDirty || savingRef.current) return false;
-        reload();
-        return true;
+
+  const actions = useStableHandlers({
+    save() {
+      // Commit the in-progress operation before taking a snapshot, even when
+      // joining a previous PUT. The autosave hook serializes both revisions.
+      if (textDraft?.value) flushSync(() => commitTextDraft());
+      if (brushStrokeRef.current || strokeRef.current || floatingSelectionRef.current) {
+        flushSync(commitPendingEdit);
       }
-    });
-    return () => pane.onRegisterHandle(null);
-  }, [pane?.onRegisterHandle, textDraft, paneDirty, flushDocument, reload]);
+      return flushDocument();
+    },
+    reload() {
+      if (dirty || savingRef.current) return false;
+      props.reload();
+      return true;
+    }
+  });
+  usePaneSave(props, dirty, status, actions.save, actions.reload);
+  useEffect(() => {
+    function sync({ detail }) {
+      if (detail.some(item => item.dir === "sprites" && item.name === activeName && !item.removed)) actions.reload();
+    }
+    window.addEventListener("gma:resource-changes", sync);
+    return () => window.removeEventListener("gma:resource-changes", sync);
+  }, [activeName, actions]);
 
   useEffect(() => {
     function syncProperties(event) {
       const data = event.detail;
-      setDocuments(docs => docs.map(doc => {
-        if (!doc.properties || doc.name !== data?.name) return doc;
+      setActiveDoc(doc => {
+        if (!doc.properties || doc.name !== data?.name || doc.dirty) return doc;
         const properties = { ...doc.properties };
         for (const key of ["origin", "collision", "playbackSpeed", "playbackSpeedType"]) {
           if (JSON.stringify(doc.properties[key]) === JSON.stringify(doc.metadata[key])) properties[key] = data[key];
         }
         return { ...doc, properties, metadata: { ...doc.metadata, ...data } };
-      }));
+      });
     }
     window.addEventListener("sprite-properties-saved", syncProperties);
     return () => {
@@ -664,36 +641,7 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
   }, []);
 
   useEffect(() => {
-    if (!openRequest?.name) return;
-    const name = openRequest.name;
-    setFxSession(null);
-    setFxMenuPosition(null);
-    setCommandPopup(null);
-    setResizeKind(null);
-    setFxPickingColor(false);
-    setTextDraft(null);
-    commitFloatingSelection();
-    setSelection(null);
-    clearHover();
-    setDocuments((current) => current.some((document) => document.name === name)
-      ? current
-      : [...current, { name, loading: true, frames: [], undo: [], redo: [], dirty: false, metadata: openRequest }]);
-    setActiveName(name);
-    setPlaying(false);
-    lastPencilPointRef.current = null;
-    setFrameIndex(0);
-    setMinimized(false);
-  }, [openRequest?.id]);
-
-  useEffect(() => {
-    stripRequestRef.current += 1;
-    setStrip(null);
-    setPickOrigin(false);
-  }, [activeName]);
-
-  useEffect(() => {
     if (!activeName) return;
-    if (documents.find((document) => document.name === activeName)?.frames?.length) return;
     let disposed = false;
     async function load() {
       try {
@@ -716,8 +664,8 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
         if (disposed) return;
         const firstLoadedFrame = loadedFrames[0];
         setActiveLayerId(firstLoadedFrame?.layers?.[0]?.id || "Layer 1");
-        setDocuments((current) => current.map((document) => document.name === activeName ? {
-          ...document,
+        setActiveDoc({
+          name: activeName,
           loading: false,
           frames: loadedFrames,
           undo: [],
@@ -727,9 +675,9 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
           properties: { origin: metadata.origin, collision: metadata.collision,
             playbackSpeed: metadata.playbackSpeed, playbackSpeedType: metadata.playbackSpeedType },
           nativeLayers
-        } : document));
+        });
       } catch (error) {
-        if (!disposed) setNotice(error.message);
+        if (!disposed) setLoadError(error.message);
       }
     }
     load();
@@ -742,13 +690,29 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
     clearHover();
   }, [activeFrame?.width, activeFrame?.height]);
 
-  useEffect(() => {
-    if (!activeFrame) return;
-    const timer = window.setTimeout(fitCanvas, 50);
-    return () => window.clearTimeout(timer);
-  }, [activeName, activeFrame?.width, activeFrame?.height]);
+  const fittedSize = useRef("");
+  useLayoutEffect(() => {
+    if (!activeFrame || !isActive) return;
+    const size = activeFrame.width + "x" + activeFrame.height;
+    if (size === fittedSize.current) return;
+    fittedSize.current = size;
+    fitCanvas();
+  }, [isActive, activeFrame?.width, activeFrame?.height]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    if (!isActive) {
+      setPlaying(false);
+      setGridSettingsOpen(false);
+      setCommandPopup(null);
+      setFxMenuPosition(null);
+      setResizeKind(null);
+      setFxSession(null);
+      setFxPickingColor(false);
+      panRef.current = null;
+    }
+  }, [isActive]);
+
+  useLayoutEffect(() => {
     if (minimized || !playing || !activeDoc?.frames?.length || fps <= 0) return;
     let last = performance.now();
     let animation;
@@ -773,7 +737,8 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
     setPaletteExtras((current) => [...current, color]);
   }
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    if (!isActive) return;
     const canvas = canvasRef.current;
     const frame = activeFrame;
     if (!canvas || !frame) return;
@@ -867,7 +832,8 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
       context.strokeRect(box[0] + 0.5, box[1] + 0.5, box[2] - 1, box[3] - 1);
     }
 
-    const composite = makeCanvas(frame.width, frame.height);
+    // The preview shows this native-resolution composite before editor guides and tiling.
+    const composite = previewCanvasRef.current;
     const scratch = makeCanvas(frame.width, frame.height);
     const scratchContext = scratch.getContext("2d");
     const layerCanvases = new Map(frame.layers.filter((layer) => layer.visible).map((layer) => {
@@ -887,7 +853,20 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
     });
     let renderedSession;
     let fxLayers = new Map();
+    let lastFloating;
+    renderFloatingPreviewRef.current = (floating, surface) => {
+      if (floating === lastFloating || floating.frameId !== frame.frameId) return;
+      lastFloating = floating;
+      // Put the moving pixels back into their layer so opacity and occlusion still apply.
+      scratchContext.putImageData(floating.base, 0, 0);
+      for (const [dx, dy] of [[0, 0], ...repeats]) {
+        scratchContext.drawImage(surface, floating.x + dx * frame.width, floating.y + dy * frame.height);
+      }
+      compositeLayers(composite, frame.layers, (layer) =>
+        layer.id === floating.layerId ? scratch : layerCanvases.get(layer.id));
+    };
     renderCanvasRef.current = () => {
+      lastFloating = null;
       const session = fxPreviewRef.current;
       if (session !== renderedSession) {
         renderedSession = session;
@@ -929,6 +908,7 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
     requestCanvasRender();
     return () => {
       renderCanvasRef.current = null;
+      renderFloatingPreviewRef.current = null;
       samplePixelRef.current = null;
     };
   }, [activeFrame, zoom, grid, guides, showBounds, properties, autoBounds, symmetry, gridSettings, minimized, tiled]);
@@ -973,7 +953,7 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
     return () => window.removeEventListener("pointerdown", handleOutsideGridPointer, options);
   }, [gridSettingsOpen]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const overlay = overlayCanvasRef.current;
     if (minimized || !overlay || !activeFrame) return;
     const width = activeFrame.width * zoom;
@@ -1000,6 +980,7 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
       else if (previousBounds) overlayContext.clearRect(...previousBounds);
       hadTransient = hasTransient;
       if (floating && floatingCanvas) {
+        renderFloatingPreviewRef.current?.(floating, floatingCanvas);
         overlayContext.imageSmoothingEnabled = false;
         overlayContext.globalCompositeOperation = "source-over";
         for (const [dx, dy] of [[0, 0], ...repeats]) {
@@ -1099,12 +1080,19 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
   }, [activeFrame, zoom, playing, pickOrigin, tool, stampOffsets, symmetry, foreground, lockAlpha,
     activeLayerId, selectionMask, floatingSelection, textPreview, minimized, customBrush, tiled, repeats, fxSession, resizeKind, sprayRadius]);
 
-  useEffect(() => () => {
-    if (animationRef.current !== null) cancelAnimationFrame(animationRef.current);
-    animationRef.current = null;
-  }, []);
+  const visibleRef = useRef(isActive);
+  useLayoutEffect(() => {
+    visibleRef.current = isActive;
+    if (isActive) requestCanvasRender();
+    return () => {
+      visibleRef.current = false;
+      if (animationRef.current !== null) cancelAnimationFrame(animationRef.current);
+      animationRef.current = null;
+    };
+  }, [isActive]);
 
   function requestCanvasRender(repaintScene = true) {
+    if (!visibleRef.current) return;
     dirtyRef.current ||= repaintScene;
     if (animationRef.current !== null) return;
     animationRef.current = requestAnimationFrame(() => {
@@ -1130,141 +1118,146 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
     requestCanvasRender(false);
   }
 
-  useEffect(() => {
-    if (!activeFrame || minimized || (pane && !pane.isFocused)) return;
-    function handleKeyDown(event) {
-      // This window also owns non-modal FX, resize and export dialogs.
-      // Only their own dismiss/confirm keys may pass the global focus guard.
-      if (hasEditingFocus(event)) {
-        const panel = event.target?.closest?.("[role=dialog]");
-        if (!panel || !editorWindowRef.current?.contains(panel) || event.isComposing || event.defaultPrevented) return;
-        if (event.key !== "Escape" && !(event.key === "Enter" && fxSession && event.target === panel)) return;
-      }
-      if (modalOpen
-        || document.querySelector('dialog[open], [aria-modal="true"], [data-sprite-inspector-modal]')) return;
-      const target = event.target;
-      if (target?.closest?.("[data-sprite-ai-panel]")) return;
-      const editingText = target instanceof HTMLElement && (
-        target.isContentEditable || Boolean(target.closest("input, textarea, select"))
-      );
-      const key = event.key.toLowerCase();
-      const command = event.ctrlKey || event.metaKey;
-      if (!event.isComposing && !event.defaultPrevented && key === "escape" && (fxSession || fxMenuPosition || commandPopup || resizeKind || gridSettingsOpen)) {
-        event.preventDefault();
-        const returnFocus = focusAreaRef.current === "editor";
-        if (resizeKind) closeResizeDialog(returnFocus);
-        else if (commandPopup) closeCommandPopup(returnFocus);
-        else if (fxMenuPosition) closeFxMenu(returnFocus);
-        else if (fxSession) closeFxSession(returnFocus);
-        else {
-          setGridSettingsOpen(false);
-          if (returnFocus) gridButtonRef.current?.focus({ preventScroll: true });
-        }
-        return;
-      }
-      if (focusAreaRef.current !== "editor" || commandPopup || resizeKind) return;
-      if (fxSession || fxMenuPosition) {
-        if (event.isComposing) return;
-        if (fxSession && !fxMenuPosition && key === "enter" && !event.repeat && !target?.closest?.("[data-fx-action], select")) {
-          event.preventDefault();
-          confirmFxSession();
-        }
-        return;
-      }
-      if (command && key === "s" && (!editingText || editorWindowRef.current?.contains(target))) {
-        event.preventDefault();
-        if (brushStrokeRef.current || strokeRef.current) void saveDocument(true);
-        else void flushDocument();
-        return;
-      }
-      if (editingText || event.isComposing) return;
-      if (command && key === "a" && !event.altKey && !brushStrokeRef.current && !strokeRef.current
-        && !gridSettingsOpen) {
-        event.preventDefault();
-        if (!event.repeat) selectAll();
-        return;
-      }
-      if (event.key === "Shift" && strokeRef.current?.tool === "line") updateLinePreview(strokeRef.current.last, true);
-      if (event.key === "Alt" && !command && !playing) {
-        altToolRef.current = true;
-        setAltPressed(true);
-        sampleBrushColor(hoverPixelRef.current);
-        event.preventDefault();
-        requestCanvasRender(false);
-        return;
-      }
-      if (event.code === "Space" && !command && !brushStrokeRef.current) {
-        event.preventDefault();
-        spaceRef.current = true;
-        requestCanvasRender(false);
-        return;
-      }
-      if (brushStrokeRef.current || strokeRef.current || event.altKey) return;
-      if (gridSettingsOpen && key !== "escape") return;
-      if (playing && !["enter", "escape", ",", "<", ".", ">"].includes(key)) return;
-
-      let action;
-      if (command) {
-        action = { z: event.shiftKey ? redo : undo, y: redo, c: copySelection, x: cutSelection, v: pasteSelection,
-          d: deselect, b: captureCustomBrush, u: () => openFxSession("hsl") }[key];
-      } else {
-        const shortcut = event.shiftKey && /^[a-z]$/.test(key) ? `shift+${key}` : key;
-        const toolBinding = spriteEditorTools.find(([, , binding]) => binding.toLowerCase() === shortcut);
-        if (toolBinding) action = () => switchTool(toolBinding[0]);
-        else action = {
-          "[": () => resizeBrush(-1), "]": () => resizeBrush(1),
-          "+": () => zoomCanvas(1), "=": () => zoomCanvas(1), "-": () => zoomCanvas(-1), "0": fitCanvas,
-          ",": () => stepFrame(-1), "<": () => stepFrame(-1), ".": () => stepFrame(1), ">": () => stepFrame(1),
-          enter: () => { if (textDraft) commitTextDraft(); else if (floatingSelectionRef.current) commitFloatingSelection(); else togglePlayback(); },
-          escape: () => {
-            if (textDraft) {
-              cancelTextDraft();
-              return;
-            }
-            deselect();
-            setCustomBrush(null);
-            setGridSettingsOpen(false);
-            setPlaying(false);
-            setPickOrigin(false);
-          },
-          delete: eraseSelectionOrClearLayer, backspace: eraseSelection,
-          f: selectionMask || floatingSelectionRef.current ? fillSelection : undefined,
-          x: swapInkColors
-        }[key];
-        if (shortcut === "shift+o") action = () => openFxSession("outline");
-        if (shortcut === "shift+r") action = () => openFxSession("replace");
-        if (!action && event.key.startsWith("Arrow") && (tool === "move" || floatingSelectionRef.current || selection)) {
-          action = () => nudgeSelection(event.key);
-        }
-      }
-      if (!action) return;
-      event.preventDefault();
-      if (event.repeat && (key === "enter" || key === "f")) return;
-      action();
-    }
-
-    function resetModifiers(event) {
-      const lostFocus = event.type === "blur";
-      if ((lostFocus || event.key === "Shift") && strokeRef.current?.tool === "line") {
-        updateLinePreview(strokeRef.current.last, false);
-      }
-      if (lostFocus || event.code === "Space") spaceRef.current = false;
-      if (lostFocus || event.key === "Alt") {
-        altToolRef.current = false;
-        setAltPressed(false);
-      }
-      if (lostFocus || event.code === "Space" || event.key === "Alt") requestCanvasRender(false);
-    }
-
-    window.addEventListener("keydown", handleKeyDown);
-    window.addEventListener("keyup", resetModifiers);
-    window.addEventListener("blur", resetModifiers);
+  const keys = useStableHandlers({ handleKeyDown, resetModifiers });
+  useLayoutEffect(() => {
+    if (!isActive || !isFocused) return;
+    // The shell stops bubbling keys at its root. Capture only events from
+    // this shell, and let inputs and the shell's own Ctrl+S run normally.
+    document.addEventListener("keydown", keys.handleKeyDown, true);
+    document.addEventListener("keyup", keys.resetModifiers, true);
+    window.addEventListener("blur", keys.resetModifiers);
     return () => {
-      window.removeEventListener("keydown", handleKeyDown);
-      window.removeEventListener("keyup", resetModifiers);
-      window.removeEventListener("blur", resetModifiers);
+      document.removeEventListener("keydown", keys.handleKeyDown, true);
+      document.removeEventListener("keyup", keys.resetModifiers, true);
+      window.removeEventListener("blur", keys.resetModifiers);
+      keys.resetModifiers({ type: "blur" });
     };
-  });
+  }, [isActive, isFocused, keys]);
+
+  function handleKeyDown(event) {
+    if (!activeFrame || event.defaultPrevented || event.isComposing ||
+        !editorWindowRef.current?.closest(".resource-shell")?.contains(event.target)) return;
+    const target = event.target;
+    const blocked = modalOpen || document.querySelector('dialog[open], [aria-modal="true"], [data-sprite-inspector-modal]') ||
+      target.closest?.("[data-sprite-ai-panel]");
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.code === "KeyS") {
+      if (blocked || fxSession || commandPopup || resizeKind || fxMenuPosition) {
+        event.preventDefault();
+        event.stopPropagation();
+      } else if (target instanceof HTMLInputElement && (target.type === "text" || target.type === "number")) {
+        flushSync(() => target.blur());
+        editorWindowRef.current?.focus({ preventScroll: true });
+      }
+      return;
+    }
+    if (blocked) return;
+    const panel = target.closest?.("[role=dialog]");
+    if (panel && event.key !== "Escape" && !(event.key === "Enter" && fxSession && event.target === panel)) return;
+    const editingText = target instanceof HTMLElement && (
+      target.isContentEditable || Boolean(target.closest("input, textarea, select"))
+    );
+    const key = event.key.toLowerCase();
+    const command = event.ctrlKey || event.metaKey;
+    if (!event.isComposing && !event.defaultPrevented && key === "escape" && (fxSession || fxMenuPosition || commandPopup || resizeKind || gridSettingsOpen)) {
+      event.preventDefault();
+      const returnFocus = isFocused;
+      if (resizeKind) closeResizeDialog(returnFocus);
+      else if (commandPopup) closeCommandPopup(returnFocus);
+      else if (fxMenuPosition) closeFxMenu(returnFocus);
+      else if (fxSession) closeFxSession(returnFocus);
+      else {
+        setGridSettingsOpen(false);
+        if (returnFocus) gridButtonRef.current?.focus({ preventScroll: true });
+      }
+      return;
+    }
+    if (commandPopup || resizeKind) return;
+    if (fxSession || fxMenuPosition) {
+      if (event.isComposing) return;
+      if (fxSession && !fxMenuPosition && key === "enter" && !event.repeat && !target?.closest?.("[data-fx-action], select")) {
+        event.preventDefault();
+        confirmFxSession();
+      }
+      return;
+    }
+    if (editingText || event.isComposing) return;
+    if (command && key === "a" && !event.altKey && !brushStrokeRef.current && !strokeRef.current
+      && !gridSettingsOpen) {
+      event.preventDefault();
+      if (!event.repeat) selectAll();
+      return;
+    }
+    if (event.key === "Shift" && strokeRef.current?.tool === "line") updateLinePreview(strokeRef.current.last, true);
+    if (event.key === "Alt" && !command && !playing) {
+      altToolRef.current = true;
+      setAltPressed(true);
+      sampleBrushColor(hoverPixelRef.current);
+      event.preventDefault();
+      requestCanvasRender(false);
+      return;
+    }
+    if (event.code === "Space" && !command && !brushStrokeRef.current) {
+      event.preventDefault();
+      spaceRef.current = true;
+      requestCanvasRender(false);
+      return;
+    }
+    if (brushStrokeRef.current || strokeRef.current || event.altKey) return;
+    if (gridSettingsOpen && key !== "escape") return;
+    if (playing && !["enter", "escape", ",", "<", ".", ">"].includes(key)) return;
+
+    let action;
+    if (command) {
+      action = { z: event.shiftKey ? redo : undo, y: redo, c: copySelection, x: cutSelection, v: pasteSelection,
+        d: deselect, b: captureCustomBrush, u: () => openFxSession("hsl") }[key];
+    } else {
+      const shortcut = event.shiftKey && /^[a-z]$/.test(key) ? `shift+${key}` : key;
+      const toolBinding = spriteEditorTools.find(([, , binding]) => binding.toLowerCase() === shortcut);
+      if (toolBinding) action = () => switchTool(toolBinding[0]);
+      else action = {
+        "[": () => resizeBrush(-1), "]": () => resizeBrush(1),
+        "+": () => zoomCanvas(1), "=": () => zoomCanvas(1), "-": () => zoomCanvas(-1), "0": fitCanvas,
+        ",": () => stepFrame(-1), "<": () => stepFrame(-1), ".": () => stepFrame(1), ">": () => stepFrame(1),
+        enter: () => { if (textDraft) commitTextDraft(); else if (floatingSelectionRef.current) commitFloatingSelection(); else togglePlayback(); },
+        escape: () => {
+          if (textDraft) {
+            cancelTextDraft();
+            return;
+          }
+          deselect();
+          setCustomBrush(null);
+          setGridSettingsOpen(false);
+          setPlaying(false);
+          setPickOrigin(false);
+        },
+        delete: eraseSelectionOrClearLayer, backspace: eraseSelection,
+        f: selectionMask || floatingSelectionRef.current ? fillSelection : undefined,
+        x: swapInkColors
+      }[key];
+      if (shortcut === "shift+o") action = () => openFxSession("outline");
+      if (shortcut === "shift+r") action = () => openFxSession("replace");
+      if (!action && event.key.startsWith("Arrow") && (tool === "move" || floatingSelectionRef.current || selection)) {
+        action = () => nudgeSelection(event.key);
+      }
+    }
+    if (!action) return;
+    event.preventDefault();
+    if (event.repeat && (key === "enter" || key === "f")) return;
+    action();
+  }
+
+  function resetModifiers(event) {
+    const lostFocus = event.type === "blur";
+    if ((lostFocus || event.key === "Shift") && strokeRef.current?.tool === "line") {
+      updateLinePreview(strokeRef.current.last, false);
+    }
+    if (lostFocus || event.code === "Space") spaceRef.current = false;
+    if (lostFocus || event.key === "Alt") {
+      altToolRef.current = false;
+      setAltPressed(false);
+    }
+    if (lostFocus || event.code === "Space" || event.key === "Alt") requestCanvasRender(false);
+  }
 
   function swapInkColors() {
     setForeground(background);
@@ -1304,7 +1297,7 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
     const edit = floatingEdit ?? {
       frameIndex, frameId: activeFrame.frameId, layerId: layer.id, imageData, before: layer.imageData
     };
-    setDocuments((current) => current.map((doc) => doc.name === activeName ? applyPixelEdit(doc, edit) : doc));
+    setActiveDoc((doc) => applyPixelEdit(doc, edit));
     if (floatingEdit) {
       setFloatingSelection(null);
       setSelection(projected);
@@ -1333,11 +1326,10 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
     const patch = floating.cut ? [{ frameId: activeFrame.frameId, layerId: floating.layerId,
       before: floating.before, after: floating.base }] : null;
     const entry = { kind: "floatingCut", frameId: activeFrame.frameId, floating, patch };
-    setDocuments((current) => current.map((doc) => {
-      if (doc.name !== activeName) return doc;
+    setActiveDoc((doc) => {
       const next = patch ? commitPixelHistory(doc, patch) : doc;
       return { ...next, undo: [...doc.undo, entry].slice(-50), redo: [] };
-    }));
+    });
     finishFloatingSelection();
   }
 
@@ -1360,7 +1352,7 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
     if (!hasPixels) return;
     const empty = new ImageData(activeFrame.width, activeFrame.height);
     const edit = { frameIndex, frameId: activeFrame.frameId, layerId: layer.id, imageData: empty, before: layer.imageData };
-    setDocuments((current) => current.map((doc) => doc.name === activeName ? applyPixelEdit(doc, edit) : doc));
+    setActiveDoc((doc) => applyPixelEdit(doc, edit));
     setNotice(`"${layer.name}" 레이어 이미지를 비웠습니다.`);
   }
 
@@ -1370,7 +1362,7 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
       if (floating.cut) {
         const edit = { frameIndex, frameId: activeFrame.frameId, layerId: floating.layerId,
           imageData: floating.base, before: floating.before };
-        setDocuments((current) => current.map((doc) => doc.name === activeName ? applyPixelEdit(doc, edit) : doc));
+        setActiveDoc((doc) => applyPixelEdit(doc, edit));
       }
       finishFloatingSelection();
       return;
@@ -1382,15 +1374,14 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
       if (selectionMask[index]) imageData.data.fill(0, index * 4, index * 4 + 4);
     }
     const edit = { frameIndex, frameId: activeFrame.frameId, layerId: layer.id, imageData, before: layer.imageData };
-    setDocuments((current) => current.map((doc) => doc.name === activeName ? applyPixelEdit(doc, edit) : doc));
+    setActiveDoc((doc) => applyPixelEdit(doc, edit));
   }
 
   function updateActiveFrame(mutator) {
-    setDocuments((current) => current.map((document) => {
-      if (document.name !== activeName) return document;
+    setActiveDoc((document) => {
       const next = { ...document, frames: document.frames.map((frame, index) => index === frameIndex ? mutator(frame) : frame), dirty: true };
       return next;
-    }));
+    });
   }
 
   function snapshotFrame() {
@@ -1402,12 +1393,11 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
   function pushUndo(before) {
     if (!before || !activeFrame) return;
     const frameId = activeFrame.frameId;
-    setDocuments((current) => current.map((doc) => {
-      if (doc.name !== activeName) return doc;
+    setActiveDoc((doc) => {
       const frame = doc.frames.find((item) => item.frameId === frameId);
       const layer = frame?.layers.find((item) => item.id === activeLayerId) ?? frame?.layers[0];
       return layer ? recordPixelHistory(doc, [{ frameId, layerId: layer.id, before, after: layer.imageData }]) : doc;
-    }));
+    });
   }
 
   function undo() {
@@ -1421,7 +1411,7 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
       return;
     }
     const entry = activeDoc.undo.at(-1);
-    setDocuments((current) => current.map((doc) => doc.name === activeName ? replayPixelHistory(doc, "undo") : doc));
+    setActiveDoc((doc) => replayPixelHistory(doc, "undo"));
     if (entry?.kind === "floatingCut") {
       const index = activeDoc.frames.findIndex((frame) => frame.frameId === entry.frameId);
       if (index >= 0) {
@@ -1444,7 +1434,7 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
     if (floating && activeDoc.redo.at(-1)?.floating !== floating) return;
     if (floating) finishFloatingSelection();
     const entry = activeDoc.redo.at(-1);
-    setDocuments((current) => current.map((doc) => doc.name === activeName ? replayPixelHistory(doc, "redo") : doc));
+    setActiveDoc((doc) => replayPixelHistory(doc, "redo"));
     if (entry?.kind === "layers") {
       const index = activeDoc.frames.findIndex((frame) => frame.frameId === entry.frameId);
       if (index >= 0) setFrameIndex(index);
@@ -1465,19 +1455,14 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
     setTool(nextTool);
   }
 
-  async function selectFrame(index, name = activeName) {
-    if (name !== activeName && !await flushDocument()) return;
-    if ((fxSession || resizeKind) && name === activeName) return;
+  function selectFrame(index) {
+    if (fxSession || resizeKind) return;
     if (textDraft) commitTextDraft();
-    if (fxSession) closeFxSession(false);
-    if (resizeKind) closeResizeDialog(false);
     if (commandPopup) closeCommandPopup(false);
     commitFloatingSelection();
-    if (name !== activeName) setSelection(null);
     setPlaying(false);
     clearHover();
     lastPencilPointRef.current = null;
-    if (name !== activeName) setActiveName(name);
     setFrameIndex(index);
   }
 
@@ -1540,9 +1525,16 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
     setCustomBrush(null);
   }
 
+  // The trigger may be disabled or inert until React removes the dialog.
+  useLayoutEffect(() => {
+    const trigger = restoreFocus.current;
+    restoreFocus.current = null;
+    if (trigger && isActive && isFocused && !modalOpen) trigger.focus({ preventScroll: true });
+  }, [resizeKind, fxSession, fxMenuPosition, commandPopup, isActive, isFocused, modalOpen]);
+
   function closeFxMenu(returnFocus = true) {
     setFxMenuPosition(null);
-    if (returnFocus) fxButtonRef.current?.focus({ preventScroll: true });
+    if (returnFocus) restoreFocus.current = fxButtonRef.current;
   }
 
   function popupPosition(buttonRef, width) {
@@ -1576,7 +1568,7 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
 
   function closeCommandPopup(returnFocus = true) {
     setCommandPopup(null);
-    if (returnFocus) (commandPopup?.kind === "edit" ? editButtonRef : exportButtonRef).current?.focus({ preventScroll: true });
+    if (returnFocus) restoreFocus.current = commandPopup?.kind === "edit" ? editButtonRef.current : exportButtonRef.current;
   }
 
   function openResizeDialog(kind) {
@@ -1589,7 +1581,7 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
 
   function closeResizeDialog(returnFocus = true) {
     setResizeKind(null);
-    if (returnFocus) editButtonRef.current?.focus({ preventScroll: true });
+    if (returnFocus) restoreFocus.current = editButtonRef.current;
   }
 
   function applyResize(settings) {
@@ -1598,7 +1590,7 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
       const base = floating ? applyPixelEdit(activeDoc, floating) : activeDoc;
       const resized = resizeSpriteGeometry(base, settings);
       const next = recordResizeHistory(base, resized);
-      setDocuments((current) => current.map((doc) => doc === activeDoc ? next : doc));
+      setActiveDoc((doc) => doc === activeDoc ? next : doc);
       clearFloatingSelection();
       lastPencilPointRef.current = null;
       clearHover();
@@ -1660,11 +1652,11 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
       return;
     }
     const floating = session.floatingEdit;
-    setDocuments((current) => current.map((doc) => {
+    setActiveDoc((doc) => {
       if (doc.name !== session.documentName) return doc;
       const base = floating ? applyPixelEdit(doc, floating) : doc;
       return commitPixelHistory(base, changes);
-    }));
+    });
     if (floating) finishFloatingSelection();
     setNotice(`효과를 적용했습니다. 프레임 ${new Set(changes.map(({ frameId }) => frameId)).size}개`);
     closeFxSession();
@@ -1690,7 +1682,7 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
       ? cloneImageData(previousEdit.imageData)
       : cloneImageData(targetLayer.imageData);
     if (previousEdit) {
-      setDocuments((current) => current.map((doc) => doc.name === activeName ? applyPixelEdit(doc, previousEdit) : doc));
+      setActiveDoc((doc) => applyPixelEdit(doc, previousEdit));
     }
     const copied = clipboardRef.current;
     const rawX = previousPosition?.x ?? 0;
@@ -1731,7 +1723,7 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
       ? cloneImageData(previousEdit.imageData)
       : cloneImageData(targetLayer.imageData);
     if (previousEdit) {
-      setDocuments((current) => current.map((doc) => doc.name === activeName ? applyPixelEdit(doc, previousEdit) : doc));
+      setActiveDoc((doc) => applyPixelEdit(doc, previousEdit));
     }
     setFloatingSelection({
       ...rendered,
@@ -1800,7 +1792,7 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
   function commitFloatingSelection() {
     const edit = floatingSelectionEdit();
     if (!edit) return;
-    setDocuments((current) => current.map((doc) => doc.name === activeName ? applyPixelEdit(doc, edit) : doc));
+    setActiveDoc((doc) => applyPixelEdit(doc, edit));
     finishFloatingSelection();
   }
 
@@ -2230,6 +2222,7 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
         updateCoverage(point, 1);
       };
     }
+    setDrawing(true);
     brushStrokeRef.current = stroke;
     if (eraseBadgeRef.current) eraseBadgeRef.current.hidden = event.button !== 2 || brushTool !== "eraser";
     const anchor = brushTool === "pencil" && event.shiftKey && !shading ? lastPencilPointRef.current : null;
@@ -2268,6 +2261,7 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
   }
 
   function takeBrushStroke() {
+    setDrawing(false);
     const stroke = brushStrokeRef.current;
     brushStrokeRef.current = null;
     lastPointRef.current = null;
@@ -2352,7 +2346,6 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
       if (textDraft) commitTextDraft();
       else commitFloatingSelection();
       setTextDraft({ x: canonical.x, y: canonical.y, value: "" });
-      window.setTimeout(() => textInputRef.current?.focus(), 0);
       return;
     }
     if (textDraft) {
@@ -2415,6 +2408,7 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
 
     const before = snapshotFrame();
     if (effectiveTool === "move") {
+      setDrawing(true);
       strokeRef.current = {
         before,
         start: pixel,
@@ -2434,6 +2428,7 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
         : { kind: "marquee", x: canonical.x, y: canonical.y, width: 1, height: 1, isSelection: true });
       return;
     }
+    setDrawing(true);
     strokeRef.current = { before, last: pixel, start: pixel, tool: effectiveTool,
       frameIndex, frameId: activeFrame.frameId, layerId: activeLayer.id, shiftKey: event.shiftKey };
     if (effectiveTool === "gradient") {
@@ -2642,7 +2637,7 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
       if (brush.shadeDirection) brush.shadeDirection = (event.shiftKey || brush.shadeRight) ? 1 : -1;
       if (pixel && !event.altKey && !altToolRef.current) extendBrushStroke(brush, pixel);
       takeBrushStroke();
-      setDocuments((current) => current.map((doc) => doc.name === brush.name ? applyPixelEdit(doc, brush) : doc));
+      setActiveDoc((doc) => applyPixelEdit(doc, brush));
       if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
       return;
     }
@@ -2654,6 +2649,7 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
       if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
       return;
     }
+    setDrawing(false);
     const currentStroke = strokeRef.current;
     const strokeTool = currentStroke.tool;
     const released = event.type === "pointerup" ? pixelFromEvent(event) : null;
@@ -2677,7 +2673,7 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
     } else if (strokeTool === "move-float" || strokeTool === "move-layer") {
       const stroke = strokeRef.current;
       if (strokeTool === "move-layer" && stroke.imageData) {
-        setDocuments((current) => current.map((doc) => doc.name === activeName ? applyPixelEdit(doc, stroke) : doc));
+        setActiveDoc((doc) => applyPixelEdit(doc, stroke));
       } else if (strokeTool === "move-float") {
         if (stroke.createdHere && !stroke.moved) {
           // A plain click inside the selection without dragging leaves the selection intact without lifting pixels.
@@ -2691,7 +2687,7 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
         ? shapeEdit(currentStroke, endPoint, event.shiftKey)
         : shapeEdit(strokeRef.current);
       if (edit) {
-        setDocuments((current) => current.map((doc) => doc.name === activeName ? applyPixelEdit(doc, edit) : doc));
+        setActiveDoc((doc) => applyPixelEdit(doc, edit));
       } else if (strokeTool === "fill") {
         pushUndo(strokeRef.current.before);
       }
@@ -2730,24 +2726,7 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
     }
   }
 
-  const hasEditorWindow = Boolean(activeDoc) && !minimized;
-  useEffect(() => {
-    const root = editorWindowRef.current;
-    if (!root || !hasEditorWindow) return;
-    const stopWheel = (event) => event.stopPropagation();
-    const trackFocus = (event) => {
-      focusAreaRef.current = root.contains(event.target) ? "editor" : "inspector";
-    };
-    root.addEventListener("wheel", stopWheel);
-    document.addEventListener("pointerdown", trackFocus, true);
-    document.addEventListener("focusin", trackFocus, true);
-    return () => {
-      root.removeEventListener("wheel", stopWheel);
-      document.removeEventListener("pointerdown", trackFocus, true);
-      document.removeEventListener("focusin", trackFocus, true);
-    };
-  }, [hasEditorWindow]);
-
+  const hasEditorWindow = isActive && Boolean(activeFrame);
   useEffect(() => {
     const viewport = viewportRef.current;
     if (!viewport || !hasEditorWindow) return;
@@ -2793,11 +2772,10 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
   }
 
   function updateActiveFrameLayers(mutator) {
-    setDocuments((current) => current.map((document) => {
-      if (document.name !== activeName) return document;
+    setActiveDoc((document) => {
       const frames = document.frames.map((frame, index) => index === frameIndex ? { ...frame, layers: mutator(frame.layers) } : frame);
       return { ...document, frames, dirty: true };
-    }));
+    });
   }
 
   function commitLayerChange(build, nextActiveId) {
@@ -2816,15 +2794,14 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
     const resolvedNextId = typeof nextActiveId === "function"
       ? nextActiveId(baseLayers, afterLayers, prevLayerId)
       : (nextActiveId ?? prevLayerId);
-    setDocuments((current) => current.map((doc) => {
-      if (doc.name !== activeName) return doc;
+    setActiveDoc((doc) => {
       const baseDoc = floatingEdit ? applyPixelEdit(doc, floatingEdit) : doc;
       const targetIndex = baseDoc.frames.findIndex((frame) => frame.frameId === frameId);
       if (targetIndex < 0) return baseDoc;
       const frames = baseDoc.frames.map((frame, index) => index === targetIndex ? { ...frame, layers: afterLayers } : frame);
       const updated = { ...baseDoc, frames, dirty: true };
       return recordLayerHistory(updated, frameId, baseLayers, afterLayers, prevLayerId, resolvedNextId);
-    }));
+    });
     if (resolvedNextId) setActiveLayerId(resolvedNextId);
     return true;
   }
@@ -2993,9 +2970,7 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
   }
 
   function updateProperties(update) {
-    setDocuments((current) => current.map((doc) => doc.name === activeName
-      ? { ...doc, properties: update(doc.properties), dirty: true }
-      : doc));
+    setActiveDoc(doc => ({ ...doc, properties: update(doc.properties), dirty: true }));
   }
 
   function updateOrigin(preset, x, y) {
@@ -3033,7 +3008,7 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
       }))
     }));
     commitFloatingSelection();
-    setDocuments((current) => current.map((doc) => doc.name === activeName ? insertFrameHistory(doc, frameId, added) : doc));
+    setActiveDoc((doc) => insertFrameHistory(doc, frameId, added));
     setFrameIndex(frameIndex + 1);
     setActiveLayerId(targetId);
     clearHover();
@@ -3046,12 +3021,11 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
     clearHover();
     lastPencilPointRef.current = null;
     commitFloatingSelection();
-    setDocuments((current) => current.map((doc) => {
-      if (doc.name !== activeName) return doc;
+    setActiveDoc((doc) => {
       const { frames, properties = doc.properties } = build(doc);
       return { ...doc, frames, properties, undo: retainFrameHistory(doc.undo, frames),
         redo: retainFrameHistory(doc.redo, frames), dirty: true };
-    }));
+    });
     setFrameIndex(nextIndex);
   }
 
@@ -3173,24 +3147,24 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
     }
   }
 
-  async function saveDocument(includeStroke = false) {
-    if (!activeDoc?.frames?.length || savingRef.current) return false;
-    window.clearTimeout(saveNoticeTimer.current);
-    const stroke = includeStroke ? strokeRef.current : null;
+  function commitPendingEdit() {
+    const stroke = strokeRef.current;
     const floatingEdit = floatingSelectionEdit();
     const pendingEdit = shapeEdit(stroke) || (stroke?.tool === "move-layer" && stroke.imageData ? stroke : null);
-    const edit = includeStroke && brushStrokeRef.current?.name === activeName ? takeBrushStroke() : floatingEdit || pendingEdit;
-    if (!edit && !activeDoc.dirty) return;
-    const snapshot = edit ? applyPixelEdit(activeDoc, edit) : activeDoc;
-    if (edit) setDocuments((current) => current.map((doc) => {
-      if (doc.name !== snapshot.name) return doc;
-      return doc === activeDoc ? snapshot : applyPixelEdit(doc, edit);
-    }));
+    const edit = brushStrokeRef.current ? takeBrushStroke() : floatingEdit || pendingEdit;
+    if (edit) setActiveDoc(doc => applyPixelEdit(doc, edit));
+    setDrawing(false);
     if (floatingEdit) finishFloatingSelection();
     if (pendingEdit || (floatingEdit && stroke?.tool === "move-float")) {
       strokeRef.current = null;
       setShapeGhost(null);
     }
+  }
+
+  async function saveDocument() {
+    const snapshot = activeDoc;
+    if (!snapshot.frames.length) return false;
+    window.clearTimeout(saveNoticeTimer.current);
 
     savingRef.current = true;
     setSaving(true);
@@ -3216,7 +3190,8 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
         : snapshot.properties;
       const response = await fetch(`/local/sprites/${encodeURIComponent(snapshot.name)}/frames`, {
         method: "PUT",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json",
+          ...(snapshot.metadata.editorRevision && { "X-GMA-Revision":snapshot.metadata.editorRevision }) },
         body: JSON.stringify({ frames, layersData, ...native, width, height,
           baseFrameIds: snapshot.metadata.frameIds, properties: propertiesToSave })
       });
@@ -3224,8 +3199,7 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
       if (!response.ok) throw new Error(data.error || "스프라이트 저장에 실패했습니다.");
       const cacheVersion = Date.now();
       const savedIds = new Map(data.savedFrames.map(({ clientFrameId, frameId }) => [clientFrameId, frameId]));
-      setDocuments((current) => current.map((doc) => {
-        if (doc.name !== snapshot.name) return doc;
+      setActiveDoc((doc) => {
         const unchanged = doc.frames === snapshot.frames && doc.properties === snapshot.properties;
         return { ...doc, dirty: !unchanged, metadata: { ...data.sprite, mtime: cacheVersion },
           properties: unchanged ? { ...doc.properties, origin: data.sprite.origin, collision: data.sprite.collision } : doc.properties,
@@ -3234,7 +3208,7 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
             return savedId && frame.savedId !== savedId ? { ...frame, savedId } : frame;
           })
         };
-      }));
+      });
       setNotice("스프라이트를 저장했습니다.");
       saveNoticeTimer.current = window.setTimeout(() => setNotice(""), 1800);
       window.dispatchEvent(new CustomEvent("sprite-saved", { detail: { ...data.sprite, name: snapshot.name, mtime: cacheVersion } }));
@@ -3249,134 +3223,21 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
     }
   }
 
-  async function closeEditor() {
-    if (!await flushDocument()) return;
-    if (documents.some((doc) => doc.name !== activeName && doc.dirty)
-      && !window.confirm("저장하지 않은 스프라이트가 있습니다. 에디터를 닫을까요?")) return;
-    if (resizeKind) closeResizeDialog(false);
-    if (commandPopup) closeCommandPopup(false);
-    if (fxSession) closeFxSession(false);
-    else closeFxMenu(false);
-    setGridSettingsOpen(false);
-    clearFloatingSelection();
-    setDocuments([]);
-    setActiveName("");
-    onCloseRequest?.();
-  }
-
-  function startTitleDrag(event) {
-    if (maximized || event.button !== 0) return;
-    event.currentTarget.setPointerCapture(event.pointerId);
-    dragRef.current = { x: event.clientX - windowBounds.x, y: event.clientY - windowBounds.y, pointerId: event.pointerId };
-  }
-
-  function moveTitleDrag(event) {
-    const drag = dragRef.current;
-    if (drag?.pointerId !== event.pointerId) return;
-    const bounds = fitEditorWindow({
-      ...windowBounds, x: event.clientX - drag.x, y: event.clientY - drag.y
-    }, getWindowViewport());
-    setWindowRect((current) => ({ ...current, x: bounds.x, y: bounds.y }));
-  }
-
-  function endTitleDrag(event) {
-    if (dragRef.current?.pointerId !== event.pointerId) return;
-    dragRef.current = null;
-  }
-
-  function startResize(event, edge) {
-    if (event.button !== 0 || resizeRef.current) return;
-    event.preventDefault();
-    event.stopPropagation();
-    event.currentTarget.setPointerCapture(event.pointerId);
-    resizeRef.current = { edge, pointerId: event.pointerId, x: event.clientX, y: event.clientY, bounds: windowBounds, next: windowBounds };
-    setResizingWindow(true);
-  }
-
-  function moveResize(event) {
-    const drag = resizeRef.current;
-    if (drag?.pointerId !== event.pointerId) return;
-    drag.next = resizeEditorWindow(drag.bounds, drag.edge, event.clientX - drag.x, event.clientY - drag.y, getWindowViewport());
-    setWindowRect(drag.next);
-  }
-
-  function endResize(event) {
-    const drag = resizeRef.current;
-    if (drag?.pointerId !== event.pointerId) return;
-    resizeRef.current = null;
-    setResizingWindow(false);
-    if (drag.next.width !== drag.bounds.width || drag.next.height !== drag.bounds.height) {
-      saveEditorWindowSize(drag.next);
-    }
-  }
-
-  if (documents.length === 0) return null;
-
-  if (pane && minimized) return null;
-  if (minimized) {
-    return (
-      <div onPointerDownCapture={() => { focusAreaRef.current = "editor"; }} onFocusCapture={() => { focusAreaRef.current = "editor"; }}
-        className="fixed bottom-3 right-3 z-[70] flex items-center gap-1 rounded-[4px] border border-[#424242] bg-[#282828] p-1 shadow-2xl">
-        {documents.map((document) => (
-          <button key={document.name} type="button" onClick={() => { setMinimized(false); selectFrame(document.name === activeName ? frameIndex : 0, document.name); }}
-            className="h-8 max-w-[180px] truncate rounded-[3px] border border-[#424242] px-3 text-[11px] text-[#DCDCDC] hover:bg-[#333333]">
-            {document.name}{document.dirty ? "*" : ""}
-          </button>
-        ))}
-      </div>
-    );
-  }
-
   function focusEditor(event) {
-    focusAreaRef.current = "editor";
-    if (!event.currentTarget.contains(document.activeElement)
-      && !event.target.closest("button, input, textarea, select, [contenteditable]")) {
+    if (!event.target.closest("button, input, textarea, select, [contenteditable]")) {
       event.currentTarget.focus({ preventScroll: true });
     }
   }
 
-  const windowStyle = maximized
-    ? { left: 0, top: 0, width: "100vw", height: "100vh" }
-    : { left: windowBounds.x, top: windowBounds.y, width: windowBounds.width, height: windowBounds.height,
-      userSelect: resizingWindow ? "none" : undefined };
-
   return (
     <div ref={editorWindowRef} tabIndex={-1} onPointerDownCapture={focusEditor}
-      onFocusCapture={() => { focusAreaRef.current = "editor"; }}
-      className={pane ? "sprite-pane relative flex-1 min-w-0 h-full overflow-hidden bg-[#222222] text-[#DCDCDC]" : "fixed z-[65] overflow-hidden overscroll-contain rounded-[4px] border border-[#505050] bg-[#222222] outline-none text-[#DCDCDC] shadow-2xl"}
-      style={pane ? undefined : windowStyle}>
-      {!pane && <header
-        className="flex h-10 cursor-move items-center border-b border-[#141414] bg-[#303030] px-2"
-        onPointerDown={startTitleDrag}
-        onPointerMove={moveTitleDrag}
-        onPointerUp={endTitleDrag}
-        onPointerCancel={endTitleDrag}
-        onLostPointerCapture={endTitleDrag}
-      >
-        <span className="mr-2 text-[10px] font-bold tracking-[0.14em] text-[#5CD68D]">SPRITE EDITOR</span>
-        <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto overscroll-contain">
-          {documents.map((document) => (
-            <button key={document.name} type="button" onPointerDown={(event) => event.stopPropagation()}
-              onClick={() => selectFrame(0, document.name)}
-              className={`h-7 max-w-[180px] shrink-0 rounded-[3px] border px-2 text-[10px] ${activeName === document.name ? "border-[#36A364] bg-[#3A3A3A] text-white" : "border-[#424242] bg-[#282828] text-[#9E9E9E]"}`}>
-              <span className="block truncate">{document.name}{document.dirty ? "*" : ""}</span>
-            </button>
-          ))}
-        </div>
-        <button type="button" onPointerDown={(event) => event.stopPropagation()} onClick={() => {
-          if (fxSession) closeFxSession(false); else closeFxMenu(false);
-          if (resizeKind) closeResizeDialog(false);
-          closeCommandPopup(false);
-          focusAreaRef.current = "inspector";
-          setMinimized(true);
-        }} className="ml-1 grid h-7 w-7 place-items-center rounded-[3px] text-[#9E9E9E] hover:bg-[#424242]" title="최소화"><SpriteEditorIcon name="minimize" /></button>
-        <button type="button" onPointerDown={(event) => event.stopPropagation()} onClick={() => setMaximized((value) => !value)} className="grid h-7 w-7 place-items-center rounded-[3px] text-[#9E9E9E] hover:bg-[#424242]" title={maximized ? "복원" : "최대화"}><SpriteEditorIcon name={maximized ? "restore" : "maximize"} /></button>
-        <button type="button" onPointerDown={(event) => event.stopPropagation()} onClick={closeEditor}
-          className="grid h-7 w-7 place-items-center rounded-[3px] text-[#9E9E9E] hover:bg-[#763535] hover:text-white" title="닫기"><SpriteEditorIcon name="close" /></button>
-      </header>}
-
-      {activeDoc ? (
-        <div className={pane ? "flex h-full min-h-0" : "flex h-[calc(100%-40px)] min-h-0"}>
+      className="resource-pane sprite-pane min-h-0 min-w-0 flex-1 overflow-hidden overscroll-contain bg-[#222222] outline-none text-[#DCDCDC]">
+      {loadError ? <div role="alert" className="grid h-full place-content-center gap-2 text-xs">
+        {loadError}<button className="secondary-button" onClick={actions.reload}>다시 시도</button>
+      </div> : activeDoc.loading ? (
+        <div className="grid h-full place-items-center text-xs text-[#9E9E9E]">스프라이트를 여는 중...</div>
+      ) : (
+        <div className="flex h-full min-h-0">
           <div className="flex min-w-0 flex-1">
           <aside inert={Boolean(fxSession || resizeKind)} className="w-[150px] shrink-0 overflow-y-auto overscroll-contain border-r border-[#141414] bg-[#282828] p-2">
             <div className="grid grid-cols-[repeat(4,28px)] gap-1">
@@ -3538,7 +3399,7 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
                   {tolerance}
                 </label>}
             </div>
-            <div className="flex h-9 shrink-0 items-center gap-1 overflow-x-auto overscroll-contain border-b border-[#141414] bg-[#282828] px-2">
+            <div className="sprite-commands flex h-9 shrink-0 items-center gap-1 overflow-x-auto overscroll-contain border-b border-[#141414] bg-[#282828] px-2">
               <EditorOption icon="undo" label="실행 취소 (Ctrl+Z)" disabled={playing || !activeFrame || Boolean(fxSession || resizeKind)} onClick={undo} />
               <EditorOption icon="redo" label="다시 실행 (Ctrl+Y / Ctrl+Shift+Z)" disabled={playing || !activeFrame || Boolean(fxSession || resizeKind)} onClick={redo} />
               <EditorOption icon="grid" label="픽셀 그리드" active={grid} onClick={() => setGrid((value) => !value)} />
@@ -3569,7 +3430,7 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
                 disabled={playing || !activeFrame || Boolean(fxSession || resizeKind)}
                 onClick={() => importFileInputRef.current?.click()}
                 className="flex h-7 shrink-0 whitespace-nowrap items-center gap-1 rounded border border-[#424242] bg-[#303030] px-1.5 text-[10px] hover:bg-[#3A3A3A] disabled:opacity-40">
-                <SpriteEditorIcon name="upload" /> 가져오기
+                <SpriteEditorIcon name="upload" /> <span className="file-label">가져오기</span>
               </button>
               <input ref={importFileInputRef} type="file" accept="image/*" multiple hidden
                 onChange={(event) => {
@@ -3580,15 +3441,15 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
                 aria-controls={commandPopup?.kind === "export" ? "sprite-export-panel" : undefined}
                 disabled={playing || !activeFrame || Boolean(fxSession || resizeKind)} onClick={() => toggleCommandPopup("export")}
                 className="flex h-7 shrink-0 whitespace-nowrap items-center gap-1 rounded border border-[#424242] bg-[#303030] px-1.5 text-[10px] hover:bg-[#3A3A3A] disabled:opacity-40">
-                <SpriteEditorIcon name="download" /> 내보내기
+                <SpriteEditorIcon name="download" /> <span className="file-label">내보내기</span>
               </button>
               <button type="button" aria-pressed={aiOpen} onClick={() => setAiOpen((open) => !open)}
                 className={`h-7 shrink-0 whitespace-nowrap rounded border px-1.5 text-[10px] ${aiOpen ? "border-[#5CD68D] bg-[#303D36]" : "border-[#424242] bg-[#303030]"}`}>AI 생성</button>
               <span ref={eraseBadgeRef} hidden className="shrink-0 whitespace-nowrap rounded-[2px] border border-[#763535] bg-[#3A2222] px-2 py-1 text-[9px] text-[#F28B82]">임시 지우개</span>
-              <button type="button" title="저장 (Ctrl+S)" onClick={flushDocument}
-                disabled={saving || Boolean(fxSession || resizeKind) || !activeDoc.frames.length || (!activeDoc.dirty && !floatingSelection)}
+              <button type="button" title="저장 (Ctrl+S)" onClick={actions.save}
+                disabled={saving || Boolean(fxSession || resizeKind) || !activeDoc.frames.length || !dirty}
                 className="primary-button ml-auto shrink-0 whitespace-nowrap !h-7 !min-h-7 !px-2.5 !py-1 text-[10px]">
-                {saving ? "저장 중..." : <><SpriteEditorIcon name="save" /> 저장</>}
+                <SpriteEditorIcon name="save" /><span className="file-label">{saving ? "저장 중..." : "저장"}</span>
               </button>
             </div>
 
@@ -3669,7 +3530,7 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
                   <canvas ref={canvasRef} className="relative block border border-[#555555] [image-rendering:pixelated]" />
                   <canvas ref={overlayCanvasRef} aria-hidden="true" className="pointer-events-none absolute left-px top-px" />
                   {textDraft && (
-                    <textarea ref={textInputRef}
+                    <textarea autoFocus
                       aria-label="텍스트 입력"
                       placeholder="텍스트 입력 (Enter 적용, Esc 취소)"
                       value={textDraft.value}
@@ -3713,7 +3574,7 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
               {notice && <span role="status" className="ml-auto truncate text-[#5CD68D]" title={notice}>{notice}</span>}
             </footer>
           </div>
-          <aside inert={Boolean(fxSession || resizeKind)} className="box-border w-[292px] min-w-0 max-w-[44%] shrink-0 overflow-x-hidden overflow-y-auto overscroll-contain border-l border-[#141414] bg-[#282828] p-2">
+          <aside inert={Boolean(fxSession || resizeKind)} className="box-border flex w-[292px] min-w-0 max-w-[44%] shrink-0 flex-col overflow-x-hidden overflow-y-auto overscroll-contain border-l border-[#141414] bg-[#282828] p-2">
             {activeFrame && <>
               <div className="mb-2 grid grid-cols-2 gap-1">
                 {[["layers", "레이어"], ["properties", "속성"]].map(([value, label]) => (
@@ -3721,19 +3582,19 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
                     className={`rounded border px-2 py-1 text-[11px] ${panel === value ? "border-[#5CD68D] bg-[#303D36]" : "border-[#424242]"}`}>{label}</button>
                 ))}
               </div>
-              {panel === "properties" ? <SpriteEditorProperties key={activeName}
+              {panel === "properties" ? <div className="min-h-24 flex-1 overflow-y-auto overscroll-contain"><SpriteEditorProperties key={activeName}
                 origin={properties.origin} collision={properties.collision} width={activeFrame.width} height={activeFrame.height}
                 onOrigin={updateOrigin} onCollision={updateCollision} showOrigin={guides} onShowOrigin={setGuides}
                 pickOrigin={pickOrigin} onPickOrigin={() => { setPlaying(false); setGuides(true); setPickOrigin((value) => !value); }}
                 showBounds={showBounds} onShowBounds={setShowBounds} strip={strip} onStripFile={selectStrip}
                 onStripCount={(count) => setStrip((current) => ({ ...current, count }))}
-                onImportStrip={importStrip} /> : <fieldset className="min-w-0" disabled={playing}>
+                onImportStrip={importStrip} /></div> : <fieldset className="flex min-h-40 min-w-0 flex-1 flex-col" disabled={playing}>
                 <div className="mb-2 flex h-7 items-center">
                   <span className="text-[10px] font-bold text-[#9E9E9E]">LAYERS</span>
                   <button type="button" onClick={addLayer} className="ml-auto grid h-7 w-7 place-items-center rounded-[3px] border border-[#424242] bg-[#303030]" title="레이어 추가">+</button>
                   <button type="button" onClick={duplicateLayer} className="ml-1 h-7 rounded-[3px] border border-[#424242] bg-[#303030] px-1 text-[9px]" title="복제">복제</button>
                 </div>
-                <div className="max-h-[260px] space-y-1 overflow-y-auto overscroll-contain">
+                <div className="min-h-0 space-y-1 overflow-y-auto overscroll-contain">
                   {[...(activeFrame?.layers || [])].reverse().map((layer) => (
                     <div key={layer.id} onClick={() => selectLayer(layer.id)}
                       className={`rounded-[3px] border p-1.5 ${activeLayerId === layer.id ? "border-[#36A364] bg-[#303D36]" : "border-[#424242] bg-[#303030]"}`}>
@@ -3744,7 +3605,10 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
                           onDoubleClick={(event) => event.currentTarget.select()}
                           onBlur={(event) => {
                             const name = event.target.value.trim();
-                            if (!name) return;
+                            if (!name || name === layer.name) {
+                              event.currentTarget.value = layer.name;
+                              return;
+                            }
                             updateActiveFrameLayers((layers) => layers.map((item) => item.id === layer.id ? { ...item, name } : item));
                           }}
                           className="h-6 min-w-0 flex-1 rounded-[2px] border border-[#424242] bg-[#262626] px-1 text-[10px]"
@@ -3777,6 +3641,8 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
                   <button type="button" onClick={deleteLayer} disabled={(activeFrame?.layers?.length || 0) <= 1} className="h-7 min-w-0 whitespace-nowrap rounded-[3px] border border-[#424242] bg-[#303030] px-0.5 text-[10px] disabled:opacity-40" title="삭제">삭제</button>
                 </div>
               </fieldset>}
+              <SpriteFramePreview canvasRef={previewCanvasRef} width={activeFrame.width} height={activeFrame.height}
+                gridSettings={gridSettings} />
             </>}
           </aside>
           </div>
@@ -3786,24 +3652,7 @@ function SpriteEditorWindow({ baseUrl, apiKey, openRequest, onCloseRequest, focu
             fps={fps} blocked={playing || !activeFrame || Boolean(fxSession || resizeKind || saving)} />}
           {aiToast && <div role="status" className="pointer-events-none absolute bottom-9 right-4 z-40 rounded border border-[#5CD68D] bg-[#263B30] px-3 py-2 text-xs">{aiToast}</div>}
         </div>
-      ) : (
-        <div className="grid h-[calc(100%-40px)] place-items-center text-xs text-[#9E9E9E]">스프라이트를 여는 중...</div>
       )}
-
-      {!pane && !maximized && WINDOW_RESIZE_HANDLES.map(([edge, classes]) => (
-        <div key={edge} aria-hidden="true"
-          className={`absolute z-50 touch-none select-none ${classes}`}
-          onPointerDown={(event) => startResize(event, edge)}
-          onPointerMove={moveResize}
-          onPointerUp={endResize}
-          onPointerCancel={endResize}
-          onLostPointerCapture={endResize}>
-          {edge === "se" && <svg viewBox="0 0 16 16" width="16" height="16"
-            className="pointer-events-none text-[#B8B8B8]" fill="none" stroke="currentColor">
-            <path d="M4 13l9-9M8 13l5-5m-1 5 1-1" />
-          </svg>}
-        </div>
-      ))}
     </div>
   );
 }

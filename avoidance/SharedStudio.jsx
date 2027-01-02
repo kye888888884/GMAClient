@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useReducer, useRef, useState } from "react";
-import { FolderOpen, MoreHorizontal, Save, Check, LoaderCircle } from "lucide-react";
+import { FolderOpen, Save, Check, LoaderCircle } from "lucide-react";
 import StudioWorkspace from "./StudioWorkspace.jsx";
 import "../studio/src/local/LocalStudio.css";
 import { ProjectHub } from "../src/components/ProjectHub.jsx";
@@ -21,7 +21,7 @@ function downloadDraft(session) {
   setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
 
-function Toolbar({session,project,history,open}) {
+function Toolbar({session,project,open}) {
   const dirty = useMemo(()=>session.dirty(project),[session,project,session.base]);
   const status = session.error ? "확인 필요" : session.saving ? "저장 중" : dirty ? "변경 있음" : "저장됨";
   return <div className="local-toolbar shared-toolbar">
@@ -32,16 +32,6 @@ function Toolbar({session,project,history,open}) {
       disabled={session.saving || !dirty} onClick={session.save}>
       {session.saving ? <LoaderCircle size={15}/> : dirty ? <Save size={15}/> : <Check size={15}/>}
     </button>
-    <details onBlur={e=>{if (!e.currentTarget.contains(e.relatedTarget)) e.currentTarget.open=false;}}>
-      <summary className="gm-icon" title="프로젝트 메뉴"><MoreHorizontal size={16}/></summary>
-      <div className="shared-menu" onClick={e=>{e.currentTarget.parentElement.open=false;}}>
-        <span>{status}</span>
-        {history}
-        <button onClick={()=>downloadDraft(session)}>초안 내려받기</button>
-        <button onClick={session.reload}>디스크 다시 읽기</button>
-        <a href="/" target="_blank" rel="noreferrer">GMA 열기</a>
-      </div>
-    </details>
   </div>;
 }
 
@@ -53,14 +43,23 @@ export default function SharedStudio({initial}) {
   const editors = useResourceEditor();
   const flush = async () => await editors.flushTabs() && await session.flush();
   const navigation = useRef(0);
-  const { openResource } = useStableHandlers({
+  const { openResource, mutate } = useStableHandlers({
+    async mutate(task) {
+      if (!await flush() || session.closed) throw new Error("편집 중인 변경 사항을 먼저 저장해 주세요.");
+      const result = await task();
+      session.request();
+      await session.queue;
+      return result;
+    },
     async openResource(ref) {
       if (!session.initial || !Object.hasOwn(registry, ref?.type) || typeof ref.name !== "string" || !ref.name) return;
       const request = ++navigation.current;
       // Keep external navigation synchronous with the user's click. An inline
       // code draft for this document must reach disk before a pane reads it.
-      if (ref.type === "script" || ref.type === "shader" || ref.type === "object") {
-        const item = project => project.gml[gmaTabs[ref.type]].find(entry => entry.name === ref.name);
+      if (ref.type === "script" || ref.type === "shader" || ref.type === "object" || ref.type === "room") {
+        const item = ({gml}) => ref.type === "room"
+          ? [gml.roomCodes?.[ref.name], gml.instances.filter(entry => entry.room === ref.name)]
+          : gml[gmaTabs[ref.type]].find(entry => entry.name === ref.name);
         if (session.saving || !same(item(session.current()), item(session.base))) {
           if (!await session.flush() || request !== navigation.current || session.closed) return;
         }
@@ -82,7 +81,7 @@ export default function SharedStudio({initial}) {
     });
     const hotkey = event=>{
       if (!(event.ctrlKey || event.metaKey) || event.code!=="KeyS" || event.shiftKey || event.altKey) return;
-      if (event.target instanceof Element && event.target.closest("dialog.studio-settings, .resource-quick-open, .resource-shell")) return;
+      if (event.target instanceof Element && event.target.closest("dialog.studio-settings, dialog.studio-appearance, .resource-quick-open, .resource-shell")) return;
       event.preventDefault();
       event.stopPropagation();
       // Commit a pending inspector input before the session takes its snapshot.
@@ -108,11 +107,11 @@ export default function SharedStudio({initial}) {
   },[session,initial,editors]);
 
   return <>
-    {session.initial ? <StudioResourceContext.Provider value={openResource}>
+    {session.initial ? <StudioResourceContext.Provider value={{ open: openResource, mutate }}>
       <StudioWorkspace local={{
         initial:session.initial, rooms:session.order, attach:session.attach, save:session.save,
         roomInfo:session.snapshot.assets.rooms, provider:session.provider,
-        toolbar:(project,history)=><Toolbar session={session} project={project} history={history} open={open}/>
+        toolbar:project=><Toolbar session={session} project={project} open={open}/>
       }}/>
     </StudioResourceContext.Provider> : <div className="shared-loading">
       {session.error || "GMA 프로젝트를 읽는 중…"}

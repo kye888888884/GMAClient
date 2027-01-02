@@ -1,49 +1,15 @@
-import { workspacePeers } from "./workspacePeers.js";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import { workspacePeers } from "./workspacePeers.js";
 import { pickWindowsFolder } from "./windowsFolderPicker.js";
 import express from "express";
-import { parseGmJson, serializeGmYy, writeGmYyText } from "./gmYySchema.js";
+import { absolute, fail, readWorkspaceConfig, resolveProject, workspaceConfigPath } from "./projectPath.js";
+import { serializeGmYy, writeGmYyText } from "./gmYySchema.js";
 import { install as installRuntime } from "./models3d/routes.js";
 import { projectTemplate } from "./projectTemplate.js";
 import { cachePath, prepareCache, writeJsonAtomic } from "./projectCache.js";
-
-function fail(message, status = 400) {
-  throw Object.assign(new Error(message), { status });
-}
-
-function absolute(value) {
-  if (typeof value !== "string" || !path.isAbsolute(value.trim()) || value.includes("\0")) {
-    fail("폴더 또는 .yyp 파일의 전체 경로를 입력하세요.");
-  }
-  return path.resolve(value.trim());
-}
-
-function resolveProject(input) {
-  let file = absolute(input);
-  const stat = fs.statSync(file, { throwIfNoEntry: false });
-  if (!stat) fail("프로젝트 경로를 찾을 수 없습니다.", 404);
-  if (stat.isDirectory()) {
-    const files = fs.readdirSync(file, { withFileTypes: true }).filter(item => item.isFile() && /\.yyp$/i.test(item.name));
-    if (!files.length) fail("선택한 폴더에 .yyp 파일이 없습니다.");
-    if (files.length > 1) fail(".yyp 파일이 여러 개입니다. 파일 경로를 직접 입력하세요.");
-    file = path.join(file, files[0].name);
-  }
-  const yypPath = fs.realpathSync.native(file);
-  if (!/\.yyp$/i.test(yypPath) || !fs.statSync(yypPath).isFile()) fail(".yyp 파일을 선택하세요.");
-  let data;
-  try { data = parseGmJson(fs.readFileSync(yypPath, "utf8")); }
-  catch { fail("프로젝트 파일을 읽을 수 없습니다. .yyp 형식을 확인하세요."); }
-  if (data?.resourceType !== "GMProject" || !Array.isArray(data.resources) ||
-      data.resources.some(item => typeof item?.id?.path !== "string" ||
-        /^(?:[\\/]|[a-z]:)|(?:^|[\\/])(?:\.\.|\.gm_cache)(?:[\\/]|$)/i.test(item.id.path))) {
-    fail("유효한 GameMaker 프로젝트가 아닙니다.");
-  }
-  const name = [data.name, data["%Name"]].find(n => typeof n === "string" && n.trim()) || path.parse(yypPath).name;
-  return { name, rootPath: path.dirname(yypPath), yypPath };
-}
+import { renameWithRetrySync } from "./atomicFs.js";
 
 async function createProject({ projectName, parentDir, include3dRuntime, upAxis = "+Z" } = {}) {
   if (!["+Z","-Y"].includes(upAxis)) fail("3D 높이 축은 +Z 또는 -Y를 선택하세요.");
@@ -75,7 +41,7 @@ async function createProject({ projectName, parentDir, include3dRuntime, upAxis 
       for (const [dest, data] of installRuntime({ file, project, yyp, orderFile, upAxis }, false, false)) write(dest, data);
     }
     await prepareCache(stage);
-    fs.renameSync(stage, root);
+    renameWithRetrySync(stage, root);
   } catch (error) {
     fs.rmSync(stage, { recursive: true, force: true });
     throw error;
@@ -117,16 +83,12 @@ async function browseFolder(_req, res) {
 }
 
 export async function registerWorkspace(app, { initialPath, createContext, onChange }) {
-  const dataDir = process.env.GMA_DATA_DIR || path.join(process.env.LOCALAPPDATA || os.homedir(), "GMAssistant");
-  const file = path.join(dataDir, "config.json");
+  const file = workspaceConfigPath();
+  const dataDir = path.dirname(file);
   let config = { recentProjects: [], lastProjectPath: null, gmRuntimePath: null };
   let configError;
   try {
-    if (fs.existsSync(file)) {
-      const parsed = JSON.parse(fs.readFileSync(file, "utf8").replace(/^\uFEFF/, ""));
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Invalid config");
-      Object.assign(config, parsed);
-    }
+    Object.assign(config, readWorkspaceConfig(file));
   } catch { configError = "config.json을 읽을 수 없습니다. 파일을 확인하고 다시 실행하세요."; }
   config.recentProjects = Array.isArray(config.recentProjects) ? config.recentProjects.filter(p =>
     typeof p?.rootPath === "string" && typeof p.yypPath === "string" && typeof p.name === "string") : [];
@@ -137,7 +99,7 @@ export async function registerWorkspace(app, { initialPath, createContext, onCha
   let switching = false;
   const router = express.Router();
   router.use(express.json({ limit: "1mb" }));
-  const peers = workspacePeers(router, () => workspaceId);
+  const peers=workspacePeers(router,()=>workspaceId);
   let startupError = configError;
   const except = root => config.recentProjects.filter(p => path.relative(root, p.rootPath) !== "");
 
@@ -167,7 +129,7 @@ export async function registerWorkspace(app, { initialPath, createContext, onCha
     const id = randomUUID();
     const next = createContext(project, payload => {
       if (id === workspaceId) onChange(payload);
-    }, id, event => { if (id === workspaceId) peers.publish(event); }, peers.studioOpen);
+    }, id, event=>{ if (id===workspaceId) peers.publish(event); }, peers.studioOpen);
     try {
       save({ lastProjectPath: project.yypPath, recentProjects: [
         { ...project, lastOpenedAt: new Date().toISOString() }, ...except(project.rootPath)
@@ -232,7 +194,23 @@ export async function registerWorkspace(app, { initialPath, createContext, onCha
     if (!["GET", "HEAD", "OPTIONS"].includes(req.method)) {
       if (switching) return res.status(409).json({ error: "프로젝트를 전환하고 있습니다." });
       pending++;
-      res.once("close", () => { pending--; });
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        pending = Math.max(0, pending - 1);
+      };
+      // Wait for handler finish (or write lock drain) rather than aborting counter early on client disconnect.
+      res.once("finish", done);
+      res.once("close", () => {
+        if (res.writableEnded) {
+          done();
+        } else if (typeof active?.waitForIdleWrites === "function") {
+          active.waitForIdleWrites().finally(done);
+        } else {
+          done();
+        }
+      });
     }
     active.router(req, res, next);
   });

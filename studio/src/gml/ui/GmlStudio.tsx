@@ -1,4 +1,4 @@
-import { Suspense, useEffect, useRef, useState } from 'react'
+import { Suspense, useContext, useEffect, useRef, useState } from 'react'
 import type { PointerEvent, CSSProperties, ReactNode } from 'react'
 import { ArrowUpRight, Box, Braces, ChevronDown, ChevronUp, CodeXml, Cpu, Download, FileCode2, FolderTree,
   Layers, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, RotateCcw, Settings2, Sparkles,
@@ -12,6 +12,7 @@ import { loadBase } from '../load'
 import { readPreference, writePreference } from '../../storage/preferences'
 import { CodeEditor } from './CodeEditor'
 import { ObjectOptions, EventBar, RoomPanel } from './Properties'
+import { ObjectEventBarContext } from './objectEventBar'
 import { Resources } from "../../../../avoidance/StudioExplorer"
 import type { ResourceProps } from './Resources'
 import { GmlAssistant } from './GmlAssistant'
@@ -24,10 +25,12 @@ interface StudioProps {
   timelineAgent?: ReactNode
   project: GmlProject
   status: GmlStatus
-  seed: number
-  marker?: TimelineMarker
-  setMarker: (name: string) => void
-  setSeed: (n: number) => void
+  roomPanel?: {
+    seed: number
+    marker?: TimelineMarker
+    setMarker: (name: string) => void
+    setSeed: (n: number) => void
+  }
   onUpdate: (project: GmlProject, typing?: string) => void
   onSave: () => void
   onRun: () => void
@@ -95,7 +98,7 @@ export default function GmlStudio(props: StudioProps) {
   return <Workspace {...props} assets={assets} />
 }
 
-function Workspace({ projectToolbar,timelineAgent,assets,project:p,status,onSave,onRun,onInspect,onNotice:notice,onUpdate,marker,setMarker,seed,setSeed }: StudioProps & { assets:GmlAssets }) {
+function Workspace({ projectToolbar,timelineAgent,assets,project:p,status,onSave,onRun,onInspect,onNotice:notice,onUpdate,roomPanel }: StudioProps & { assets:GmlAssets }) {
   const [selection,setSelection] = useState<DocumentId>(() => initialDoc(p))
   const [tab,setTab] = useState<View>('files')
   const [timelineOpened,setTimelineOpened] = useState(false)
@@ -126,6 +129,7 @@ function Workspace({ projectToolbar,timelineAgent,assets,project:p,status,onSave
       return false
     }
   }
+  const ObjectEventBar = useContext(ObjectEventBarContext)
   const common: ResourceProps = { assets, project:p, doc, commit, choose, notice }
   function remove() {
     const sel = doc.id
@@ -186,11 +190,13 @@ function Workspace({ projectToolbar,timelineAgent,assets,project:p,status,onSave
           {left.closed ? <PanelLeftOpen size={16}/> : <PanelLeftClose size={16}/>}
         </button>
       </header>
-      <div className="gm-views">
-        {([['files','리소스',Box],['room','룸 배치',Layers],['ai','AI',Sparkles]] as const).filter(([key]) => !!timelineAgent || key !== 'ai').map(([key,label,Icon]) =>
+      {(roomPanel || timelineAgent) && <div className="gm-views">
+        {([['files','리소스',Box],['room','룸 배치',Layers],['ai','AI',Sparkles]] as const)
+          .filter(([key]) => key === 'files' || (key === 'room' ? !!roomPanel : !!timelineAgent))
+          .map(([key,label,Icon]) =>
           <button key={key} className={tab === key ? 'active':''} title={label}
             onClick={() => { left.setClosed(false); setTab(key) }}><Icon size={14}/>{!left.closed&&label}</button>)}
-      </div>
+      </div>}
       <div className="gm-nav-body" hidden={left.closed}>
         <div className="gm-room-picker">
           <Layers size={14}/>
@@ -199,7 +205,7 @@ function Workspace({ projectToolbar,timelineAgent,assets,project:p,status,onSave
           </select>
         </div>
         <div className="gm-tree-panel" hidden={tab !== 'files'}><Resources {...common}/></div>
-        {tab === 'room' && <RoomPanel key={p.room} {...common} marker={marker} setMarker={setMarker} seed={seed} setSeed={setSeed}/>}
+        {roomPanel && tab === 'room' && <RoomPanel key={p.room} {...common} {...roomPanel}/>}
         {timelineAgent && <div className="gm-agent" hidden={tab !== 'ai'}>
           <div className="gm-views" aria-label="AI 에이전트">
             <button className={agent === 'code' ? 'active' : ''} aria-pressed={agent === 'code'} onClick={() => setAgent('code')}>GML 코드</button>
@@ -239,7 +245,11 @@ function Workspace({ projectToolbar,timelineAgent,assets,project:p,status,onSave
       {right.closed && <button className="gm-vertical" onClick={() => right.setClosed(false)}><CodeXml size={15}/> GML</button>}
       <div className="gm-editor-body" hidden={right.closed}>
         {options && doc.object && <ObjectOptions {...common}/>}
-        <EventBar {...common}/>
+        {ObjectEventBar && doc.id.kind === 'object' && doc.object
+          ? <Suspense fallback={<div className="gm-event-row" style={{ height: 40 }}/>}>
+              <ObjectEventBar key={doc.object.name} {...common}/>
+            </Suspense>
+          : <EventBar {...common}/>}
         <div className="gm-file-row">
           <CodeXml size={14}/><span title={doc.path}>{pathLabel}</span>
           <button className="gm-run" title="처음부터 실행 (Ctrl+Enter)" onClick={onRun}><RotateCcw size={12}/> 다시 실행</button>

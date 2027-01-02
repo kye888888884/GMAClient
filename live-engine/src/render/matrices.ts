@@ -32,12 +32,21 @@ export function lookAt(x:number,y:number,z:number,tx:number,ty:number,tz:number,
   return [i,u,a,0, j,v,b,0, k,w,c,0, -(x*i+y*j+z*k),-(x*u+y*v+z*w),-(x*a+y*b+z*c),1]
 }
 export function perspective(fov:number,aspect:number,near:number,far:number) {
-  if (!(fov>0 && fov<180 && aspect!==0 && near>0 && far>near)) throw new Error('카메라 투영 범위를 확인하세요.')
+  if (!(Math.abs(fov)>0 && Math.abs(fov)<180 && Number.isFinite(aspect) && aspect!==0 && near>0 && far>near)) throw new Error('카메라 투영 범위를 확인하세요.')
+  // A paired negative FOV/aspect is used by legacy Y-down projects.
+  // The presentation path already compensates for the framebuffer origin.
+  if (fov<0 && aspect<0) { fov=-fov; aspect=-aspect }
   const s=1/Math.tan(fov*Math.PI/360)
   return [s/aspect,0,0,0, 0,s,0,0, 0,0,(far+near)/(far-near),1, 0,0,-2*near*far/(far-near),0]
 }
+export function orthographic(width:number,height:number,near:number,far:number) {
+  if (!width || !height || !(far>near)) throw new Error('직교 투영 범위를 확인하세요.')
+  return [2/width,0,0,0, 0,2/height,0,0, 0,0,2/(far-near),0, 0,0,-(far+near)/(far-near),1]
+}
 export interface CameraMatrices { view?:number[]; projection?:number[] }
 export interface MeshState extends CameraMatrices {
+  layout?:import('./meshLayout.ts').MeshLayout
+  primitive?:number
   world:number[]; test:boolean; write:boolean; cull:number; repeat:boolean
 }
 export function view2d([x,y]:number[]) {
@@ -46,7 +55,7 @@ export function view2d([x,y]:number[]) {
 export function projection2d([,,w,h]:number[]) {
   return [2/w,0,0,0, 0,-2/h,0,0, 0,0,1,0, -1,1,0,1]
 }
-export function meshMatrices(out:Float32Array,state:MeshState,viewport:number[],screen:boolean) {
+export function meshMatrices(out:Float32Array,state:Pick<MeshState,'world'|'view'|'projection'>,viewport:number[],screen:boolean) {
   const view=state.view??view2d(viewport)
   let projection=state.projection??projection2d(viewport)
   // Render-to-texture targets, including application_surface, have v=0

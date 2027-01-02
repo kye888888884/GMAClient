@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chromium } from "playwright-core";
+import { createRequire } from "node:module";
 import path from "node:path";
 import fs from "node:fs";
 import { tmpdir } from "node:os";
@@ -21,8 +21,11 @@ const dist=path.resolve(arg("--dist")||path.join(client,"dist"));
 const source=arg("--project");
 const samples=Number(arg("--samples")||0);
 const canvasOnly=args.includes("--canvas");
+const surfaceView=!source && args.includes("--surface-view");
+const saveTest=!source && args.includes("--saves");
 const temp=fs.mkdtempSync(path.join(tmpdir(),"gma-live-test-"));
 const root=path.join(temp,"라이브 미리보기");
+const {chromium}=createRequire(new URL("../package.json",import.meta.url))("playwright-core");
 const put=(file,data)=>{
   const full=path.resolve(root,file);
   assert.ok(full.startsWith(root+path.sep));
@@ -39,11 +42,11 @@ function copyResources(dir) {
   // settings, caches, secrets, extensions or previous build products.
   for (const entry of fs.readdirSync(dir,{withFileTypes:true})) {
     if (entry.isDirectory() && entry.name==="datafiles") {
-      const folder=fs.readdirSync(path.join(dir,"datafiles"),{withFileTypes:true})
-        .find(e=>e.isDirectory() && e.name==="gma_3d");
-      if (folder) for (const e of fs.readdirSync(path.join(dir,"datafiles","gma_3d"),{withFileTypes:true})) {
-        if (e.isFile() && /^[\p{L}\d_-][\p{L}\d_ -]{0,79}\.gmvb$/iu.test(e.name)) {
-          const key=path.join("datafiles","gma_3d",e.name);
+      for (const folder of fs.readdirSync(path.join(dir,"datafiles"),{withFileTypes:true})) {
+        if (!folder.isDirectory() || !/^[\p{L}\d_-]{1,64}$/u.test(folder.name)) continue;
+        for (const e of fs.readdirSync(path.join(dir,"datafiles",folder.name),{withFileTypes:true})) {
+          if (!e.isFile() || !/^[\p{L}\d_-][\p{L}\d_ -]{0,79}\.(gmvb|smf|obj)$/iu.test(e.name)) continue;
+          const key=path.join("datafiles",folder.name,e.name);
           put(key,fs.readFileSync(path.join(dir,key)));
         }
       }
@@ -99,6 +102,50 @@ function fixture(count=0) {
   put("scripts/scrValue/scrValue.gml","function scrValue(){ return 2; }");
   put("sprites/sprDot/sprDot.yy",makeSprite("sprDot"));
   put("sprites/sprDot/frame.png",image(255,0,0));
+  if (saveTest) {
+    put("objects/objTest/Create_0.gml",`
+      global.loaded=file_exists("Save1"); shot=-1;
+      global.photo=file_exists("Snapshot1.png");
+      if (global.photo) shot=sprite_add("Snapshot1.png",0,0,0,0,0);
+      if (global.loaded) {
+        var b=buffer_load("Save1"); global.slot=buffer_read(b,buffer_string); buffer_delete(b);
+        var f=file_text_open_read("notes"); global.note=file_text_read_string(f); file_text_close(f);
+        ini_open("controls"); global.volume=ini_read_real("game","vol",0); ini_close();
+      }
+    `);
+    put("objects/objTest/Step_0.gml",`
+      if (keyboard_check_pressed(ord("S"))) {
+        var b=buffer_create(64,buffer_fixed,1);
+        buffer_write(b,buffer_string,"first slot"); buffer_save(b,"Save1"); buffer_delete(b);
+        var f=file_text_open_write("notes"); file_text_write_string(f,"text"); file_text_close(f);
+        ini_open("controls"); ini_write_real("game","vol",25); ini_close();
+        screen_save_part("Snapshot1.png",16,16,16,16);
+        global.saved=1;
+      }
+      if (keyboard_check_pressed(ord("D"))) {
+        file_delete("Save1"); file_delete("Snapshot1.png"); global.removed=1;
+      }
+    `);
+    put("objects/objTest/Draw_0.gml","draw_self(); if (shot!=-1) draw_sprite(shot,0,80,80);");
+  }
+  if (surfaceView) {
+    put("rooms/rmStart/rmStart.yy",{...makeRoom("rmStart",[instance]),roomSettings:{Width:1600,Height:720},
+      viewSettings:{enableViews:true},views:[{visible:true,xview:638,yview:32,wview:800,hview:608,wport:800,hport:608}]});
+    put("objects/objTest/Create_0.gml","global.total=0; buf=surface_create(800,608);");
+    put("objects/objTest/Draw_0.gml",`
+      var vx=camera_get_view_x(view_camera[0]), vy=camera_get_view_y(view_camera[0]);
+      draw_sprite(sprDot,0,630,80);
+      matrix_set(matrix_world,matrix_build(-vx,-vy,0,0,0,0,1,1,1));
+      surface_set_target(buf);
+      draw_clear_alpha(0,0);
+      draw_sprite(sprDot,0,630,80);
+      draw_sprite(sprDot,0,1038,100);
+      matrix_set(matrix_world,matrix_build_identity());
+      draw_sprite(sprDot,0,240,160);
+      surface_reset_target();
+      draw_surface(buf,vx,vy);
+    `);
+  }
   for(let i=0;i<count;i++){
     const name="sprSpare"+i;
     resources.push(registered("sprites",name));
@@ -245,12 +292,131 @@ async function run(port) {
     assert.equal((await api("snapshot",{"X-GMA-Workspace":ws.workspaceId,origin:"https://untrusted.invalid"})).status,403);
     assert.equal((await api("images?ids=..&revision="+(await state()).version)).status,400);
     assert.equal((await api("room?name=..&revision="+(await state()).version)).status,400);
-    if(check3d) {
+    if(saveTest) {
+      const reopen=async()=>{
+        await button("라이브 닫기").click();
+        await panel.waitFor({state:"detached"});
+        await live.click();
+        await ready();
+      };
+      const loaded=async()=>{
+        await waitValue("loaded",1);
+        await waitValue("slot","first slot");
+        await waitValue("note","text");
+        await waitValue("volume",25);
+        assert.equal(await pixel(84,84),"255,0,0","restored thumbnail");
+      };
+      await waitValue("loaded",0);
+      await canvas.click();
+      await page.keyboard.press("s");
+      await waitValue("saved",1);
+      await change(()=>put("datafiles/live-probe.txt","updated"));
+      assert.equal((await state()).values.loaded,"0","input replay keeps the original slot selection");
+      await waitValue("saved",1);
+      await reopen();
+      await loaded();
+      const initialCanvas=await canvas.elementHandle();
+      await button("최신 파일로 다시 실행").click();
+      await initialCanvas.waitForElementState("hidden");
+      await ready();
+      await loaded();
+      const other=path.join(temp,"other");
+      fs.cpSync(root,other,{recursive:true,filter:file=>path.basename(file)!==".gm_cache"});
+      for (const folder of [other,root]) {
+        await page.locator('header button[title*="프로젝트 전환"]').first().click();
+        await openProject(folder);
+        await live.click();
+        await ready();
+        if(folder===other) {
+          await waitValue("loaded",0);
+          await waitValue("photo",0);
+        } else await loaded();
+      }
+      await canvas.click();
+      await page.keyboard.press("d");
+      await waitValue("removed",1);
+      await reopen();
+      await waitValue("loaded",0);
+      await waitValue("photo",0);
+      assert.deepEqual(problems,[]);
+      console.log("Live saves, thumbnail, same-name project isolation and deletion PASS");
+      return;
+    } else if(surfaceView) {
+      assert.equal(await pixel(3,52),"255,0,0","sprite clipped at the left edge");
+      assert.equal(await pixel(634,84),"17,34,51","duplicate at untransformed room coordinates");
+      assert.equal(await pixel(404,72),"255,0,0","offscreen room position translated into the surface");
+      assert.equal(await pixel(244,164),"255,0,0","identity restored within the same sprite batch");
+      console.log("Camera offset, surface clipping and world matrix reset PASS");
+      assert.deepEqual(problems,[]);
+      return;
+    } else if(check3d) {
       await check3d({requests,change,pixel,page,api,state,times,samples});
     } else if(source) {
+      if (args.includes("--shared")) {
+        const studio=await page.context().newPage();
+        studio.setDefaultTimeout(15000);
+        studio.on("pageerror",e=>problems.push(e.message));
+        try {
+          const t=performance.now();
+          await studio.goto(origin+"/avoidance/");
+          await studio.locator(".shared-toolbar .project-select").filter({hasText:ws.activeProject.name}).waitFor();
+          await studio.locator(".gm-code .cm-content").first().waitFor();
+          await studio.locator(".gm-state.ready").waitFor();
+          console.log("Shared Studio on project copy PASS", Math.round(performance.now()-t),"ms");
+        } catch(error) {
+          console.error("Studio load",await studio.locator(".gm-preview-error,.shared-loading,.local-banner").allTextContents());
+          throw error;
+        } finally { await studio.close(); }
+      }
       const firstImages=requests.filter(([op,status])=>op==="images" && status===200).map(r=>new URLSearchParams(r[2]).get("ids")).join(",").split(",").length;
       console.log("Initial room requests",requests.filter(r=>r[0]==="room").length,"images",firstImages);
-      if (fs.existsSync(path.join(root,"rooms/rTitle/rTitle.yy")) && fs.existsSync(path.join(root,"objects/objTitleMenu/Step_0.gml"))) {
+      // --play=room:frames:key:hold,... waits for simulated frames. Prefix
+      // the room with @ to select it through the live start-room menu.
+      if (arg("--play")) {
+        await page.exposeFunction("noteLiveRoom",(room,frame)=>console.log("Entered",room,frame));
+        await panel.evaluate(el=>{
+          let last;
+          new MutationObserver(()=>{
+            const room=el.querySelector(".gma-live-status strong")?.textContent;
+            if (room && room!==last) {
+              last=room;
+              window.noteLiveRoom(room,el.querySelector(".gma-live-status span")?.textContent);
+            }
+          }).observe(el,{subtree:true,childList:true,characterData:true});
+        });
+        const waitFor=async(room,frame)=>{
+          await page.waitForFunction(([room,frame])=>{
+            const el=document.querySelector(".gma-live");
+            const status=el.querySelector(".gma-live-status");
+            return el.dataset.state==="error" || (el.dataset.state==="ready" &&
+              status?.querySelector("strong")?.textContent===room &&
+              parseInt(status.querySelector("span")?.textContent,10)>=frame);
+          },[room,frame],{timeout:60_000});
+          const current=await state();
+          if (current.current!=="ready") assert.fail(await panel.locator(".gma-live-error").first().textContent({timeout:500}).catch(()=>current.line));
+          return panel.locator(".gma-live-status span").first().evaluate(el=>parseInt(el.textContent,10));
+        };
+        await canvas.click();
+        for (const step of arg("--play").split(",")) {
+          const [target,delay,key,hold]=step.split(":");
+          const room=target.replace(/^@/,"");
+          if (room!==target) {
+            await selectRoom(room);
+            await waitFor(room,0);
+            await canvas.click();
+          }
+          const frame=await waitFor(room,0);
+          const at=await waitFor(room,frame+Number(delay||0));
+          console.log("Play",room,at,key||"");
+          if (hold && key) {
+            await page.keyboard.down(key);
+            try {await waitFor(room,at+Number(hold));} finally {await page.keyboard.up(key);}
+          } else if (key) await page.keyboard.press(key);
+        }
+        if (arg("--screen")) await canvas.screenshot({path:arg("--screen")});
+        assert.deepEqual(problems,[]);
+      }
+      if (!arg("--play") && fs.existsSync(path.join(root,"rooms/rTitle/rTitle.yy")) && fs.existsSync(path.join(root,"objects/objTitleMenu/Step_0.gml"))) {
         await panel.locator(".gma-live-status strong").filter({hasText:"rTitle"}).waitFor();
         await canvas.click();
         await page.keyboard.press("Shift");
@@ -501,7 +667,7 @@ async function run(port) {
       if(!canvasOnly) {
         const shader="shaders/shProbe/shProbe.fsh";
         const green=defaultFragment.replace("v_vColour * texture2D(gm_BaseTexture, v_vTexcoord)","vec4(0.0,1.0,0.0,1.0)");
-        times.shader=await change(()=>put(shader,green));
+        times.shader=await change(()=>put(shader,"#extension GL_OES_standard_derivatives : enable\n#region Shader\n"+green+"\n#endregion\n"));
         assert.equal(await pixel(),"0,255,0");
         await change(()=>put(shader,"void main() { syntax error }"),true);
         assert.equal(await pixel(),"0,255,0");

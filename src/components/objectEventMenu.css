@@ -1,0 +1,27 @@
+.gm-object-event-menu {
+  position: fixed;
+  z-index: 10040;
+  display: grid;
+  padding: 4px;
+  min-width: 156px;
+  background: var(--ui-panel, #292929);
+  border: 1px solid var(--ui-border, #555);
+  border-radius: 6px;
+  box-shadow: 0 8px 22px #0006;
+}
+.gm-object-event-menu button {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 8px 12px;
+  background: transparent;
+  color: var(--ui-text, #eee);
+  font-size: 12px;
+  border: 0;
+  border-radius: 3px;
+  cursor: pointer;
+}
+.gm-object-event-menu button:is(:hover, :focus-visible) {
+  background: var(--ui-selected, #31483a);
+}
+.gm-object-event-menu button:first-child svg { color: var(--ui-danger, #e17373); }

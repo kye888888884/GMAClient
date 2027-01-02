@@ -1,9 +1,14 @@
 import { useAgentResource } from "../utils/agentChanges";
 import { resourceItems } from "../utils/resourceItems";
 import { DeferredInput } from "./DeferredInput";
+import CodeTextarea from "./CodeTextarea";
 import { useAutoSaveResource, beforeChange, flushWorkspace } from "../utils/useAutoSaveResource";
+import { checkExtensionAutoSave } from "../utils/extensionAutoSave";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Braces, Copy, FileCode2, FolderCode, PictureInPicture2, Plus, RefreshCw, Save, Trash2, Upload } from "lucide-react";
+import { Braces, Copy, FileCode2, FolderCode, Plus, RefreshCw, Trash2, Upload } from "lucide-react";
+import OpenFloatingButton from "../editor-shell/OpenFloatingButton";
+import CodeSaveControl from "./CodeSaveControl";
+import { useCodeEditorSettings } from "../utils/codeEditorSettings";
 import ResourceExplorerTree, { ResourceExplorerDialog, resourceNameError } from "./ResourceExplorerTree";
 import { createExplorerFolder, deleteExplorerFolder, explorerRequest, moveExplorerResource, readFolderContents } from "./resourceExplorerApi";
 import PanelResizeHandle from "./PanelResizeHandle";
@@ -121,6 +126,7 @@ export default function ExtensionsTab({ active }) {
   selectedNameRef.current = selectedName;
   codeRef.current = code;
 
+  const codeEditorSettings = useCodeEditorSettings();
   const dirty = Boolean(draft) && JSON.stringify(draft) !== savedSignature;
   const hasSelectedFile = Boolean(draft?.files?.some(entry => entry?.filename === selectedFileName));
   const codeDirty = Boolean(selectedFileName) && code !== savedCode;
@@ -236,22 +242,8 @@ export default function ExtensionsTab({ active }) {
     }
   }, [reload, savedSignature, showNotice]);
 
-  const { status: metadataStatus } = useAutoSaveResource({ resourceKey: draft ? selectedName : "", revision: draft, active, isDirty: dirty,
+  const { status: metadataStatus, flush: flushMetadata } = useAutoSaveResource({ resourceKey: draft ? selectedName : "", revision: draft, active, isDirty: dirty,
     save: saveDraft, onError: showNotice });
-
-  useEffect(() => {
-    const handleBeforeUnload = () => {
-      if (!dirty || !selectedNameRef.current || !draftRef.current) return;
-      void fetch(`/local/extensions/${encodeURIComponent(selectedNameRef.current)}`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(draftRef.current),
-        keepalive: true
-      }).catch(() => {});
-    };
-    window.addEventListener("beforeunload", handleBeforeUnload);
-    return () => window.removeEventListener("beforeunload", handleBeforeUnload);
-  }, [dirty]);
 
   useEffect(() => {
     if (!selectedName || !selectedFileName) {
@@ -282,36 +274,47 @@ export default function ExtensionsTab({ active }) {
     return () => { cancelled = true; };
   }, [selectedName, selectedFileName, hasSelectedFile, showNotice, agentRevision]);
 
+  const selectedFileNameRef = useRef(selectedFileName);
+  selectedFileNameRef.current = selectedFileName;
+  const savedCodeRef = useRef(savedCode);
+  savedCodeRef.current = savedCode;
+
   useEffect(() => subscribeFloatingCodeSaved(({ target, source }) => {
     if (source !== "floating" || target.kind !== "extension-file") return;
-    if (target.extensionName !== selectedNameRef.current || target.fileName !== selectedFileName) return;
-    if (codeRef.current !== savedCode) return;
-    fetch(`/local/extensions/${encodeURIComponent(target.extensionName)}/files/${encodeURIComponent(target.fileName)}/content`, { cache: "no-store" })
+    if (target.extensionName !== selectedNameRef.current || target.fileName !== selectedFileNameRef.current) return;
+    if (codeRef.current !== savedCodeRef.current) return;
+    const expectedExt = target.extensionName;
+    const expectedFile = target.fileName;
+    fetch(`/local/extensions/${encodeURIComponent(expectedExt)}/files/${encodeURIComponent(expectedFile)}/content`, { cache: "no-store" })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
-        if (data && selectedNameRef.current === target.extensionName) {
-          setCode(data.content || "");
-          setSavedCode(data.content || "");
-        }
+        if (!data || selectedNameRef.current !== expectedExt || selectedFileNameRef.current !== expectedFile) return;
+        if (codeRef.current !== savedCodeRef.current) return;
+        setCode(data.content || "");
+        setSavedCode(data.content || "");
       })
       .catch(() => {});
-  }), [selectedFileName, savedCode]);
+  }), []);
 
   const saveCode = useCallback(async (silent = true) => {
-    if (!selectedNameRef.current || !selectedFileName || codeRef.current === savedCode) return;
+    const targetExt = selectedNameRef.current;
+    const targetFile = selectedFileName;
+    if (!targetExt || !targetFile || codeRef.current === savedCode) return;
     const content = codeRef.current;
     setCodeSaving(true);
     try {
-      const response = await fetch(`/local/extensions/${encodeURIComponent(selectedNameRef.current)}/files/${encodeURIComponent(selectedFileName)}/content`, {
+      const response = await fetch(`/local/extensions/${encodeURIComponent(targetExt)}/files/${encodeURIComponent(targetFile)}/content`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ content })
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "파일을 저장하지 못했습니다.");
-      setSavedCode(content);
-      publishFloatingCodeSaved({ kind: "extension-file", extensionName: selectedNameRef.current, fileName: selectedFileName }, "docked");
-      if (!silent) showNotice(`"${selectedFileName}"을(를) 저장했습니다.`);
+      if (selectedNameRef.current === targetExt && selectedFileNameRef.current === targetFile) {
+        setSavedCode(content);
+      }
+      publishFloatingCodeSaved({ kind: "extension-file", extensionName: targetExt, fileName: targetFile }, "docked");
+      if (!silent) showNotice(`"${targetFile}"을(를) 저장했습니다.`);
     } catch (error) {
       if (!silent) showNotice(error.message);
       throw error;
@@ -320,22 +323,13 @@ export default function ExtensionsTab({ active }) {
     }
   }, [savedCode, selectedFileName, showNotice]);
 
-  useAutoSaveResource({ resourceKey: selectedFileName ? selectedName + "/" + selectedFileName : "",
-    revision: code, active, isDirty: codeDirty, save: saveCode, onError: showNotice });
-
-  useEffect(() => {
-    const handleBeforeUnload = () => {
-      if (!codeDirty || !selectedNameRef.current || !selectedFileName) return;
-      void fetch(`/local/extensions/${encodeURIComponent(selectedNameRef.current)}/files/${encodeURIComponent(selectedFileName)}/content`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ content: codeRef.current }),
-        keepalive: true
-      }).catch(() => {});
-    };
-    window.addEventListener("beforeunload", handleBeforeUnload);
-    return () => window.removeEventListener("beforeunload", handleBeforeUnload);
-  }, [codeDirty, selectedFileName]);
+  const { status: codeStatus, flush: flushCode, blocked } = useAutoSaveResource({
+    enabled: codeEditorSettings.autoSave,
+    intervalSec: codeEditorSettings.autoSaveIntervalSec,
+    resourceKey: selectedFileName ? selectedName + "/" + selectedFileName : "",
+    checkAutoSave: signal => checkExtensionAutoSave(`extensions/${selectedName}/${selectedFileName}`, code, signal),
+    revision: code, active, isDirty: codeDirty, save: saveCode, onError: showNotice
+  });
 
   const updateDraft = (key, value) => {
     setDraft((current) => current ? { ...current, [key]: value } : current);
@@ -666,7 +660,7 @@ export default function ExtensionsTab({ active }) {
               </label>
             )}
             <label className="grid gap-1 text-[10px] text-[#AFAFAF]">Code Injection
-              <textarea className="min-h-[58px] resize-y rounded-[3px] border border-[#424242] bg-[#202020] px-2 py-1 text-[11px] text-[#E6E6E6]" value={props.codeInjection ?? props.code_injection ?? ""} onChange={(event) => updateProp("codeInjection", event.target.value)} />
+              <CodeTextarea className="min-h-[58px] resize-y rounded-[3px] border border-[#424242] bg-[#202020] px-2 py-1 text-[#E6E6E6]" value={props.codeInjection ?? props.code_injection ?? ""} onChange={(event) => updateProp("codeInjection", event.target.value)} />
             </label>
             {(key === "ios" || key === "mac") && (
               <label className="grid gap-1 text-[10px] text-[#AFAFAF]">Frameworks
@@ -812,7 +806,7 @@ export default function ExtensionsTab({ active }) {
             defaultWidth={360}
             minWidth={260}
             maxWidth={520}
-            direction="right"
+            direction="left"
             label="익스텐션 속성 인스펙터 너비 조절"
             onWidthChange={changePropertiesWidth}
             onResizeEnd={() => window.dispatchEvent(new CustomEvent("gm-code-editor-resize"))}
@@ -859,20 +853,30 @@ export default function ExtensionsTab({ active }) {
                     <button type="button" className={`h-7 rounded-[3px] px-2 text-[10px] ${fileTab === "constants" ? "bg-[#3A3A3A] text-[#EFEFEF]" : "text-[#AFAFAF] hover:bg-[#303030]"}`} onClick={() => setFileTab("constants")}>Constants</button>
                     {isCodeFile && <button type="button" className={`h-7 rounded-[3px] px-2 text-[10px] ${fileTab === "code" ? "bg-[#3A3A3A] text-[#EFEFEF]" : "text-[#AFAFAF] hover:bg-[#303030]"}`} onClick={() => setFileTab("code")}>코드 편집</button>}
                     {isCodeFile && (
-                      <button
-                        type="button"
-                        className="secondary-button !h-7 !min-h-7 !px-2 text-[9px]"
-                        title="플로팅 창으로 띄우기"
+                      <OpenFloatingButton codeOnly title="익스텐션 코드를 플로팅 창으로 띄우기"
                         onClick={async () => {
                           if (!await flushWorkspace()) return;
                           openFloatingCodeWindow({ kind: "extension-file", extensionName: selectedName, fileName: selectedFileName });
-                        }}
-                      >
-                        <PictureInPicture2 size={11} /> 플로팅
-                      </button>
+                        }}/>
                     )}
-                    <span className="ml-auto text-[9px] text-[#777]">{metadataStatus === "error" ? "저장 실패" : metadataStatus === "saving" ? "메타데이터 저장 중" : dirty ? "미저장" : "저장됨"} · {codeDirty ? "코드 미저장" : "코드 저장됨"}</span>
-                    <button type="button" className="primary-button !h-7 !min-h-7 !px-2 text-[9px]" onClick={() => { void flushWorkspace(); }} title="Ctrl+S"><Save size={11} /> 저장</button>
+                    <span className="ml-auto text-[9px] text-[#777]">
+                      {metadataStatus === "error" ? (
+                        <button type="button" onClick={() => { void flushMetadata(); }} className="text-[#FF9C9C] underline">메타데이터 저장 실패 · 재시도</button>
+                      ) : metadataStatus === "saving" ? "메타데이터 저장 중..." : dirty ? "메타데이터 수정됨" : "메타데이터 저장됨"}
+                    </span>
+                    {fileTab === "code" && isCodeFile && (
+                      <CodeSaveControl
+                        compact
+                        autoSave={codeEditorSettings.autoSave}
+                        autoSaveIntervalSec={codeEditorSettings.autoSaveIntervalSec}
+                        dirty={codeDirty}
+                        saving={codeSaving}
+                        status={codeStatus}
+                        blocked={blocked}
+                        saveLabel="저장 (Ctrl+S)"
+                        onSave={() => { void flushCode("manual"); }}
+                      />
+                    )}
                   </header>
 
                   {fileTab === "properties" && (
@@ -960,7 +964,7 @@ export default function ExtensionsTab({ active }) {
                         fileName={selectedFileName}
                         relativePath={`extensions/${selectedName}/${selectedFileName}`}
                         onChange={setCode}
-                        onSave={() => { void flushWorkspace(); }}
+                        onSave={() => { void flushWorkspace("manual"); }}
                       />
                     </div>
                   )}

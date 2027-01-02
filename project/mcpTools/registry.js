@@ -48,7 +48,7 @@ function checkArgs(value, depth = 0) {
 
 // The write set is derived exclusively on the server, after schema validation.
 // An inspect/update tool can choose a read-only invocation by returning no targets.
-export function tool(name, description, shape, targets, run) {
+export function tool(name, description, shape, targets, run, prepare = null) {
   const schema = z.strictObject(shape);
   const { $schema, ...inputSchema } = z.toJSONSchema(schema, { target: "draft-7" });
   return {
@@ -57,11 +57,13 @@ export function tool(name, description, shape, targets, run) {
       checkArgs(input);
       const args = schema.parse(input);
       ctx.signal?.throwIfAborted();
-      const paths = targets?.(args, ctx);
-      if (!paths) return run(ctx, args);
+      const prepared = typeof prepare === "function" ? await prepare(ctx, args) : undefined;
+      ctx.signal?.throwIfAborted();
+      const paths = targets?.(args, ctx, prepared);
+      if (!paths) return run(ctx, args, prepared);
       if (!paths.length) throw new Error("변경 대상이 없습니다.");
       project(ctx);
-      return ctx.tx.write(paths.map(safeRelative), () => run(ctx, args));
+      return ctx.tx.write(paths.map(safeRelative), () => run(ctx, args, prepared));
     }
   };
 }

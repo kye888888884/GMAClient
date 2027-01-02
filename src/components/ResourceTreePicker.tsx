@@ -1,7 +1,9 @@
 import { useTabEffect } from "../utils/tabActivity";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { FloatingEditorRoot } from "../utils/useAutoSaveResource";
+import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Box, ChevronDown, ChevronRight, Folder, Layers, Search, X } from "lucide-react";
+import ModelPreviewThumb from "./models3d/ModelPreviewThumb";
 
 type PickerItem = {
   name: string;
@@ -10,6 +12,7 @@ type PickerItem = {
   hasPreview?: boolean;
   mtime?: number;
   spriteName?: string | null;
+  model?: unknown;
 };
 
 type FolderNode<T extends PickerItem> = {
@@ -20,7 +23,7 @@ type FolderNode<T extends PickerItem> = {
 };
 
 type ResourceTreePickerProps<T extends PickerItem> = {
-  kind: "sprite" | "object" | "room";
+  kind: "sprite" | "object" | "model3d" | "room";
   items: T[];
   folders?: Array<string | { folderPath: string }>;
   selectedName?: string | null;
@@ -31,6 +34,7 @@ type ResourceTreePickerProps<T extends PickerItem> = {
   onOpenChange?: (open: boolean) => void;
   placeholder?: string;
   excludedNames?: string[];
+  upAxis?: string;
   onChange: (name: string | null) => void;
 };
 
@@ -139,8 +143,10 @@ export default function ResourceTreePicker<T extends PickerItem>({
   onOpenChange,
   placeholder,
   excludedNames = [],
+  upAxis = "+Z",
   onChange
 }: ResourceTreePickerProps<T>) {
+  const portal = useContext(FloatingEditorRoot);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -193,7 +199,7 @@ export default function ResourceTreePicker<T extends PickerItem>({
     window.addEventListener("resize", updatePosition);
     window.addEventListener("scroll", updatePosition, true);
     document.addEventListener("mousedown", handlePointerDown);
-    document.addEventListener("keydown", handleKeyDown);
+    if (!portal) document.addEventListener("keydown", handleKeyDown);
     return () => {
       window.removeEventListener("resize", updatePosition);
       window.removeEventListener("scroll", updatePosition, true);
@@ -293,6 +299,9 @@ export default function ResourceTreePicker<T extends PickerItem>({
                     <ObjectPickerThumbnail item={item} />
                   )}
                   {kind === "room" && <Layers size={15} className="shrink-0 text-[#91D5B0]" />}
+                  {kind === "model3d" && (
+                    <ModelPreviewThumb name={item.name} model={item.model} upAxis={upAxis} size={24} />
+                  )}
                   <span className="min-w-0 truncate">{item.name}</span>
                   {isSelected && <ChevronRight size={12} className="ml-auto shrink-0 text-[#75D69C]" />}
                 </button>
@@ -350,13 +359,16 @@ export default function ResourceTreePicker<T extends PickerItem>({
             <ObjectPickerThumbnail item={selectedItem} />
           )}
           {kind === "room" && <Layers size={15} className="shrink-0 text-[#91D5B0]" />}
+          {kind === "model3d" && selectedItem && (
+            <ModelPreviewThumb name={selectedItem.name} model={selectedItem.model} upAxis={upAxis} size={20} />
+          )}
           <span className="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap">{triggerName}</span>
         </span>
         <ChevronDown size={13} className="shrink-0 text-[#9E9E9E]" />
       </button>
 
       {open && createPortal(
-        <div
+        <div onKeyDown={event => { if (portal && event.key === "Escape") { event.stopPropagation(); setOpen(false); triggerRef.current?.focus(); } }}
           ref={panelRef}
           role="listbox"
           aria-label={ariaLabel}
@@ -417,7 +429,7 @@ export default function ResourceTreePicker<T extends PickerItem>({
             )}
           </div>
         </div>,
-        document.body
+        portal?.current ?? document.body
       )}
     </>
   );

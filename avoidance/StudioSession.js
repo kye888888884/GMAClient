@@ -1,4 +1,4 @@
-import { initialProject, withProjectInfo } from "./nativeProject.js";
+import { initialProject, studioEventMoves, withProjectInfo } from "./nativeProject.js";
 import { documentOf, diff, merge, same, sources } from "../project/studioDocument.js";
 import { sharedSource } from "./sharedSource.js";
 import { patchCode, WorkspaceAssets } from "../src/live/WorkspaceAssets.js";
@@ -83,7 +83,7 @@ export class StudioSession {
   apply(data, resources) {
     const remote = fromDisk(this.name,data);
     let next = remote;
-    if (this.base) {
+    if (this.base && (data.order.includes(this.current().gml.room) || this.dirty())) {
       const current = this.current();
       const [base,local,fresh] = [this.base,current,remote].map(p=>documentOf(p.gml));
       const timelineChanged = !same(settingsOf(current),settingsOf(this.base));
@@ -119,6 +119,7 @@ export class StudioSession {
     if (!this.dirty()) return true;
     const snapshot = this.current();
     const changes = diff(documentOf(this.base.gml),documentOf(snapshot.gml));
+    if (changes.structure) changes.structure.eventMoves = studioEventMoves(this.base.gml, snapshot.gml);
     const after = settingsOf(snapshot);
     if (!same(after,settingsOf(this.base))) changes.settings = {before:this.settings,after};
     this.saving = true;

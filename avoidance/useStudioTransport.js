@@ -262,7 +262,7 @@ export function useStudioTransport({provider,project,projectRef,setProject,reset
     const current = projectRef.current
     const {code} = liveDraft(current,provider)
     lastDraft.current = {project:current,code}
-    engine.current.setCode(code,true)
+    live.current.restartWithCode(code)
     play()
   }
   const toggleInput = () => {
@@ -298,11 +298,12 @@ export function useStudioTransport({provider,project,projectRef,setProject,reset
       const {code} = draft
       if (!resources && before.seed === code.seed && before.bpm === code.bpm && before.offset === code.offset &&
           JSON.stringify(before.roomTempos) === JSON.stringify(code.roomTempos) &&
+          JSON.stringify(before.studioTimelines) === JSON.stringify(code.studioTimelines) &&
           (project.gml === current.gml || JSON.stringify(before.project) === JSON.stringify(code.project))) return
       lastDraft.current = {project:current,code}
       live.current.apply(draft,resources ? null : [])
     }
-    if (typing) codeTimer.current = setTimeout(apply,180)
+    if (typing) codeTimer.current = setTimeout(apply,playingRef.current ? 180 : 70)
     else apply()
   }, [pause,resetSelection,provider,live])
   return {gmlStatus,gameInput,toggleInput,activeRoom,enabled,roomStart,activeRoomRef,playing,playingRef,

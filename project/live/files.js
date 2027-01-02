@@ -7,6 +7,9 @@ export function problem(message, status = 422) {
 }
 
 const MiB = 1024 ** 2;
+// A public model token only selects an entry already in IncludedFiles.
+export const isIncludedModel = key => typeof key==="string" &&
+  /^[\p{L}\d_-]{1,64}\/[\p{L}\d_-][\p{L}\d_ -]{0,79}\.(?:smf|obj)$/iu.test(key);
 const decoder = new TextDecoder("utf-8", { fatal: true });
 export const canonical = key => process.platform === "win32" ? key.toLowerCase() : key;
 const stamp = stat => stat ? [stat.dev,stat.ino,stat.size,stat.mtimeMs,stat.ctimeMs].join("/") : "-";

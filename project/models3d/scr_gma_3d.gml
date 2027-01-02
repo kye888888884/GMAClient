@@ -1,4 +1,4 @@
-/// @gma_runtime_version 5
+/// @gma_runtime_version 6
 #macro GMA_Z_UP true
 /// GMVB v1. Z-up: XY floor, -Y front. Legacy: XZ floor, -Z front. Angles in degrees.
 function gma_3d_get_vertex_format() {
@@ -110,6 +110,14 @@ function __gma_3d_label(_buf, _size) {
     }
 }
 
+// Standard Scale -> Rotate -> Translate matrix (avoids matrix_build world-axis shear).
+function gma_3d_matrix_build(_x, _y, _z, _rx = 0, _ry = 0, _rz = 0, _sx = 1, _sy = 1, _sz = 1) {
+    return matrix_multiply(
+        matrix_build(0, 0, 0, 0, 0, 0, _sx, _sy, _sz),
+        matrix_build(_x, _y, _z, _rx, _ry, _rz, 1, 1, 1)
+    );
+}
+
 function GmaModel(_name = "") constructor {
     name = _name;
     collisionTris = undefined;
@@ -193,7 +201,7 @@ function GmaModel(_name = "") constructor {
         var _world = matrix_get(matrix_world);
         var _tile = gpu_get_tex_repeat();
         try {
-            matrix_set(matrix_world, matrix_build(_x, _y, _z, _rx, _ry, _rz, _sx, _sy, _sz));
+            matrix_set(matrix_world, gma_3d_matrix_build(_x, _y, _z, _rx, _ry, _rz, _sx, _sy, _sz));
             for (var _i = 0; _i < array_length(submeshes); ++_i) {
                 var _sm = submeshes[_i];
                 gpu_set_tex_repeat(_sm.texRepeat);

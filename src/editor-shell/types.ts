@@ -37,6 +37,6 @@ export interface ResourceEditorDescriptor {
 
 export function tabKey({ type, name, subTarget }: ResourceRef) {
   // A frame, emitter, event or moment belongs to its resource's single document.
-  if (type === "object" || type === "timeline" || type === "sprite" || type === "particle") return type + ":" + name;
+  if (type === "object" || type === "timeline" || type === "sprite" || type === "particle" || type === "room") return type + ":" + name;
   return [type, name, ...(subTarget ? [subTarget] : [])].join(":");
 }

@@ -66,8 +66,8 @@ export async function finishLogin() {
     saved = await sealSession(sessionKey, data.token, data.expiresAt);
     localStorage.setItem(sessionKey, saved);
   } catch {
-    localStorage.removeItem(sessionKey);
-    sessionStorage.setItem(tokenKey, data.token);
+    try { localStorage.removeItem(sessionKey); } catch {}
+    try { sessionStorage.setItem(tokenKey, data.token); } catch {}
     saved = null;
   }
   activate(data, saved);

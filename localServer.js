@@ -1,5 +1,7 @@
-import { registerStudio, checkSource } from "./project/studio.js";
 import { registerWorkspace, registerMetadata } from "./project/workspace.js";
+import { registerStudio, checkSource } from "./project/studio.js";
+import { registerLiveProject } from "./project/live/routes.js";
+import { studioExplorerMiddleware } from "./project/studioExplorer.js";
 import { emptyRoom } from "./project/projectTemplate.js";
 import { cachePath, gamePlanPath, writeJsonAtomic } from "./project/projectCache.js";
 import { chatWindow } from "./project/agentContext.js";
@@ -18,20 +20,43 @@ import { randomUUID } from "node:crypto";
 import { deflateSync } from "node:zlib";
 import multer from "multer";
 import { PNG } from "pngjs";
-import { registerLiveProject } from "./project/live/routes.js";
+import { resourceSync } from "./project/resourceSync.js";
 import { chokidar, startProjectWatcher } from "./project/syncManager.js";
 import { ProjectManager } from "./project/projectManager.js";
-import { createBackup } from "./project/backupManager.js";
+import { createBackup, pruneBackups } from "./project/backupManager.js";
+import {
+  writeFileAtomicSync,
+  writeTextAtomicSync,
+  writeJsonAtomicSync,
+  renameWithRetrySync,
+  renameWithRetry,
+  rmWithRetrySync,
+  registerSelfWriteObserver
+} from "./project/atomicFs.js";
+import { createProjectLocks } from "./project/projectLock.js";
+import { killProcessTree, killProcessTreeFireAndForget } from "./project/processKill.js";
 import { registerModels3d } from "./project/models3d/routes.js";
+import { convertObjectTo3d, extractObject3dMeta, updateObject3dModel } from "./project/models3d/object3d.js";
 import { registerRoom3d } from "./project/room3d.js";
 import { registerTextureGroups } from "./project/textureGroups.js";
+import { registerPackageManager } from "./project/packages/routes.js";
+import {
+  buildWindowsPackageArgs,
+  defaultWindowsBuildDir,
+  detectVisualStudioDevCmds,
+  listWindowsBuildArtifacts,
+  resolveArtifactInBuildDir,
+  resolveWindowsBuildOptions,
+  revealBuildFile
+} from "./project/windowsBuild.js";
 import { registerObjectVariables } from "./project/objectVariables.js";
 import {
   GmCliBridge,
   findJsonArrayBounds,
   insertJsonArrayItem,
   resolveObjectEventSpec,
-  buildMissingRoomToolResult
+  buildMissingRoomToolResult,
+  shouldFallbackFromDirectIgor
 } from "./project/gmCliBridge.js";
 import { registerAgent } from "./project/projectAgent.js";
 import { sharedControllers } from "./project/mcpTools/crud.js";
@@ -81,6 +106,7 @@ dotenv.config({ path: path.join(__dirname, ".env"), quiet: true });
 // Replacing the router also isolates outstanding asynchronous reads.
 function createProjectContext(project, broadcast, workspaceId, notifyEditors, studioOpen) {
 const app = express.Router();
+const projectLocks = createProjectLocks();
 const projectRoot = project.rootPath;
 const manager = new ProjectManager(projectRoot, project.yypPath);
 manager.initialize();
@@ -252,35 +278,44 @@ function decodeOpenTypeName(buffer, platformId, encodingId, languageId, offset, 
 }
 
 function parseOpenTypeNames(filePath) {
+  let fd = null;
   try {
-    const buffer = fs.readFileSync(filePath);
-    if (buffer.length < 12) return {};
-    const signature = buffer.readUInt32BE(0);
+    fd = fs.openSync(filePath, "r");
+    const stat = fs.fstatSync(fd);
+    if (stat.size < 12) return {};
+    const header = Buffer.allocUnsafe(12);
+    if (fs.readSync(fd, header, 0, 12, 0) < 12) return {};
+    const signature = header.readUInt32BE(0);
     if (signature !== 0x00010000 && signature !== 0x4F54544F && signature !== 0x74727565) {
       return {};
     }
-    const numTables = readUint16BigEndian(buffer, 4);
+    const numTables = readUint16BigEndian(header, 4);
     if (!Number.isInteger(numTables) || numTables < 1 || numTables > 100) return {};
+
+    const dirBytes = numTables * 16;
+    if (12 + dirBytes > stat.size) return {};
+    const dirBuffer = Buffer.allocUnsafe(dirBytes);
+    if (fs.readSync(fd, dirBuffer, 0, dirBytes, 12) < dirBytes) return {};
 
     let nameTableOffset = null;
     let nameTableLength = null;
     for (let index = 0; index < numTables; index++) {
-      const recordOffset = 12 + index * 16;
-      if (recordOffset + 16 > buffer.length) break;
-      const tag = buffer.subarray(recordOffset, recordOffset + 4).toString("ascii");
+      const recordOffset = index * 16;
+      const tag = dirBuffer.subarray(recordOffset, recordOffset + 4).toString("ascii");
       if (tag === "name") {
-        nameTableOffset = readUint32BigEndian(buffer, recordOffset + 8);
-        nameTableLength = readUint32BigEndian(buffer, recordOffset + 12);
+        nameTableOffset = readUint32BigEndian(dirBuffer, recordOffset + 8);
+        nameTableLength = readUint32BigEndian(dirBuffer, recordOffset + 12);
         break;
       }
     }
     if (!Number.isInteger(nameTableOffset) || !Number.isInteger(nameTableLength) ||
-      nameTableOffset < 0 || nameTableOffset + nameTableLength > buffer.length) {
+      nameTableOffset < 0 || nameTableLength < 6 || nameTableLength > 512 * 1024 ||
+      nameTableOffset + nameTableLength > stat.size) {
       return {};
     }
 
-    const nameBuffer = buffer.subarray(nameTableOffset, nameTableOffset + nameTableLength);
-    if (nameBuffer.length < 6) return {};
+    const nameBuffer = Buffer.allocUnsafe(nameTableLength);
+    if (fs.readSync(fd, nameBuffer, 0, nameTableLength, nameTableOffset) < nameTableLength) return {};
     const count = readUint16BigEndian(nameBuffer, 2);
     const stringOffset = readUint16BigEndian(nameBuffer, 4);
     if (!Number.isInteger(count) || !Number.isInteger(stringOffset) || count > 500) return {};
@@ -323,6 +358,10 @@ function parseOpenTypeNames(filePath) {
     };
   } catch {
     return {};
+  } finally {
+    if (fd !== null) {
+      try { fs.closeSync(fd); } catch {}
+    }
   }
 }
 
@@ -415,35 +454,6 @@ function getSystemFileFonts(refresh = false) {
       || a.fileName.localeCompare(b.fileName, undefined, { numeric: true, sensitivity: "base" });
   });
   systemFileFontCache = output;
-  for (const item of output) {
-    const directories = getSystemFileFontDirectories();
-    for (const { dir } of directories) {
-      if (!fs.existsSync(dir)) continue;
-      let found = null;
-      const walk = (root, depth = 0) => {
-        if (found || depth > 8 || !fs.existsSync(root)) return;
-        let entries = [];
-        try { entries = fs.readdirSync(root, { withFileTypes: true }); } catch { return; }
-        for (const entry of entries) {
-          if (entry.isSymbolicLink()) continue;
-          const candidate = path.join(root, entry.name);
-          if (entry.isDirectory()) walk(candidate, depth + 1);
-          if (entry.isFile() && path.basename(candidate) === item.fileName) {
-            const key = path.resolve(candidate).toLocaleLowerCase();
-            if (createHash("sha256").update(key).digest("hex").slice(0, 24) === item.id) {
-              found = path.resolve(candidate);
-              return;
-            }
-          }
-        }
-      };
-      walk(dir);
-      if (found) {
-        systemFileFontWhitelist.set(item.id, found);
-        break;
-      }
-    }
-  }
   return [...output];
 }
 
@@ -701,7 +711,7 @@ function createScriptMetadata(name) {
     `  "resourceVersion":"${resourceVersion}",`,
     "}"
   ].join("\n");
-  fs.writeFileSync(yyPath, yy, "utf8");
+  writeGmYyText(yyPath, yy);
 
   if (yypPath) addYypResource(yypPath, name);
 }
@@ -873,12 +883,23 @@ function appendWorkLog(entry) {
 
 let gameProcess = null;
 let gameRunTimer = null;
+let gameStopPromise = null;
 let gameLastExitCode = null;
 let gameLogs = [];
 let lastGameLogLine = null;
 let gameLastError = null;
 let cleanInProgress = false;
 const MAX_GAME_LOG_LINES = 5000;
+
+const GAME_ERROR_LINE_RE = /compile\s+errors?|compilation\s+failed|\b(?:fatal|failed|exception)\b|push\s*::|at gml_/i;
+const ZERO_ERROR_ONLY_RE = /\b0\s+error(?:\(s\)|s)?\b/i;
+
+function isGameErrorLogLine(text) {
+  const line = String(text || "");
+  if (GAME_ERROR_LINE_RE.test(line)) return true;
+  if (/\berror\b/i.test(line) && !ZERO_ERROR_ONLY_RE.test(line)) return true;
+  return false;
+}
 
 function stripAnsi(text) {
   return String(text)
@@ -928,21 +949,34 @@ function parseGameMakerLastError(exitCode) {
   };
 }
 
+let gameLogBroadcastTimer = null;
+function scheduleGameLogBroadcast() {
+  if (disposed || gameLogBroadcastTimer) return;
+  gameLogBroadcastTimer = setTimeout(() => {
+    gameLogBroadcastTimer = null;
+    if (disposed) return;
+    broadcast({
+      gameStatus: getGameStatus(),
+      gameLogs: gameLogs.slice(-500)
+    });
+  }, 120);
+}
+
 function appendGameLog(stream, text) {
+  let added = false;
   for (const rawLine of stripAnsi(text).replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n")) {
     const line = rawLine.trim();
     if (!line) continue;
     if (line === lastGameLogLine) continue;
     lastGameLogLine = line;
     gameLogs.push(`[${new Date().toISOString()}] [${stream}] ${line}`);
+    added = true;
   }
+  if (!added) return;
   if (gameLogs.length > MAX_GAME_LOG_LINES) {
     gameLogs = gameLogs.slice(-MAX_GAME_LOG_LINES);
   }
-  broadcast({
-    gameStatus: getGameStatus(),
-    gameLogs: gameLogs.slice(-500)
-  });
+  scheduleGameLogBroadcast();
 }
 
 function createGameOutputBuffer(stream) {
@@ -972,27 +1006,55 @@ function createGameOutputBuffer(stream) {
 }
 
 let gameStatus = "idle";
+let activeBuildMode = null; // "run" | "package" | null
+let gameStarting = false;
+let playtestInProgress = false;
+let activePlaytestStop = null;
+let windowsBuildState = {
+  active: false,
+  runtime: "vm",
+  packageType: "zip",
+  config: "Default",
+  outputPath: "",
+  outputDir: "",
+  fileName: "",
+  startedAt: null,
+  finishedAt: null,
+  lastExitCode: null,
+  lastOutputFile: "",
+  lastOutputSize: 0,
+  error: null
+};
+const allowedBuildArtifacts = new Map(); // normalizedPath -> absolutePath
 
 function getGameStatus() {
   return {
     status: gameStatus,
+    mode: activeBuildMode,
     available: Boolean(gmCli.yypPath),
     running: Boolean(gameProcess && gameProcess.exitCode === null),
     cleaning: cleanInProgress,
     lastExitCode: gameLastExitCode,
     lastError: gameLastError,
-    pid: gameProcess?.pid || null
+    pid: gameProcess?.pid || null,
+    windowsBuild: windowsBuildState
   };
 }
 
 function setGameStatus(status) {
   gameStatus = status;
+  if (gameLogBroadcastTimer) {
+    clearTimeout(gameLogBroadcastTimer);
+    gameLogBroadcastTimer = null;
+  }
   broadcast({ gameStatus: getGameStatus(), gameLogs: gameLogs.slice(-500) });
 }
 
 async function performClean() {
-  if (gameProcess && gameProcess.exitCode === null) {
-    const error = new Error("실행 중인 게임을 먼저 종료해 주세요.");
+  if (gameStarting || playtestInProgress || (gameProcess && gameProcess.exitCode === null)) {
+    const error = new Error(playtestInProgress
+      ? "플레이 검사가 진행 중입니다. 잠시 후 다시 시도해 주세요."
+      : "실행 중인 게임 또는 빌드를 먼저 종료해 주세요.");
     error.statusCode = 409;
     throw error;
   }
@@ -1029,8 +1091,76 @@ const controllers = sharedControllers(app);
 app.put("/local/sprites/:name/frames", express.json({ limit: "96mb" }));
 app.use(express.json({ limit: "20mb" }));
 
+// Serialize project writes and chat history mutations per project context so
+// concurrent auto-saves, manual saves, package imports, and agent steps never
+// interleave read-modify-write sequences on .yyp/.resource_order/.yy files.
+// Placed after express.json() so request bodies finish parsing before queueing,
+// and tracks pre-lock disconnects so aborted queued requests never deadlock.
+function runWithHttpLock(lock, req, res, next) {
+  let closedBeforeLock = false;
+  const markClosed = () => { closedBeforeLock = true; };
+  res.once("close", markClosed);
+  void lock.run(() => new Promise((resolve) => {
+    res.off("close", markClosed);
+    if (closedBeforeLock || res.writableEnded || res.closed || res.destroyed) {
+      resolve();
+      return;
+    }
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      res.off("finish", release);
+      res.off("close", release);
+      res.off("error", release);
+      resolve();
+    };
+    res.once("finish", release);
+    res.once("close", release);
+    res.once("error", release);
+    try {
+      next();
+    } catch (error) {
+      release();
+      next(error);
+    }
+  }));
+}
 
+app.use((req, res, next) => {
+  if (["GET", "HEAD", "OPTIONS"].includes(req.method)) return next();
+  const reqPath = req.path.toLowerCase();
+  if (reqPath.includes("/chat-sessions") || reqPath.includes("/chat-history")) {
+    runWithHttpLock(projectLocks.chat, req, res, next);
+    return;
+  }
+  const skipWriteLock =
+    /\/(?:agent\/(?:chat|compact|cancel|approval|context|shader-preview)|files\/read|gml\/|analyze-order|code\/inline-(?:suggest|fix)|ai-generate|ai\/(?:generate|suggest|elevenlabs)|command|game\/|build\/|packages\/(?:inspect|export|gmpm\/(?:catalog|detail|search|sources))|clean)/i.test(reqPath);
+  if (skipWriteLock) return next();
+  runWithHttpLock(projectLocks.write, req, res, next);
+});
+
+const resources = resourceSync({ root:projectRoot, safe:assertSafeProjectPath, publish:notifyEditors, lock:projectLocks.write });
+resources.registrations(manager.projectMap.resources);
+app.use(resources.middleware);
 registerMetadata(app, projectRoot);
+  const liveProject = registerLiveProject(app, { project, workspaceId, writeLock: projectLocks.write, notifyEditors, studioOpen,
+    roomInfo: () => manager.projectMap.roomMeta });
+const studio = registerStudio(app, project, workspaceId, (paths, settingsChanged) => {
+  if (settingsChanged) notifyEditors({kind:"studioSettings"});
+  if (!paths.length) return;
+  for (const file of paths) liveProject.change(path.join(projectRoot, file));
+  const structural = paths.some(p => /\.yyp?$/i.test(p));
+  if (structural) manager.initialize();
+  for (const file of paths) manager.updateFileCache(file);
+  const sources = paths.filter(p => /\.gml$/i.test(p));
+  if (structural || sources.length) invalidateGmlIndex(structural ? undefined : sources);
+  const agentChange = { id:randomUUID(), paths };
+  broadcast({ status:"synchronized", projectMap:manager.projectMap, recentlyModified:manager.recentlyModified, agentChange });
+  // The normal resource stream pauses in background tabs. Deliver every
+  // changed path on the always-connected workspace stream as well.
+  notifyEditors({kind:"studioSaved",agentChange});
+});
 const includedFilesRoot = path.resolve(projectRoot, "datafiles");
 const includedTextExtensions = new Set([
   ".txt", ".json", ".csv", ".ini", ".xml", ".md", ".markdown",
@@ -1170,7 +1300,7 @@ function queueIncludedWrite(handler) {
 
 const includedUpload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 96 * 1024 * 1024, files: 100 }
+  limits: { fileSize: 64 * 1024 * 1024, files: 50 }
 });
 
 registerModels3d(controllers.routes, {
@@ -1192,6 +1322,16 @@ registerTextureGroups(controllers.routes, {
       spriteMetadataCache.clear();
     }
     manager.initialize();
+  }
+});
+
+registerPackageManager(controllers.routes, {
+  projectRoot, requireProjectYyp, getProjectResourceOrderPath, assertSafeProjectPath, gmCli,
+  invalidateCaches() {
+    spriteMetadataCache.clear();
+    manager.initialize();
+    invalidateGmlProjectSymbols();
+    void gmlParserManager.refresh().catch(() => {});
   }
 });
 
@@ -1631,7 +1771,7 @@ function parseGmJson(text) {
 
 function updateYyNumericField(rawText, key, value) {
   const escapedKey = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const pattern = new RegExp(`("${escapedKey}"\\s*:\\s*)[-+]?(?:\\d+\\.\\d*|\\.\\d+|\\d+)`, "g");
+  const pattern = new RegExp(`("${escapedKey}"\\s*:\\s*)[-+]?(?:\\d+\\.\\d*|\\.\\d+|\\d+)(?:e[+-]?\\d+)?`, "i");
   let found = false;
   const updated = String(rawText).replace(pattern, (_match, prefix) => {
     found = true;
@@ -1674,6 +1814,52 @@ function parseSpriteMetadata(yyPath, includeImageVersion = true) {
   return { ...metadata, mtime: Math.max(stat.mtimeMs, image?.mtimeMs || 0) };
 }
 
+const SPRITE_TEXTURE_BOOL_KEYS = ["HTile", "VTile", "For3D", "preMultiplyAlpha", "edgeFiltering"];
+const TEXTURE_GROUP_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
+
+function normalizeSpriteTextureGroupId(value) {
+  if (value && typeof value === "object" && typeof value.name === "string" && value.name.trim()) {
+    const groupName = value.name.trim();
+    const groupPath = typeof value.path === "string" && value.path.trim()
+      ? value.path.trim()
+      : `texturegroups/${groupName}`;
+    return { name: groupName, path: groupPath };
+  }
+  return { name: "Default", path: "texturegroups/Default" };
+}
+
+function getProjectTextureGroupNames() {
+  try {
+    const yypPath = requireProjectYyp();
+    const parsed = parseGmJson(fs.readFileSync(yypPath, "utf8"));
+    const names = (Array.isArray(parsed.TextureGroups) ? parsed.TextureGroups : [])
+      .map((group) => typeof group?.name === "string" ? group.name.trim() : "")
+      .filter(Boolean);
+    return names.length ? [...new Set(names)] : ["Default"];
+  } catch {
+    return ["Default"];
+  }
+}
+
+function replaceSpriteBooleanField(rawText, key, value) {
+  const escapedKey = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const pattern = new RegExp(`"${escapedKey}"\\s*:\\s*(?:true|false)`);
+  if (pattern.test(rawText)) {
+    return gmCli.replaceYyScalarProperty(rawText, key, value);
+  }
+  return gmCli.replaceYyProperty(rawText, key, value ? "true" : "false");
+}
+
+function replaceSpriteTextureGroupId(rawText, groupName) {
+  const eol = rawText.includes("\r\n") ? "\r\n" : "\n";
+  const formatted = `{${eol}    "name":"${groupName}",${eol}    "path":"texturegroups/${groupName}",${eol}  }`;
+  const pattern = /"textureGroupId"\s*:\s*(?:null|\{[^{}]*\})/;
+  if (pattern.test(rawText)) {
+    return rawText.replace(pattern, `"textureGroupId":${formatted}`);
+  }
+  return gmCli.replaceYyProperty(rawText, "textureGroupId", formatted);
+}
+
 function cacheSpriteMetadata(yyPath, stat, raw) {
   const metadata = parseGmJson(raw);
   const folder = getSpriteFolder(metadata);
@@ -1689,7 +1875,12 @@ function cacheSpriteMetadata(yyPath, stat, raw) {
     width: Number(metadata.width || 0),
     height: Number(metadata.height || 0),
     frameCount: frameIds.length,
+    HTile: metadata.HTile === true,
+    VTile: metadata.VTile === true,
     For3D: metadata.For3D === true,
+    preMultiplyAlpha: metadata.preMultiplyAlpha === true,
+    edgeFiltering: metadata.edgeFiltering === true,
+    textureGroupId: normalizeSpriteTextureGroupId(metadata.textureGroupId),
     frameIds,
     playbackSpeed: Number(metadata.sequence?.playbackSpeed ?? 0),
     playbackSpeedType: Number(metadata.sequence?.playbackSpeedType ?? 0),
@@ -1753,6 +1944,7 @@ async function spriteListItem(item) {
     height: item.height,
     frameCount: item.frameCount,
     For3D: item.For3D,
+    textureGroupId: item.textureGroupId,
     playbackSpeed: item.playbackSpeed,
     playbackSpeedType: item.playbackSpeedType,
     collisionKind: item.collision.collisionKind,
@@ -1895,7 +2087,7 @@ function resolveResourceParentFolder(folderValue, defaultFolderPath) {
   }
 
   const virtualFolders = getProjectVirtualFolders();
-  if (!folderPath && defaultFolderPath) {
+  if (!folderPath && defaultFolderPath && !folderValue?.root) {
     const defaultFolder = virtualFolders.find((folder) => folder.folderPath === defaultFolderPath);
     if (defaultFolder) folderPath = defaultFolder.folderPath;
   }
@@ -1989,6 +2181,14 @@ const explorerResourceDirs = new Map([
   ["extension", "extensions"],
   ["room", "rooms"]
 ]);
+app.use(studioExplorerMiddleware({
+  projectRoot, dirs: explorerResourceDirs, entries: getRegisteredResourceEntries,
+  resolveDir: resolveExplorerResourceDir, safe: assertSafeProjectPath, projectFile: requireProjectYyp,
+  orderFile: getProjectResourceOrderPath, backup: withProjectBackup, roomMeta: name => roomMetaFile(name),
+  register: ref => gmCli.ensureResourceInYyp(ref),
+  refresh() { spriteMetadataCache.clear(); manager.initialize(); invalidateGmlIndex(); },
+  changed() { liveProject.change(requireProjectYyp()); }
+}));
 const projectResourceDirs = [
   "sprites", "shaders", "objects", "rooms", "scripts", "sounds", "fonts",
   "animcurves", "sequences", "paths", "tilesets", "notes", "extensions", "particles", "timelines"
@@ -2471,7 +2671,7 @@ function removeResourceRegistrations(resourcePaths) {
         matches(entry.roomId?.path)
       ).text;
     }
-    fs.writeFileSync(yypPath, updatedText, "utf8");
+    writeTextAtomicSync(yypPath, updatedText);
   }
 
   const resourceOrderPath = gmCli.findResourceOrderPath();
@@ -2480,7 +2680,7 @@ function removeResourceRegistrations(resourcePaths) {
     const removed = removeJsonArrayObjectsPreservingText(orderText, "ResourceOrderSettings", (entry) =>
       matches(entry.path)
     );
-    fs.writeFileSync(resourceOrderPath, removed.text, "utf8");
+    writeTextAtomicSync(resourceOrderPath, removed.text);
   }
 }
 
@@ -2665,14 +2865,14 @@ app.post("/local/folders/create", (req, res) => {
         "resourceVersion": template?.resourceVersion || "2.0"
       };
       const updatedYyp = insertJsonArrayItem(
-        fs.readFileSync(yypPath, "utf8"),
+        yyp.Folders === undefined ? yypText.replace("{", '{"Folders":[],') : yypText,
         "Folders",
         JSON.stringify(folderEntry).replace(/,?\}$/, "},"),
         [
           new RegExp(`"folderPath"\\s*:\\s*"${exactYyPath.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"`, "i")
         ]
       );
-      fs.writeFileSync(yypPath, updatedYyp, "utf8");
+      writeTextAtomicSync(yypPath, updatedYyp);
 
       initializeResourceOrder(resourceOrderPath, yyp);
       if (resourceOrderPath && fs.existsSync(resourceOrderPath)) {
@@ -2691,7 +2891,7 @@ app.post("/local/folders/create", (req, res) => {
             order: siblingOrders.length ? Math.max(...siblingOrders) + 1 : 0,
             path: exactYyPath
           });
-          fs.writeFileSync(resourceOrderPath, `${JSON.stringify(order, null, 2)}\n`, "utf8");
+          writeJsonAtomicSync(resourceOrderPath, order);
         }
       }
 
@@ -2714,7 +2914,8 @@ app.post("/local/folders/create", (req, res) => {
 
 app.post("/local/folders/delete", (req, res) => {
   try {
-    const resourceType = getRequestedExplorerResourceType(req.body?.resourceType);
+    const all = req.get("X-GMA-Studio-Explorer") === "1" && req.body?.resourceType === "all";
+    const resourceType = all ? "all" : getRequestedExplorerResourceType(req.body?.resourceType);
     const resourceDir = explorerResourceDirs.get(resourceType);
     const folderPath = normalizeVirtualFolderPath(req.body?.folderPath ?? "");
     if (!folderPath) {
@@ -2732,15 +2933,29 @@ app.post("/local/folders/delete", (req, res) => {
     const affectedEntries = getFolderResourceEntries().filter((entry) =>
       isEntryInFolder(entry, folderPath)
     );
-    const tabEntries = affectedEntries.filter((entry) => getResourceTypeFolder(entry.resourcePath) === resourceDir);
+    if (all && req.body.expectedCount !== affectedEntries.length) {
+      return res.status(409).json({ error: "폴더 내용이 변경되었습니다. 다시 확인해 주세요." });
+    }
+    const tabEntries = all ? affectedEntries : affectedEntries.filter((entry) => getResourceTypeFolder(entry.resourcePath) === resourceDir);
     const deletions = deleteContainedResources ? tabEntries : [];
     const deletedPaths = new Set(deletions.map((entry) => entry.resourcePath));
+    if (all && deletions.length) {
+      const registered = getRegisteredResourceEntries().map(entry => entry.resourcePath.replaceAll("\\", "/"));
+      if (deletions.some(entry => !registered.includes(entry.resourcePath))) {
+        return res.status(409).json({ error: "프로젝트에 등록되지 않은 파일이 포함되어 있습니다." });
+      }
+      if (!registered.some(file => file.startsWith("rooms/") && !deletedPaths.has(file))) {
+        return res.status(409).json({ error: "마지막 룸은 제거할 수 없습니다." });
+      }
+    }
     const dirsToDelete = deletions.flatMap(({ name, resourcePath }) => {
-      const directory = resolveExplorerResourceDir(resourceType, name);
+      const kind = all ? [...explorerResourceDirs].find(([, dir]) => dir === getResourceTypeFolder(resourcePath))?.[0] : resourceType;
+      const directory = resolveExplorerResourceDir(kind, name);
       if (path.resolve(projectRoot, resourcePath) !== path.join(directory, `${name}.yy`)) {
         throw Object.assign(new Error("Unexpected resource path"), { status: 400 });
       }
-      return resourceType === "sprite"
+      if (kind === "room") return [directory, roomMetaFile(name)];
+      return kind === "sprite"
         ? [directory, assertSafeProjectPath(cachePath(projectRoot, "sprite_layers", name))]
         : [directory];
     });
@@ -2764,7 +2979,7 @@ app.post("/local/folders/delete", (req, res) => {
           const entryFolderPath = normalizeVirtualFolderPath(entry.folderPath);
           return isFolderPathOrDescendant(entryFolderPath, folderPath);
         });
-        fs.writeFileSync(yypPath, removed.text, "utf8");
+        writeTextAtomicSync(yypPath, removed.text);
       }
 
       const resourceOrderPath = gmCli.findResourceOrderPath();
@@ -2773,10 +2988,10 @@ app.post("/local/folders/delete", (req, res) => {
         const removed = removeJsonArrayObjectsPreservingText(orderText, "FolderOrderSettings", (entry) =>
           isFolderPathOrDescendant(normalizeVirtualFolderPath(entry.path || entry.folderPath), folderPath)
         );
-        fs.writeFileSync(resourceOrderPath, removed.text, "utf8");
+        writeTextAtomicSync(resourceOrderPath, removed.text);
       }
 
-      for (const directory of dirsToDelete) fs.rmSync(directory, { recursive: true, force: true });
+      for (const directory of dirsToDelete) rmWithRetrySync(directory, { recursive: true, force: true });
       spriteMetadataCache.clear();
       manager.initialize();
       return {
@@ -2858,7 +3073,7 @@ app.post("/local/explorer/move", (req, res) => {
     const sourceFolder = virtualFolders.find((folder) => folder.folderPath === sourceFolderPath);
     if (!sourceFolder) return res.status(404).json({ error: "Source folder not found" });
 
-    const sourceName = sourceFolderPath.split("/").pop();
+    const sourceName = req.body?.newName === undefined ? sourceFolderPath.split("/").pop() : assertFolderName(req.body.newName);
     const targetBase = targetFolderPath ? `${targetFolderPath}/${sourceName}` : sourceName;
     if (targetBase === sourceFolderPath) {
       return res.json({ ok: true, moved: false, itemType, sourcePath, targetFolderPath, targetBase });
@@ -2898,7 +3113,7 @@ app.post("/local/explorer/move", (req, res) => {
           };
         });
         yypText = replaceJsonArrayText(yypText, "Folders", updatedFolders);
-        fs.writeFileSync(yypPath, yypText, "utf8");
+        writeTextAtomicSync(yypPath, yypText);
       }
 
       const resourceOrderPath = gmCli.findResourceOrderPath();
@@ -2918,7 +3133,7 @@ app.post("/local/explorer/move", (req, res) => {
               path: `folders/${nextFolderPath}.yy`
             };
           });
-          fs.writeFileSync(resourceOrderPath, `${JSON.stringify(order, null, 2)}\n`, "utf8");
+          writeJsonAtomicSync(resourceOrderPath, order);
         }
       }
 
@@ -3136,7 +3351,7 @@ function initializeResourceOrder(orderPath, yyp) {
     name: folder.name ?? folder["%Name"], order, path: folder.folderPath
   }));
   const ResourceOrderSettings = (yyp.resources ?? []).map(({ id }, order) => ({ ...id, order }));
-  fs.writeFileSync(orderPath, `${JSON.stringify({ FolderOrderSettings, ResourceOrderSettings }, null, 2)}\n`, { flag: "wx" });
+  writeJsonAtomicSync(orderPath, { FolderOrderSettings, ResourceOrderSettings });
 }
 
 function withProjectBackup(paths, mutate) {
@@ -3144,13 +3359,32 @@ function withProjectBackup(paths, mutate) {
   const orderPath = gmCli.findResourceOrderPath();
   const changedPaths = new Set([yypPath, orderPath, ...paths].filter(Boolean).map(assertSafeProjectPath));
   const backupRoot = backupProjectFiles(paths);
+  try { pruneBackups(projectRoot); } catch { /* Best-effort retention pruning. */ }
   try {
     return mutate(backupRoot);
   } catch (error) {
+    const rollbackErrors = [];
     for (const target of changedPaths) {
-      const backup = path.join(backupRoot, path.relative(projectRoot, target));
-      if (fs.existsSync(backup)) fs.cpSync(backup, target, { recursive: true, verbatimSymlinks: true, force: true });
-      else fs.rmSync(target, { recursive: true, force: true });
+      try {
+        const backup = path.join(backupRoot, path.relative(projectRoot, target));
+        const backupStat = fs.lstatSync(backup, { throwIfNoEntry: false });
+        if (backupStat?.isDirectory()) {
+          // Remove newly created files inside the directory before restoring snapshot.
+          if (fs.existsSync(target)) {
+            rmWithRetrySync(target, { recursive: true, force: true });
+          }
+          fs.cpSync(backup, target, { recursive: true, verbatimSymlinks: true, force: true });
+        } else if (backupStat?.isFile()) {
+          writeFileAtomicSync(target, fs.readFileSync(backup));
+        } else if (fs.existsSync(target)) {
+          rmWithRetrySync(target, { recursive: true, force: true });
+        }
+      } catch (rollbackErr) {
+        rollbackErrors.push(`${path.relative(projectRoot, target)}: ${rollbackErr?.message || rollbackErr}`);
+      }
+    }
+    if (rollbackErrors.length) {
+      error.rollbackErrors = rollbackErrors;
     }
     throw error;
   }
@@ -4243,27 +4477,49 @@ function loadFont(name) {
   return { directory, metadata: parseGmJson(fs.readFileSync(yyPath, "utf8")), yyPath };
 }
 
+function resolveFileStrictlyInsideDir(directory, fileName, allowedExtensions = null) {
+  if (typeof fileName !== "string") return null;
+  const base = path.basename(fileName.replace(/\\/g, "/"));
+  if (!base || base === "." || base === ".." || base.includes("\0")) return null;
+  if (allowedExtensions && !allowedExtensions.has(path.extname(base).toLocaleLowerCase())) return null;
+  let realDir;
+  try {
+    realDir = fs.realpathSync.native(directory);
+  } catch {
+    return null;
+  }
+  const candidate = path.resolve(realDir, base);
+  const rel = path.relative(realDir, candidate);
+  if (!rel || rel.startsWith("..") || path.isAbsolute(rel) || rel.includes(path.sep)) return null;
+  try {
+    assertSafeProjectPath(candidate);
+    const lstat = fs.lstatSync(candidate);
+    if (lstat.isSymbolicLink() || !lstat.isFile()) return null;
+    const realCandidate = fs.realpathSync.native(candidate);
+    const realRel = path.relative(realDir, realCandidate);
+    if (!realRel || realRel.startsWith("..") || path.isAbsolute(realRel) || realRel.includes(path.sep)) return null;
+    return realCandidate;
+  } catch {
+    return null;
+  }
+}
+
 function resolveFontFile(directory, metadata) {
   if (!fs.existsSync(directory)) return null;
   const declared = typeof metadata?.TTFName === "string" ? metadata.TTFName.trim() : "";
   const candidates = [];
   if (declared) {
-    candidates.push(declared.replace(/\\/g, "/").split("/").pop());
-    candidates.push(declared);
+    const base = declared.replace(/\\/g, "/").split("/").pop();
+    if (base) candidates.push(base);
   }
   for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
-    if (entry.isFile() && FONT_EXTENSIONS.has(path.extname(entry.name).toLocaleLowerCase())) {
+    if (entry.isFile() && !entry.isSymbolicLink() && FONT_EXTENSIONS.has(path.extname(entry.name).toLocaleLowerCase())) {
       candidates.push(entry.name);
     }
   }
   for (const fileName of [...new Set(candidates)]) {
-    const candidate = path.isAbsolute(fileName)
-      ? fileName
-      : path.join(directory, fileName);
-    if (fs.existsSync(candidate) && fs.statSync(candidate).isFile() &&
-      FONT_EXTENSIONS.has(path.extname(candidate).toLocaleLowerCase())) {
-      return candidate;
-    }
+    const safe = resolveFileStrictlyInsideDir(directory, fileName, FONT_EXTENSIONS);
+    if (safe) return safe;
   }
   return null;
 }
@@ -4361,18 +4617,20 @@ function resolveSoundAudioFile(directory, metadata) {
   const declared = typeof metadata?.soundFile === "string" ? metadata.soundFile.trim() : "";
   const candidates = [];
   if (declared) {
-    candidates.push(declared.includes(".") ? declared : `${declared}.wav`);
-    candidates.push(declared);
+    const base = declared.replace(/\\/g, "/").split("/").pop();
+    if (base) {
+      candidates.push(base.includes(".") ? base : `${base}.wav`);
+      candidates.push(base);
+    }
   }
   for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
-    if (entry.isFile() && SOUND_EXTENSIONS.has(path.extname(entry.name).toLocaleLowerCase())) {
+    if (entry.isFile() && !entry.isSymbolicLink() && SOUND_EXTENSIONS.has(path.extname(entry.name).toLocaleLowerCase())) {
       candidates.push(entry.name);
     }
   }
-  const unique = [...new Set(candidates)];
-  for (const fileName of unique) {
-    const candidate = path.join(directory, fileName);
-    if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) return candidate;
+  for (const fileName of [...new Set(candidates)]) {
+    const safe = resolveFileStrictlyInsideDir(directory, fileName);
+    if (safe) return safe;
   }
   return null;
 }
@@ -5789,9 +6047,7 @@ function generateOutputTilesetPng(name, metadata) {
   const directory = resolveExplorerResourceDir("tileset", name);
   fs.mkdirSync(directory, { recursive: true });
   const outputPath = assertSafeProjectPath(path.join(directory, "output_tileset.png"));
-  const tempPath = `${outputPath}.tmp-${process.pid}-${randomUUID()}.png`;
-  fs.writeFileSync(tempPath, PNG.sync.write(output));
-  fs.renameSync(tempPath, outputPath);
+  writeFileAtomicSync(outputPath, PNG.sync.write(output));
   return {
     generated: true,
     path: outputPath,
@@ -5928,10 +6184,10 @@ function writeAutoTileMeta(name, value) {
   fs.mkdirSync(autoTileMetaDir, { recursive: true });
   const metaPath = path.join(autoTileMetaDir, `${safeName}.json`);
   if (!value || Object.keys(value).length === 0) {
-    fs.rmSync(metaPath, { force: true });
+    rmWithRetrySync(metaPath, { force: true });
     return;
   }
-  fs.writeFileSync(metaPath, `${JSON.stringify(value, null, 2)}\n`, "utf8");
+  writeJsonAtomicSync(metaPath, value);
 }
 
 function deleteAutoTileMeta(name) {
@@ -6047,7 +6303,7 @@ function readBrushBuilder(name) {
 function writeBrushBuilder(name, value) {
   const safeName = assertResourceIdentifier(name, "name");
   fs.mkdirSync(brushBuilderDir, { recursive: true });
-  fs.writeFileSync(path.join(brushBuilderDir, `${safeName}.json`), `${JSON.stringify(normalizeBrushBuilder(value), null, 2)}\n`, "utf8");
+  writeJsonAtomicSync(path.join(brushBuilderDir, `${safeName}.json`), normalizeBrushBuilder(value));
 }
 
 function deleteBrushBuilder(name) {
@@ -6731,8 +6987,8 @@ controllers.routes.put("/local/rooms/:name", (req, res) => {
   try {
     const name = assertResourceIdentifier(req.params.name, "name");
     const { yyPath, metadata } = loadRoom(name);
-    studio.check("rooms", name, req.get("X-GMA-Studio-Revision"));
     const originalNames = new Set(getRoomInstances(metadata).map(instance => instance.name));
+    studio.check("rooms", name, req.get("X-GMA-Studio-Revision"));
     const patch = req.body && typeof req.body === "object" ? req.body : {};
 
     if (Object.hasOwn(patch, "roomSettings")) {
@@ -6783,6 +7039,7 @@ controllers.routes.put("/local/rooms/:name", (req, res) => {
         ok: true,
         name,
         path: roomListItem(name, metadata),
+        studioRevision: studio.version("rooms", name),
         backupPath: path.relative(projectRoot, backupRoot).replace(/\\/g, "/")
       };
     });
@@ -7653,7 +7910,7 @@ app.post("/local/sounds/:name/upload", express.raw({
     const targetFile = path.join(directory, soundFile);
     const result = withProjectBackup([directory, yyPath], (backupRoot) => {
       fs.mkdirSync(directory, { recursive: true });
-      fs.writeFileSync(targetFile, req.body);
+      writeFileAtomicSync(targetFile, req.body);
 
       const writtenBuffer = fs.readFileSync(targetFile);
       if (!writtenBuffer.equals(req.body)) {
@@ -7665,10 +7922,11 @@ app.post("/local/sounds/:name/upload", express.raw({
 
       for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
         if (!entry.isFile()) continue;
+        if (path.extname(entry.name).toLowerCase() === ".yy") continue;
         const entryPath = path.join(directory, entry.name);
         const isOldSoundFile = entry.name === name || entry.name.startsWith(`${name}.`);
         if (isOldSoundFile && entryPath !== targetFile) {
-          fs.rmSync(entryPath, { force: true });
+          rmWithRetrySync(entryPath, { force: true });
         }
       }
 
@@ -7687,7 +7945,7 @@ app.post("/local/sounds/:name/upload", express.raw({
         if ([0, 1].includes(bitDepthHeader)) metadata.bitDepth = bitDepthHeader;
       }
 
-      fs.writeFileSync(yyPath, `${JSON.stringify(metadata, null, 2)}\n`, "utf8");
+      writeGmYy(yyPath, metadata);
       return {
         ok: true,
         soundFile,
@@ -7710,12 +7968,16 @@ function normalizeObjectReference(reference) {
 }
 
 function objectListItem(name, metadata) {
+  const meta3d = projectRoot ? extractObject3dMeta(projectRoot, name, assertSafeProjectPath) : { is3dProp: false, modelName: "", model3dDefaults: null };
   return {
     name,
     folderPath: getResourceVirtualFolder(metadata),
     spriteName: normalizeObjectReference(metadata.spriteId)?.name || null,
     parentName: normalizeObjectReference(metadata.parentObjectId)?.name || null,
-    eventCount: Array.isArray(metadata.eventList) ? metadata.eventList.length : 0
+    eventCount: Array.isArray(metadata.eventList) ? metadata.eventList.length : 0,
+    is3dProp: meta3d.is3dProp,
+    modelName: meta3d.modelName || null,
+    model3dDefaults: meta3d.model3dDefaults
   };
 }
 
@@ -7883,6 +8145,7 @@ app.get("/local/objects/:name", (req, res) => {
       physicsSensor: metadata.physicsSensor === true,
       physicsStartAwake: metadata.physicsStartAwake === true,
       variableCount: Array.isArray(metadata.properties) ? metadata.properties.length : 0,
+      ...extractObject3dMeta(projectRoot, name, assertSafeProjectPath),
       eventList: objectEventDetail(metadata)
     });
   } catch (error) {
@@ -7899,10 +8162,11 @@ controllers.routes.post("/local/objects/create", async (req, res) => {
     }
     const result = await gmCli.createObject({ name, createGml: "", onConflict: "error" });
     const { yyPath } = loadObject(name);
-    if (folderPath) withProjectBackup([yyPath], () => writeYyWithParent(yyPath, getVirtualFolderParent(folderPath)));
+    if (folderPath || req.get("X-GMA-Studio-Explorer") === "1") {
+      withProjectBackup([yyPath], () => writeYyWithParent(yyPath, getVirtualFolderParent(folderPath)));
+    }
     manager.initialize();
-    await gmlParserManager.refresh().catch(() => {});
-    invalidateGmlProjectSymbols();
+    invalidateGmlIndex();
     res.status(201).json({
       ok: true,
       object: objectListItem(name, parseGmJson(fs.readFileSync(yyPath, "utf8"))),
@@ -7924,8 +8188,7 @@ app.post("/local/objects/duplicate", async (req, res) => {
       onConflict: "error"
     });
     manager.initialize();
-    await gmlParserManager.refresh().catch(() => {});
-    invalidateGmlProjectSymbols();
+    invalidateGmlIndex();
     const { metadata } = loadObject(newName);
     res.status(201).json({ ok: true, object: objectListItem(newName, metadata), backupPath: result.backup });
   } catch (error) {
@@ -7944,17 +8207,33 @@ app.post("/local/objects/rename", async (req, res) => {
     const yypPath = requireProjectYyp();
     const orderPath = getProjectResourceOrderPath(yypPath);
     const result = withProjectBackup([directory, targetDir, orderPath], (backupRoot) => {
-      fs.renameSync(directory, targetDir);
+      renameWithRetrySync(directory, targetDir);
       const oldYy = path.join(targetDir, `${sourceName}.yy`);
       const newYy = path.join(targetDir, `${newName}.yy`);
       if (!fs.existsSync(oldYy)) throw new Error(`Object file not found after rename: ${sourceName}.yy`);
-      let text = fs.readFileSync(oldYy, "utf8").replaceAll(sourceName, newName);
-      fs.writeFileSync(newYy, text, "utf8");
-      fs.rmSync(oldYy, { force: true });
+      const renamedDoc = parseGmJson(fs.readFileSync(oldYy, "utf8"));
+      renamedDoc.name = newName;
+      renamedDoc["%Name"] = newName;
+      const oldObjPath = `objects/${sourceName}/${sourceName}.yy`;
+      const newObjPath = `objects/${newName}/${newName}.yy`;
+      const rewriteObjRefs = (node) => {
+        if (!node || typeof node !== "object") return;
+        if (Array.isArray(node)) { node.forEach(rewriteObjRefs); return; }
+        if (typeof node.path === "string" && node.path.replace(/\\/g, "/") === oldObjPath) {
+          node.path = newObjPath;
+          if (node.name === sourceName) node.name = newName;
+        }
+        for (const child of Object.values(node)) {
+          if (child && typeof child === "object") rewriteObjRefs(child);
+        }
+      };
+      rewriteObjRefs(renamedDoc);
+      writeGmYy(newYy, renamedDoc);
+      rmWithRetrySync(oldYy, { force: true });
       for (const entry of fs.readdirSync(targetDir, { withFileTypes: true })) {
         if (!entry.isFile() || !/^Collision_.+\.gml$/i.test(entry.name)) continue;
         if (entry.name === `Collision_${sourceName}.gml`) {
-          fs.renameSync(path.join(targetDir, entry.name), path.join(targetDir, `Collision_${newName}.gml`));
+          renameWithRetrySync(path.join(targetDir, entry.name), path.join(targetDir, `Collision_${newName}.gml`));
         }
       }
 
@@ -7964,37 +8243,50 @@ app.post("/local/objects/rename", async (req, res) => {
         if (!fs.existsSync(candidate)) continue;
         try {
           const candidateText = fs.readFileSync(candidate, "utf8");
-          const updated = candidateText
-            .replaceAll(`"name":"${sourceName}","path":"objects/${sourceName}/${sourceName}.yy"`, `"name":"${newName}","path":"objects/${newName}/${newName}.yy"`);
-          if (updated !== candidateText) fs.writeFileSync(candidate, updated, "utf8");
+          if (!candidateText.includes(oldObjPath)) continue;
+          const candidateDoc = parseGmJson(candidateText);
+          let mutated = false;
+          const visitRef = (node) => {
+            if (!node || typeof node !== "object") return;
+            if (Array.isArray(node)) { node.forEach(visitRef); return; }
+            if (typeof node.path === "string" && node.path.replace(/\\/g, "/") === oldObjPath) {
+              node.path = newObjPath;
+              if (node.name === sourceName) node.name = newName;
+              mutated = true;
+            }
+            for (const child of Object.values(node)) {
+              if (child && typeof child === "object") visitRef(child);
+            }
+          };
+          visitRef(candidateDoc);
+          if (mutated) writeGmYy(candidate, candidateDoc);
         } catch {}
       }
 
       let yypText = fs.readFileSync(yypPath, "utf8");
       yypText = removeJsonArrayObjectsPreservingText(yypText, "resources", (entry) =>
-        String(entry.id?.path || "") === `objects/${sourceName}/${sourceName}.yy`
+        String(entry.id?.path || "") === oldObjPath
       ).text;
-      fs.writeFileSync(yypPath, yypText, "utf8");
-      gmCli.ensureResourceInYyp({ name: newName, path: `objects/${newName}/${newName}.yy`, resourceType: "object" });
+      writeTextAtomicSync(yypPath, yypText);
+      gmCli.ensureResourceInYyp({ name: newName, path: newObjPath, resourceType: "object" });
 
       if (fs.existsSync(orderPath)) {
         const orderText = fs.readFileSync(orderPath, "utf8");
         const removed = removeJsonArrayObjectsPreservingText(orderText, "ResourceOrderSettings", (entry) =>
-          String(entry.path || "") === `objects/${sourceName}/${sourceName}.yy`
+          String(entry.path || "") === oldObjPath
         );
-        fs.writeFileSync(orderPath, removed.text, "utf8");
+        writeTextAtomicSync(orderPath, removed.text);
         if (!new RegExp(`"path"\\s*:\\s*"objects/${newName}/${newName}\\.yy"`).test(removed.text)) {
           const order = parseGmJson(removed.text);
           order.ResourceOrderSettings = Array.isArray(order.ResourceOrderSettings) ? order.ResourceOrderSettings : [];
-          order.ResourceOrderSettings.push({ name: newName, path: `objects/${newName}/${newName}.yy`, order: order.ResourceOrderSettings.length });
-          fs.writeFileSync(orderPath, `${JSON.stringify(order, null, 2)}\n`, "utf8");
+          order.ResourceOrderSettings.push({ name: newName, path: newObjPath, order: order.ResourceOrderSettings.length });
+          writeJsonAtomicSync(orderPath, order);
         }
       }
       manager.initialize();
       return { ok: true, backupPath: path.relative(projectRoot, backupRoot).replace(/\\/g, "/") };
     });
-    await gmlParserManager.refresh().catch(() => {});
-    invalidateGmlProjectSymbols();
+    invalidateGmlIndex();
     const { metadata } = loadObject(newName);
     res.json({ ...result, object: objectListItem(newName, metadata) });
   } catch (error) {
@@ -8008,8 +8300,7 @@ controllers.routes.post("/local/objects/delete", async (req, res) => {
     loadObject(name);
     const result = gmCli.deleteResource({ resourceType: "object", name });
     manager.initialize();
-    await gmlParserManager.refresh().catch(() => {});
-    invalidateGmlProjectSymbols();
+    invalidateGmlIndex();
     res.json({ ok: true, name, backup: result.backup, method: result.method });
   } catch (error) {
     res.status(error.status || 500).json({ error: error.message });
@@ -8020,7 +8311,18 @@ controllers.routes.post("/local/objects/:name/properties", async (req, res) => {
   try {
     const name = assertResourceIdentifier(req.params.name, "name");
     studio.check("objects", name, req.body?.studioRevision);
-    const { yyPath } = loadObject(name);
+    const { yyPath, metadata: before } = loadObject(name);
+    // Compare only fields being patched. Other editors may have updated
+    // unrelated fields or added events since the inspector was opened.
+    const references = { spriteName: "spriteId", spriteMaskName: "spriteMaskId", parentObjectName: "parentObjectId" };
+    for (const [key, expected] of Object.entries(req.body?.expectedProperties ?? {})) {
+      if (!Object.hasOwn(req.body, key)) continue;
+      const current = Object.hasOwn(references, key)
+        ? normalizeObjectReference(before[references[key]])?.name ?? null : before[key] === true;
+      if (current !== expected && current !== req.body[key]) {
+        throw Object.assign(new Error("다른 편집기에서 오브젝트 속성을 변경했습니다. " + key), { status: 409 });
+      }
+    }
     let text = fs.readFileSync(yyPath, "utf8").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
     if (Object.hasOwn(req.body || {}, "spriteName")) {
       text = replaceObjectYyReference(text, "spriteId", req.body.spriteName || null, "sprites");
@@ -8051,11 +8353,63 @@ controllers.routes.post("/local/objects/:name/properties", async (req, res) => {
     });
     manager.initialize();
     if (!(req.agent === true && req.body?.skipParserReload === true)) {
-      await gmlParserManager.refresh().catch(() => {});
-      invalidateGmlProjectSymbols();
+      invalidateGmlIndex();
     }
     const { metadata } = loadObject(name);
     res.json({ ok: true, object: objectListItem(name, metadata), detail: objectEventDetail(metadata).length, ...result });
+  } catch (error) {
+    res.status(error.status || 500).json({ error: error.message });
+  }
+});
+
+controllers.routes.post("/local/objects/:name/convert-3d", async (req, res) => {
+  try {
+    const name = assertResourceIdentifier(req.params.name, "name");
+    loadObject(name);
+    const result = convertObjectTo3d({
+      projectRoot,
+      objectName: name,
+      modelName: req.body?.modelName ?? "",
+      collider: req.body?.collider ?? "aabb",
+      requireProjectYyp,
+      getProjectResourceOrderPath,
+      assertSafeProjectPath
+    });
+    manager.initialize();
+    invalidateGmlIndex();
+    const { metadata } = loadObject(name);
+    res.json({
+      ok: true,
+      ...result,
+      object: objectListItem(name, metadata),
+      variableCount: Array.isArray(metadata.properties) ? metadata.properties.length : 0,
+      eventList: objectEventDetail(metadata)
+    });
+  } catch (error) {
+    res.status(error.status || 500).json({ error: error.message });
+  }
+});
+
+controllers.routes.put("/local/objects/:name/model3d", async (req, res) => {
+  try {
+    const name = assertResourceIdentifier(req.params.name, "name");
+    loadObject(name);
+    const meta = updateObject3dModel({
+      projectRoot,
+      objectName: name,
+      modelName: req.body?.modelName,
+      collider: req.body?.collider,
+      assertSafeProjectPath
+    });
+    manager.initialize();
+    invalidateGmlProjectSymbols();
+    const { metadata } = loadObject(name);
+    res.json({
+      ok: true,
+      ...meta,
+      object: objectListItem(name, metadata),
+      variableCount: Array.isArray(metadata.properties) ? metadata.properties.length : 0
+    });
   } catch (error) {
     res.status(error.status || 500).json({ error: error.message });
   }
@@ -8077,7 +8431,7 @@ app.get("/local/objects/:name/event", async (req, res) => {
   }
 });
 
-controllers.routes.post("/local/objects/:name/event/save", async (req, res) => {
+controllers.routes.post("/local/objects/:name/event/save", (req, res) => {
   try {
     const name = assertResourceIdentifier(req.params.name, "name");
     const { directory, metadata } = loadObject(name);
@@ -8090,14 +8444,14 @@ controllers.routes.post("/local/objects/:name/event/save", async (req, res) => {
     const relativePath = `objects/${name}/${fileName}`;
     checkSource(gmlPath, req.body.expected, req.body.code);
     const result = withProjectBackup([gmlPath], (backupRoot) => {
-      fs.writeFileSync(gmlPath, req.body.code, "utf8");
+      writeTextAtomicSync(gmlPath, req.body.code);
       return { backupPath: path.relative(projectRoot, backupRoot).replace(/\\/g, "/") };
     });
     if (!(req.agent === true && req.body?.skipParserReload === true)) {
-      await gmlParserManager.reloadObjectInParser(name).catch(() => gmlParserManager.refresh().catch(() => {}));
-      invalidateGmlProjectSymbols();
+      invalidateGmlIndex([relativePath]);
     }
     manager.updateFileCache(relativePath);
+    scheduleProjectBroadcast();
     res.json({
       ok: true,
       name,
@@ -8158,8 +8512,7 @@ controllers.routes.post("/local/objects/:name/event/add", async (req, res) => {
       collisionObjectName
     };
     if (!(req.agent === true && req.body?.skipParserReload === true)) {
-      await gmlParserManager.reloadObjectInParser(name).catch(() => gmlParserManager.refresh().catch(() => {}));
-      invalidateGmlProjectSymbols();
+      invalidateGmlIndex();
     }
     manager.initialize();
     res.status(201).json({
@@ -8171,6 +8524,56 @@ controllers.routes.post("/local/objects/:name/event/add", async (req, res) => {
       relativePath: `objects/${name}/${spec.fileName}`,
       ...result
     });
+  } catch (error) {
+    res.status(error.status || 500).json({ error: error.message });
+  }
+});
+
+controllers.routes.post("/local/objects/:name/event/change", (req, res) => {
+  try {
+    const name = assertResourceIdentifier(req.params.name, "name");
+    const { fileName, eventType, eventNum, collisionObjectName, expected } = req.body ?? {};
+    if (!Number.isInteger(eventType) || !Number.isInteger(eventNum) ||
+        ![0,1,2,3,4,5,6,7,8,9,10,12].includes(eventType) ||
+        ([0,1,4,12].includes(eventType) && eventNum !== 0)) {
+      return res.status(400).json({ error: "이벤트 종류와 번호를 확인하세요." });
+    }
+    let spec;
+    try {
+      spec = resolveGmObjectEvent(eventType, eventNum, collisionObjectName);
+    } catch (error) {
+      return res.status(400).json({ error: error.message });
+    }
+    const { directory, yyPath } = loadObject(name);
+    const text = fs.readFileSync(yyPath, "utf8");
+    const events = parseGmJson(text).eventList ?? [];
+    const matches = events.filter(event => mapGmObjectEvent(event).fileName === fileName);
+    if (matches.length !== 1 || matches[0].isDnD || !/^[A-Za-z0-9_]+\.gml$/.test(fileName)) {
+      return res.status(409).json({ error: "변경할 GML 이벤트를 확인하세요." });
+    }
+    const from = assertSafeProjectPath(path.join(directory, fileName));
+    const to = assertSafeProjectPath(path.join(directory, spec.fileName));
+    if (events.some(event => mapGmObjectEvent(event).fileName.toLowerCase() === spec.fileName.toLowerCase()) ||
+        fs.existsSync(to)) {
+      return res.status(409).json({ error: spec.label + " 이벤트 또는 코드 파일이 이미 있습니다." });
+    }
+    if (eventType === 4) loadObject(spec.collisionObjectId.name);
+    if (!fs.existsSync(from)) return res.status(409).json({ error: "원본 이벤트 코드 파일이 없습니다." });
+    checkSource(from, expected);
+    // Keep unknown properties and the original event's position. A change is
+    // one backup transaction, including both paths and the object metadata.
+    Object.assign(matches[0], { eventType, eventNum, collisionObjectId: spec.collisionObjectId });
+    const updated = replaceJsonArrayText(text, "eventList", events);
+    const eventList = objectEventDetail(parseGmJson(updated));
+    const result = withProjectBackup([yyPath, from, to], backupRoot => {
+      fs.copyFileSync(from, to, fs.constants.COPYFILE_EXCL);
+      writeGmYyText(yyPath, updated);
+      fs.unlinkSync(from);
+      return { backupPath: path.relative(projectRoot, backupRoot).replace(/\\/g, "/") };
+    });
+    invalidateGmlIndex();
+    manager.initialize();
+    res.json({ ok: true, name, eventList, event: eventList.find(e => e.fileName === spec.fileName), ...result });
   } catch (error) {
     res.status(error.status || 500).json({ error: error.message });
   }
@@ -8206,8 +8609,7 @@ controllers.routes.post("/local/objects/:name/event/delete", async (req, res) =>
     });
     const eventList = objectEventDetail({ eventList: sortedRemainingEvents });
     if (!(req.agent === true && req.body?.skipParserReload === true)) {
-      await gmlParserManager.reloadObjectInParser(name).catch(() => gmlParserManager.refresh().catch(() => {}));
-      invalidateGmlProjectSymbols();
+      invalidateGmlIndex();
     }
     manager.initialize();
     res.json({ ok: true, name, fileName: spec.fileName, relativePath, eventList, ...result });
@@ -8587,30 +8989,38 @@ app.post("/local/objects/:name/ai/rollback", async (req, res) => {
       : typeof req.body?.rollbackSnapshot?.snapshotId === "string"
         ? req.body.rollbackSnapshot.snapshotId
         : "";
-    const directSnapshot = req.body?.rollbackSnapshot && typeof req.body.rollbackSnapshot === "object"
-      ? req.body.rollbackSnapshot
-      : null;
-    const snapshot = snapshotId ? objectAiSnapshots.get(snapshotId) : directSnapshot;
+    const snapshot = snapshotId ? objectAiSnapshots.get(snapshotId) : null;
     if (!snapshot || typeof snapshot.yyText !== "string" || !Array.isArray(snapshot.files)) {
       throw Object.assign(new Error("Rollback snapshot not found"), { status: 404 });
+    }
+    if (snapshot.objectName && snapshot.objectName !== name) {
+      throw Object.assign(new Error("Rollback snapshot does not match object"), { status: 400 });
     }
 
     const { directory, yyPath } = loadObject(name);
     const restorationPaths = [yyPath];
+    const validatedFiles = [];
     for (const file of snapshot.files) {
-      if (typeof file.fileName === "string") {
-        restorationPaths.push(assertSafeProjectPath(path.join(directory, file.fileName)));
+      if (typeof file?.fileName !== "string") continue;
+      const fn = file.fileName;
+      if (!/^[A-Za-z0-9_.-]+\.gml$/i.test(fn) || fn.includes("/") || fn.includes("\\") || fn === "..") {
+        throw Object.assign(new Error(`Invalid event fileName in snapshot: ${fn}`), { status: 400 });
       }
+      const gmlPath = assertSafeProjectPath(path.join(directory, fn));
+      const rel = path.relative(directory, gmlPath);
+      if (!rel || rel.startsWith("..") || path.isAbsolute(rel) || rel.includes(path.sep)) {
+        throw Object.assign(new Error(`Snapshot path escapes object directory: ${fn}`), { status: 400 });
+      }
+      restorationPaths.push(gmlPath);
+      validatedFiles.push({ ...file, gmlPath });
     }
     const result = withProjectBackup(restorationPaths, (backupRoot) => {
-      fs.writeFileSync(yyPath, snapshot.yyText, "utf8");
-      for (const file of snapshot.files) {
-        if (typeof file.fileName !== "string") continue;
-        const gmlPath = assertSafeProjectPath(path.join(directory, file.fileName));
+      writeFileAtomicSync(yyPath, snapshot.yyText);
+      for (const file of validatedFiles) {
         if (file.existed) {
-          fs.writeFileSync(gmlPath, typeof file.code === "string" ? file.code : "", "utf8");
+          writeFileAtomicSync(file.gmlPath, typeof file.code === "string" ? file.code : "");
         } else {
-          fs.rmSync(gmlPath, { force: true });
+          fs.rmSync(file.gmlPath, { force: true });
         }
       }
       return { backupPath: path.relative(projectRoot, backupRoot).replace(/\\/g, "/") };
@@ -9422,14 +9832,22 @@ function invalidateGmlProjectSymbols() {
   gmlProjectSymbolsCache = null;
 }
 
-async function buildGmlProjectSymbols(refresh = false) {
+// A committed write must never wait for diagnostics or project-wide inference.
+// Omit paths for structural changes that require re-reading the project metadata.
+function invalidateGmlIndex(paths) {
+  invalidateGmlProjectSymbols();
+  gmlParserManager.invalidate(paths);
+}
+
+async function buildGmlProjectSymbols(refresh = false, cancelled) {
   if (!refresh && gmlProjectSymbolsCache) {
     return { ...gmlProjectSymbolsCache, version: gmlProjectSymbolsVersion };
   }
   const version = gmlProjectSymbolsVersion;
   let result;
   try {
-    const extracted = await gmlParserManager.symbols(refresh);
+    const extracted = await gmlParserManager.symbols(refresh, cancelled);
+    if (cancelled?.()) return;
     result = {
       ok: true,
       functions: Array.isArray(extracted.functions) ? extracted.functions : [],
@@ -9458,15 +9876,15 @@ async function buildGmlProjectSymbols(refresh = false) {
       objectMetadata: {}
     };
   }
-  if (version === gmlProjectSymbolsVersion) gmlProjectSymbolsCache = result;
+  if (result.ok && version === gmlProjectSymbolsVersion) gmlProjectSymbolsCache = result;
   return { ...result, version };
 }
 
 app.get("/local/gml/symbols", async (req, res) => {
   const refresh = String(req.query.refresh || "") === "1";
   if (refresh) invalidateGmlProjectSymbols();
-  const symbols = await buildGmlProjectSymbols(refresh);
-  res.json(symbols);
+  const symbols = await buildGmlProjectSymbols(refresh, () => res.destroyed);
+  if (!res.destroyed) res.json(symbols);
 });
 
 app.post("/local/gml/completions", async (req, res) => {
@@ -10465,13 +10883,30 @@ function buildTimelineMetadata(name, momentList, parent) {
   };
 }
 
-function editTimelineMoments(metadata, name, moments) {
+function editTimelineMoments(metadata, name, moments, moves = []) {
   const existing = new Map((metadata.momentList ?? []).map(entry => [entry.moment, entry]));
   if (existing.size !== (metadata.momentList ?? []).length) throw new Error("중복된 타임라인 모멘트가 있어 저장할 수 없습니다.");
-  if (moments.length === existing.size && moments.every(entry => existing.has(entry.moment))) return metadata;
+  if (!Array.isArray(moves)) throw Object.assign(new Error("Invalid moment moves"), { status: 400 });
+  if (!moves.length && moments.length === existing.size && moments.every(entry => existing.has(entry.moment))) return metadata;
+  const destinations = new Set(moments.map(entry => entry.moment));
+  const moved = new Map();
+  const sources = new Set();
+  for (const move of moves) {
+    if (!existing.has(move?.from) || !destinations.has(move.to) || sources.has(move.from) || moved.has(move.to)) {
+      throw Object.assign(new Error("유효하지 않은 모멘트 번호 변경입니다."), { status: 409 });
+    }
+    moved.set(move.to, existing.get(move.from));
+    sources.add(move.from);
+  }
   const numbers = moments.map(entry => entry.moment);
   const added = buildTimelineMetadata(name, numbers, metadata.parent);
-  return { ...metadata, momentList: added.momentList.map(entry => existing.get(entry.moment) ?? entry) };
+  const momentList = added.momentList.map(entry => {
+    const previous = moved.get(entry.moment);
+    if (!previous) return sources.has(entry.moment) ? entry : existing.get(entry.moment) ?? entry;
+    return { ...previous, moment: entry.moment,
+      evnt: { ...(previous.evnt ?? entry.evnt), eventNum: entry.moment } };
+  });
+  return { ...metadata, momentList };
 }
 
 function validateTimelineMoments(value) {
@@ -10686,8 +11121,12 @@ controllers.routes.put("/local/timelines/:name", (req, res) => {
     const name = assertResourceIdentifier(req.params.name, "name");
     const { directory, yyPath, metadata } = loadTimeline(name);
     const moments = validateTimelineMoments(req.body?.moments);
+    if (req.body?.expectedMoments !== undefined &&
+        JSON.stringify(validateTimelineMoments(req.body.expectedMoments)) !== JSON.stringify(readTimelineMoments(name))) {
+      throw Object.assign(new Error("다른 편집기에서 타임라인을 변경했습니다. 초안을 확인해 주세요."), { status: 409 });
+    }
     const momentNumbers = new Set(moments.map((entry) => entry.moment));
-    const momentMetadata = editTimelineMoments(metadata, name, moments);
+    const momentMetadata = editTimelineMoments(metadata, name, moments, req.body?.moves);
     const result = withProjectBackup([directory], (backupRoot) => {
       writeGmYy(yyPath, momentMetadata);
       for (const entry of moments) {
@@ -10788,6 +11227,7 @@ function validateTimelineAiChanges(existingMoments, rawChanges) {
     moment: entry.moment,
     code: typeof entry.code === "string" ? entry.code : ""
   }));
+  const origins = new Map(existingMoments.map(entry => [entry.moment, entry.moment]));
   const normalized = [];
   for (const raw of rawChanges) {
     const action = ["create", "update", "delete", "move"].includes(raw?.action) ? raw.action : null;
@@ -10811,7 +11251,12 @@ function validateTimelineAiChanges(existingMoments, rawChanges) {
       if (typeof raw.description === "string") code = withTimelineDescription(code, raw.description);
       merged.splice(sourceIndex, 1);
       merged.push({ moment: newMoment, code });
+      if (origins.has(moment) && moment !== newMoment) {
+        origins.set(newMoment, origins.get(moment));
+        origins.delete(moment);
+      }
     } else if (action === "delete") {
+      origins.delete(moment);
       const sourceIndex = merged.findIndex((entry) => entry.moment === moment);
       if (sourceIndex >= 0) merged.splice(sourceIndex, 1);
     } else if (action === "create") {
@@ -10847,7 +11292,8 @@ function validateTimelineAiChanges(existingMoments, rawChanges) {
     if (seen.has(entry.moment)) throw Object.assign(new Error(`Duplicate moment number: ${entry.moment}`), { status: 409 });
     seen.add(entry.moment);
   }
-  return { normalized, merged };
+  const moves = [...origins].filter(([to, from]) => to !== from).map(([to, from]) => ({ from, to }));
+  return { normalized, merged, moves };
 }
 
 function snapshotTimelineFiles(directory) {
@@ -11117,7 +11563,7 @@ app.post("/local/timelines/:name/ai/apply", (req, res) => {
   try {
     const name = assertResourceIdentifier(req.params.name, "name");
     const existingMoments = readTimelineMoments(name);
-    const { normalized, merged } = validateTimelineAiChanges(
+    const { normalized, merged, moves } = validateTimelineAiChanges(
       existingMoments,
       Array.isArray(req.body?.changes) ? req.body.changes : []
     );
@@ -11137,7 +11583,7 @@ app.post("/local/timelines/:name/ai/apply", (req, res) => {
       if (oldest) timelineAiSnapshots.delete(oldest);
     }
 
-    const momentMetadata = editTimelineMoments(metadata, name, merged);
+    const momentMetadata = editTimelineMoments(metadata, name, merged, moves);
     const affectedPaths = [directory, yyPath];
     const result = withProjectBackup(affectedPaths, (backupRoot) => {
       writeGmYy(yyPath, momentMetadata);
@@ -11186,29 +11632,33 @@ app.post("/local/timelines/:name/ai/rollback", (req, res) => {
       : typeof req.body?.rollbackSnapshot?.snapshotId === "string"
         ? req.body.rollbackSnapshot.snapshotId
         : "";
-    const directSnapshot = req.body?.rollbackSnapshot && typeof req.body.rollbackSnapshot === "object"
-      ? req.body.rollbackSnapshot
-      : null;
-    const snapshot = snapshotId ? timelineAiSnapshots.get(snapshotId) : directSnapshot;
+    const snapshot = snapshotId ? timelineAiSnapshots.get(snapshotId) : null;
     if (!snapshot || typeof snapshot.yyText !== "string" || !Array.isArray(snapshot.files)) {
       throw Object.assign(new Error("Rollback snapshot not found"), { status: 404 });
     }
+    if (snapshot.timelineName && snapshot.timelineName !== name) {
+      throw Object.assign(new Error("Rollback snapshot does not match timeline"), { status: 400 });
+    }
     const { directory, yyPath } = loadTimeline(name);
+    const validatedFiles = [];
+    for (const file of snapshot.files) {
+      if (typeof file?.fileName !== "string") continue;
+      if (!/^moment_\d+\.gml$/.test(file.fileName)) {
+        throw Object.assign(new Error(`Invalid timeline moment fileName in snapshot: ${file.fileName}`), { status: 400 });
+      }
+      const momentPath = assertSafeProjectPath(path.join(directory, file.fileName));
+      validatedFiles.push({ ...file, momentPath });
+    }
     const restorationPaths = [directory, yyPath];
     const result = withProjectBackup(restorationPaths, (backupRoot) => {
-      fs.writeFileSync(yyPath, snapshot.yyText, "utf8");
+      writeFileAtomicSync(yyPath, snapshot.yyText);
       for (const file of fs.readdirSync(directory, { withFileTypes: true })) {
         if (file.isFile() && /^moment_\d+\.gml$/.test(file.name)) {
           fs.rmSync(assertSafeProjectPath(path.join(directory, file.name)), { force: true });
         }
       }
-      for (const file of snapshot.files) {
-        if (typeof file.fileName !== "string") continue;
-        fs.writeFileSync(
-          assertSafeProjectPath(path.join(directory, file.fileName)),
-          typeof file.code === "string" ? file.code : "",
-          "utf8"
-        );
+      for (const file of validatedFiles) {
+        writeFileAtomicSync(file.momentPath, typeof file.code === "string" ? file.code : "");
       }
       manager.initialize();
       return { backupPath: path.relative(projectRoot, backupRoot).replace(/\\/g, "/") };
@@ -11288,8 +11738,7 @@ controllers.routes.post("/local/scripts/create", async (req, res) => {
       resourceVersion: template.resourceVersion ?? yyp.resourceVersion ?? yyp["$GMProject"] ?? "2.0"
     };
     const result = writeNewScript(name, metadata);
-    await gmlParserManager.refresh().catch(() => {});
-    invalidateGmlProjectSymbols();
+    invalidateGmlIndex();
     res.status(201).json(result);
   } catch (error) {
     res.status(error.status || 500).json({ error: error.message });
@@ -11340,8 +11789,7 @@ app.post("/local/scripts/duplicate", async (req, res) => {
         backupPath: path.relative(projectRoot, backupRoot).replace(/\\/g, "/")
       };
     });
-    await gmlParserManager.refresh().catch(() => {});
-    invalidateGmlProjectSymbols();
+    invalidateGmlIndex();
     res.status(201).json(result);
   } catch (error) {
     res.status(error.status || 500).json({ error: error.message });
@@ -11358,8 +11806,7 @@ controllers.routes.post("/local/scripts/delete", async (req, res) => {
       manager.initialize();
       return { ok: true, name, backupPath: path.relative(projectRoot, backupRoot).replace(/\\/g, "/") };
     });
-    await gmlParserManager.refresh().catch(() => {});
-    invalidateGmlProjectSymbols();
+    invalidateGmlIndex();
     res.json(result);
   } catch (error) {
     res.status(error.status || 500).json({ error: error.message });
@@ -11387,7 +11834,7 @@ app.get("/local/scripts/detail", async (req, res) => {
   }
 });
 
-controllers.routes.post("/local/scripts/save", async (req, res) => {
+controllers.routes.post("/local/scripts/save", (req, res) => {
   try {
     const name = assertResourceIdentifier(req.body?.name, "name");
     if (typeof req.body?.code !== "string") {
@@ -11400,15 +11847,17 @@ controllers.routes.post("/local/scripts/save", async (req, res) => {
     }
     checkSource(gmlPath, req.body.expected, req.body.code);
     const result = withProjectBackup([gmlPath], (backupRoot) => {
-      fs.writeFileSync(gmlPath, req.body.code, "utf8");
+      writeTextAtomicSync(gmlPath, req.body.code);
       return {
         ok: true,
         name,
         backupPath: path.relative(projectRoot, backupRoot).replace(/\\/g, "/")
       };
     });
-    await gmlParserManager.updateFile(`scripts/${name}/${name}.gml`, req.body.code).catch(() => {});
-    invalidateGmlProjectSymbols();
+    const relativePath = `scripts/${name}/${name}.gml`;
+    invalidateGmlIndex([relativePath]);
+    manager.updateFileCache(relativePath);
+    scheduleProjectBroadcast();
     res.json(result);
   } catch (error) {
     res.status(error.status || 500).json({ error: error.message });
@@ -11611,12 +12060,16 @@ controllers.routes.post("/local/sprites/delete", (req, res) => {
   try {
     const name = assertSpriteIdentifier(req.body?.name, "name");
     const spriteDir = resolveSafeSpriteDir(name);
-    if (!fs.existsSync(spriteDir) || !fs.existsSync(path.join(spriteDir, `${name}.yy`))) {
+    const yyPath = path.join(spriteDir, `${name}.yy`);
+    if (!fs.existsSync(spriteDir) || !fs.existsSync(yyPath)) {
       return res.status(404).json({ error: `Sprite "${name}" not found` });
+    }
+    if (spriteFrameSaves.has(spriteSaveKey(yyPath))) {
+      return res.status(409).json({ error: "스프라이트 저장 중에는 삭제할 수 없습니다." });
     }
 
     const referencedBy = findSpriteReferences(name);
-    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+    const stamp = `${new Date().toISOString().replace(/[:.]/g, "-")}-${randomUUID().slice(0, 8)}`;
     const backupRoot = cachePath(projectRoot, "backup", stamp);
     fs.mkdirSync(backupRoot, { recursive: true });
 
@@ -11634,15 +12087,18 @@ controllers.routes.post("/local/sprites/delete", (req, res) => {
       recursive: true,
       errorOnExist: true
     });
+    const spriteLayerDir = cachePath(projectRoot, "sprite_layers", name);
+    if (fs.existsSync(spriteLayerDir)) {
+      fs.cpSync(spriteLayerDir, path.join(backupRoot, "sprite_layers", name), { recursive: true });
+    }
 
     updateSpriteResourceOrderForDelete(name);
-    fs.rmSync(spriteDir, { recursive: true, force: true });
-    fs.rmSync(cachePath(projectRoot, "sprite_layers", name), {
-      recursive: true,
-      force: true
-    });
-    spriteMetadataCache.delete(path.resolve(spriteDir, `${name}.yy`));
+    rmWithRetrySync(spriteDir, { recursive: true, force: true });
+    rmWithRetrySync(spriteLayerDir, { recursive: true, force: true });
+    spriteMetadataCache.delete(path.resolve(yyPath));
+    manager.initialize();
     invalidateGmlProjectSymbols();
+    try { pruneBackups(projectRoot); } catch { /* Best-effort retention pruning. */ }
 
     res.json({
       ok: true,
@@ -11692,6 +12148,7 @@ app.get("/local/sprites", async (req, res) => {
     folders,
     virtualFolders,
     folderCounts,
+    textureGroups: getProjectTextureGroupNames(),
     items
   });
 });
@@ -11725,9 +12182,14 @@ function spriteEditorIds(entries, label) {
 
 function spriteSidecarManifest(manifestPath) {
   try {
-    return JSON.parse(stripTrailingCommas(fs.readFileSync(manifestPath, "utf8")));
+    const parsed = JSON.parse(stripTrailingCommas(fs.readFileSync(manifestPath, "utf8")));
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
   } catch (error) {
     if (error.code === "ENOENT") return {};
+    if (error instanceof SyntaxError) {
+      console.warn(`[Sprites] Corrupted sidecar manifest ignored: ${manifestPath} (${error.message})`);
+      return {};
+    }
     throw error;
   }
 }
@@ -11922,6 +12384,9 @@ async function deletedSpriteFramePaths(frameIds, spriteDir, layerRoot) {
 }
 
 const spriteFrameSaves = new Set();
+const spriteSaveKey = (filePath) => process.platform === "win32"
+  ? path.resolve(filePath).toLowerCase()
+  : path.resolve(filePath);
 
 async function writeSpriteFrameFiles(writes, backupRoot, spriteDir, layerRoot, yyPath, rawYy, removals = []) {
   const pending = [];
@@ -11951,14 +12416,14 @@ async function writeSpriteFrameFiles(writes, backupRoot, spriteDir, layerRoot, y
       throw spriteEditorError(409, "Sprite .yy changed while saving. Reload the sprite and try again.");
     }
     for (const entry of pending) {
-      await fs.promises.rename(entry.temporary, entry.target);
+      await renameWithRetry(entry.temporary, entry.target);
       committed.push(entry);
     }
     for (const target of removals) {
       const backup = backupFor(target);
       await fs.promises.mkdir(path.dirname(backup), { recursive: true });
       try {
-        await fs.promises.rename(target, backup);
+        await renameWithRetry(target, backup);
         removed.push({ target, backup });
       } catch (error) {
         if (error.code !== "ENOENT") throw error;
@@ -11988,9 +12453,10 @@ controllers.routes.put("/local/sprites/:name/frames", async (req, res) => {
   const spriteDir = path.join(root, "sprites", name);
   const yyPath = path.join(spriteDir, `${name}.yy`);
   if (!fs.existsSync(yyPath)) return res.status(404).json({ error: "Sprite not found" });
-  if (spriteFrameSaves.has(yyPath)) return res.status(409).json({ error: "A save is already in progress for this sprite" });
+  const saveKey = spriteSaveKey(yyPath);
+  if (spriteFrameSaves.has(saveKey)) return res.status(409).json({ error: "A save is already in progress for this sprite" });
 
-  spriteFrameSaves.add(yyPath);
+  spriteFrameSaves.add(saveKey);
   try {
     const rawYy = await fs.promises.readFile(yyPath, "utf8");
     const parsed = parseGmJson(rawYy);
@@ -12106,6 +12572,7 @@ controllers.routes.put("/local/sprites/:name/frames", async (req, res) => {
     const removals = await deletedSpriteFramePaths(removedIds, spriteDir, layerRoot);
     await writeSpriteFrameFiles(writes, backupRoot, spriteDir, layerRoot, yyPath, rawYy, removals);
     syncSpriteLayerFiles(spriteDir, parsed);
+    try { pruneBackups(root); } catch { /* Best-effort retention pruning. */ }
 
     spriteMetadataCache.delete(path.resolve(yyPath));
     refreshReferencedOutputTilesets(name);
@@ -12119,7 +12586,7 @@ controllers.routes.put("/local/sprites/:name/frames", async (req, res) => {
   } catch (error) {
     res.status(error.status || 500).json({ error: `Failed to save sprite frames: ${error.message}` });
   } finally {
-    spriteFrameSaves.delete(yyPath);
+    spriteFrameSaves.delete(saveKey);
   }
 });
 
@@ -12132,101 +12599,148 @@ controllers.routes.patch("/local/sprites/:name", (req, res) => {
   if (!fs.existsSync(yyPath)) return res.status(404).json({ error: "Sprite not found" });
 
   try {
+    assertSafeProjectPath(yyPath);
+    assertSafeProjectPath(cachePath(projectRoot, "backup"));
+    if (spriteFrameSaves.has(spriteSaveKey(yyPath))) return res.status(409).json({ error: "스프라이트 저장 중입니다." });
+
     const metadata = parseSpriteMetadata(yyPath);
-    const body = req.body || {};
-    if (Object.hasOwn(body, "For3D")) {
-      // A page-only edit must not reserialize the sequence, collision box or origin.
-      assertSafeProjectPath(yyPath);
-      assertSafeProjectPath(cachePath(projectRoot, "backup"));
-      if ((body.For3D !== true && !(req.agent && body.For3D === false)) || Object.keys(body).length !== 1) return res.status(400).json({ error: "For3D 단독 활성화만 지원합니다." });
-      if (spriteFrameSaves.has(yyPath)) return res.status(409).json({ error: "스프라이트 저장 중입니다." });
-      const raw = fs.readFileSync(yyPath, "utf8");
-      const sprite = parseGmJson(raw);
-      if (sprite.resourceType !== "GMSprite" || typeof sprite.For3D !== "boolean") {
-        return res.status(409).json({ error: "For3D 필드를 확인할 수 없습니다." });
+    const body = req.body && typeof req.body === "object" && !Array.isArray(req.body) ? req.body : {};
+    const hasTextureBool = SPRITE_TEXTURE_BOOL_KEYS.some((key) => Object.hasOwn(body, key));
+    const hasTextureGroup = Object.hasOwn(body, "textureGroupId");
+    const hasTexture = hasTextureBool || hasTextureGroup;
+    const hasCore = ["playbackSpeed", "playbackSpeedType", "origin", "collision"].some((key) => Object.hasOwn(body, key));
+
+    const raw = fs.readFileSync(yyPath, "utf8");
+    const sprite = parseGmJson(raw);
+    if (sprite.resourceType !== "GMSprite") {
+      return res.status(409).json({ error: "유효한 GMSprite .yy 파일이 아닙니다." });
+    }
+
+    const textureChanges = {};
+    if (hasTextureBool) {
+      for (const key of SPRITE_TEXTURE_BOOL_KEYS) {
+        if (!Object.hasOwn(body, key)) continue;
+        if (typeof body[key] !== "boolean") {
+          return res.status(400).json({ error: `${key} 값은 boolean이어야 합니다.` });
+        }
+        if ((sprite[key] === true) !== body[key] || typeof sprite[key] !== "boolean") {
+          textureChanges[key] = body[key];
+        }
       }
-      if (sprite.For3D === body.For3D) return res.json(metadata);
-      const updated = gmCli.replaceYyScalarProperty(raw, "For3D", body.For3D);
-      if (JSON.stringify(parseGmJson(updated)) !== JSON.stringify({ ...sprite, For3D: body.For3D })) {
+    }
+    if (hasTextureGroup) {
+      const groupInput = body.textureGroupId;
+      const groupName = typeof groupInput === "string"
+        ? groupInput.trim()
+        : (groupInput && typeof groupInput === "object" && typeof groupInput.name === "string"
+          ? groupInput.name.trim()
+          : "");
+      if (!TEXTURE_GROUP_NAME_PATTERN.test(groupName)) {
+        return res.status(400).json({ error: "유효하지 않은 Texture Group 이름입니다." });
+      }
+      const allowedGroups = getProjectTextureGroupNames();
+      if (!allowedGroups.includes(groupName)) {
+        return res.status(400).json({ error: `Texture Group "${groupName}"을(를) 찾을 수 없습니다.` });
+      }
+      const currentGroup = normalizeSpriteTextureGroupId(sprite.textureGroupId);
+      const nextGroupRef = { name: groupName, path: `texturegroups/${groupName}` };
+      if (currentGroup.name !== groupName || currentGroup.path !== nextGroupRef.path || !sprite.textureGroupId || typeof sprite.textureGroupId !== "object") {
+        textureChanges.textureGroupId = nextGroupRef;
+      }
+    }
+
+    const textureKeys = Object.keys(textureChanges);
+    if (hasTexture && !hasCore && textureKeys.length === 0) {
+      return res.json(metadata);
+    }
+
+    let updated = raw;
+    if (textureKeys.length > 0) {
+      const expected = { ...sprite };
+      for (const key of textureKeys) {
+        if (key === "textureGroupId") {
+          updated = replaceSpriteTextureGroupId(updated, textureChanges.textureGroupId.name);
+          expected.textureGroupId = textureChanges.textureGroupId;
+        } else {
+          updated = replaceSpriteBooleanField(updated, key, textureChanges[key]);
+          expected[key] = textureChanges[key];
+        }
+      }
+      if (JSON.stringify(parseGmJson(updated)) !== JSON.stringify(expected)) {
         return res.status(409).json({ error: "스프라이트 원본을 보존할 수 없습니다." });
       }
-      checkGmYyWrite(yyPath, updated);
-      createBackup(projectRoot, yyPath);
-      const tmp = yyPath + ".tmp-" + randomUUID();
-      try {
-        fs.writeFileSync(tmp, updated, { flag: "wx" });
-        fs.renameSync(tmp, yyPath);
-      } finally { fs.rmSync(tmp, { force: true }); }
-      spriteMetadataCache.delete(yyPath);
-      return res.json(parseSpriteMetadata(yyPath));
     }
-    const originInput = body.origin || {};
-    const collisionInput = body.collision || {};
-    const maxX = Math.max(0, metadata.width - 1);
-    const maxY = Math.max(0, metadata.height - 1);
-    const width = metadata.width;
-    const height = metadata.height;
 
-    const clamp = (value, min, max, fallback) => {
-      const number = Number(value);
-      return Number.isFinite(number) ? Math.min(max, Math.max(min, number)) : fallback;
-    };
+    if (hasCore || !hasTexture) {
+      const originInput = body.origin || {};
+      const collisionInput = body.collision || {};
+      const maxX = Math.max(0, metadata.width - 1);
+      const maxY = Math.max(0, metadata.height - 1);
+      const width = metadata.width;
+      const height = metadata.height;
 
-    const playbackSpeed = Math.max(0, Number.isFinite(Number(body.playbackSpeed)) ? Number(body.playbackSpeed) : metadata.playbackSpeed);
-    const playbackSpeedType = clamp(body.playbackSpeedType, 0, 1, metadata.playbackSpeedType);
-    const originPreset = clamp(originInput.preset, 0, 9, metadata.origin.preset);
-    const originX = clamp(originInput.x, 0, width, metadata.origin.x);
-    const originY = clamp(originInput.y, 0, height, metadata.origin.y);
-    const bboxMode = clamp(collisionInput.bboxMode, 0, 2, metadata.collision.bboxMode);
-    const collisionKind = clamp(collisionInput.collisionKind, 0, 5, metadata.collision.collisionKind);
-    let left = clamp(collisionInput.left, 0, maxX, metadata.collision.left);
-    let right = clamp(collisionInput.right, 0, maxX, metadata.collision.right);
-    let top = clamp(collisionInput.top, 0, maxY, metadata.collision.top);
-    let bottom = clamp(collisionInput.bottom, 0, maxY, metadata.collision.bottom);
-    if (bboxMode === 1) {
-      left = 0;
-      top = 0;
-      right = maxX;
-      bottom = maxY;
+      const clamp = (value, min, max, fallback) => {
+        const number = Number(value);
+        return Number.isFinite(number) ? Math.min(max, Math.max(min, number)) : fallback;
+      };
+
+      const playbackSpeed = Math.max(0, Number.isFinite(Number(body.playbackSpeed)) ? Number(body.playbackSpeed) : metadata.playbackSpeed);
+      const playbackSpeedType = clamp(body.playbackSpeedType, 0, 1, metadata.playbackSpeedType);
+      const originPreset = clamp(originInput.preset, 0, 9, metadata.origin.preset);
+      const originX = clamp(originInput.x, 0, width, metadata.origin.x);
+      const originY = clamp(originInput.y, 0, height, metadata.origin.y);
+      const bboxMode = clamp(collisionInput.bboxMode, 0, 2, metadata.collision.bboxMode);
+      const collisionKind = clamp(collisionInput.collisionKind, 0, 5, metadata.collision.collisionKind);
+      let left = clamp(collisionInput.left, 0, maxX, metadata.collision.left);
+      let right = clamp(collisionInput.right, 0, maxX, metadata.collision.right);
+      let top = clamp(collisionInput.top, 0, maxY, metadata.collision.top);
+      let bottom = clamp(collisionInput.bottom, 0, maxY, metadata.collision.bottom);
+      if (bboxMode === 1) {
+        left = 0;
+        top = 0;
+        right = maxX;
+        bottom = maxY;
+      }
+      if (bboxMode === 0) {
+        left = clamp(metadata.collision.left, 0, maxX, 0);
+        right = clamp(metadata.collision.right, 0, maxX, maxX);
+        top = clamp(metadata.collision.top, 0, maxY, 0);
+        bottom = clamp(metadata.collision.bottom, 0, maxY, maxY);
+      }
+      if (left > right) [left, right] = [right, left];
+      if (top > bottom) [top, bottom] = [bottom, top];
+      const tolerance = clamp(collisionInput.tolerance, 0, 255, metadata.collision.tolerance);
+
+      updated = updateYyNumericField(updated, "origin", originPreset);
+      updated = updateYyNumericField(updated, "xorigin", originX);
+      updated = updateYyNumericField(updated, "yorigin", originY);
+      updated = updateYyNumericField(updated, "playbackSpeed", playbackSpeed);
+      updated = updateYyNumericField(updated, "playbackSpeedType", playbackSpeedType);
+      updated = updateYyNumericField(updated, "bboxMode", bboxMode);
+      updated = updateYyNumericField(updated, "collisionKind", collisionKind);
+      updated = updateYyNumericField(updated, "bbox_left", left);
+      updated = updateYyNumericField(updated, "bbox_right", right);
+      updated = updateYyNumericField(updated, "bbox_top", top);
+      updated = updateYyNumericField(updated, "bbox_bottom", bottom);
+      if (sprite.collisionTolerance !== undefined) {
+        updated = updateYyNumericField(updated, "collisionTolerance", tolerance);
+      }
     }
-    if (bboxMode === 0) {
-      left = clamp(metadata.collision.left, 0, maxX, 0);
-      right = clamp(metadata.collision.right, 0, maxX, maxX);
-      top = clamp(metadata.collision.top, 0, maxY, 0);
-      bottom = clamp(metadata.collision.bottom, 0, maxY, maxY);
-    }
-    if (left > right) [left, right] = [right, left];
-    if (top > bottom) [top, bottom] = [bottom, top];
-    const tolerance = clamp(collisionInput.tolerance, 0, 255, metadata.collision.tolerance);
 
+    // Validate round-trip JSON before writing patched sprite .yy.
+    const verifiedSprite = parseGmJson(updated);
+    if (verifiedSprite?.resourceType !== "GMSprite") {
+      return res.status(409).json({ error: "스프라이트 메타데이터 검증에 실패했습니다." });
+    }
+    checkGmYyWrite(yyPath, verifiedSprite);
     createBackup(projectRoot, yyPath);
-    const raw = fs.readFileSync(yyPath, "utf8");
-    let updated = raw;
-    updated = updateYyNumericField(updated, "origin", originPreset);
-    updated = updateYyNumericField(updated, "xorigin", originX);
-    updated = updateYyNumericField(updated, "yorigin", originY);
-    updated = updateYyNumericField(updated, "playbackSpeed", playbackSpeed);
-    updated = updateYyNumericField(updated, "playbackSpeedType", playbackSpeedType);
-    updated = updateYyNumericField(updated, "bboxMode", bboxMode);
-    updated = updateYyNumericField(updated, "collisionKind", collisionKind);
-    updated = updateYyNumericField(updated, "bbox_left", left);
-    updated = updateYyNumericField(updated, "bbox_right", right);
-    updated = updateYyNumericField(updated, "bbox_top", top);
-    updated = updateYyNumericField(updated, "bbox_bottom", bottom);
-    if (parseGmJson(raw).collisionTolerance !== undefined) {
-      updated = updateYyNumericField(updated, "collisionTolerance", tolerance);
-    }
-
-    checkGmYyWrite(yyPath, updated);
-    const tempPath = `${yyPath}.tmp-${process.pid}`;
-    fs.writeFileSync(tempPath, updated, "utf8");
-    fs.renameSync(tempPath, yyPath);
+    writeTextAtomicSync(yyPath, updated);
 
     spriteMetadataCache.delete(path.resolve(yyPath));
-    refreshReferencedOutputTilesets(name);
+    if (hasCore || !hasTexture) refreshReferencedOutputTilesets(name);
     res.json(parseSpriteMetadata(yyPath));
   } catch (error) {
-    res.status(500).json({ error: "Failed to save sprite metadata" });
+    res.status(error.status || 500).json({ error: error.message || "Failed to save sprite metadata" });
   }
 });
 
@@ -12474,6 +12988,66 @@ function registerCleanRoutes(routePrefix) {
   });
 }
 
+async function stopActiveGame(reason = "Game process stopped.") {
+  if (gameStopPromise) {
+    await gameStopPromise;
+    return true;
+  }
+  const child = gameProcess;
+  if (!child) {
+    if (gameRunTimer) {
+      clearTimeout(gameRunTimer);
+      gameRunTimer = null;
+    }
+    gameStatus = "idle";
+    return false;
+  }
+  gameStopPromise = (async () => {
+    if (gameRunTimer) {
+      clearTimeout(gameRunTimer);
+      gameRunTimer = null;
+    }
+    // Detach before killing so the old child's close event cannot clobber a new run.
+    gameProcess = null;
+    const closed = child.exitCode !== null
+      ? Promise.resolve()
+      : new Promise((resolve) => {
+          const onClose = () => resolve();
+          child.once("close", onClose);
+          setTimeout(() => {
+            child.off("close", onClose);
+            resolve();
+          }, 3000);
+        });
+    if (child.pid) {
+      const ok = await killProcessTree(child);
+      appendGameLog("stdout", ok ? `Process tree stopped (pid ${child.pid})` : `Process tree stop requested for pid ${child.pid}`);
+    }
+    await closed;
+    if (!gameProcess) {
+      gameLastExitCode = 143;
+      activeBuildMode = null;
+      if (windowsBuildState.active) {
+        windowsBuildState = {
+          ...windowsBuildState,
+          active: false,
+          finishedAt: new Date().toISOString(),
+          lastExitCode: 143,
+          error: "빌드가 취소되었습니다."
+        };
+      }
+      setGameStatus("idle");
+    }
+    appendGameLog("stdout", reason);
+  })();
+  try {
+    await gameStopPromise;
+    return true;
+  } finally {
+    gameStopPromise = null;
+  }
+}
+
 function registerGameRoutes(routePrefix) {
   app.get(`${routePrefix}/status`, (_req, res) => {
     res.json(getGameStatus());
@@ -12484,17 +13058,24 @@ function registerGameRoutes(routePrefix) {
   });
 
   app.post(`${routePrefix}/run`, async (req, res) => {
-    if (gameProcess && gameProcess.exitCode === null) {
-      return res.status(409).json({
-        ...getGameStatus(),
-        error: "Game process is already running"
-      });
-    }
     if (cleanInProgress) {
       return res.status(409).json({
         ...getGameStatus(),
         error: "빌드 캐시 정리가 진행 중입니다."
       });
+    }
+    if (gameStarting || playtestInProgress) {
+      return res.status(409).json({
+        ...getGameStatus(),
+        error: playtestInProgress ? "플레이 검사가 진행 중입니다." : "게임 실행을 준비하는 중입니다."
+      });
+    }
+    gameStarting = true;
+    try {
+    if (gameProcess && gameProcess.exitCode === null) {
+      await stopActiveGame("Stopping previous game before restart.");
+    } else if (gameStopPromise) {
+      await gameStopPromise;
     }
 
     if (req.body?.cleanFirst === true) {
@@ -12520,113 +13101,465 @@ function registerGameRoutes(routePrefix) {
     lastGameLogLine = null;
     gameLastError = null;
     gameLastExitCode = null;
+    activeBuildMode = "run";
     setGameStatus("building");
-    appendGameLog("stdout", `Starting gm-cli run in ${projectRoot}`);
-
-    let child;
+    let cacheRoot;
     try {
-      const { cacheRoot } = await gmCli.getOfficialCacheRoot();
+      ({ cacheRoot } = await gmCli.getOfficialCacheRoot());
+    } catch (error) {
+      appendGameLog("stderr", error instanceof Error ? error.message : "Failed to resolve gm-cli cache");
+      gameLastExitCode = null;
+      setGameStatus("error");
+      return res.status(500).json({ ...getGameStatus(), error: "Failed to resolve gm-cli cache" });
+    }
+
+    const buildGmCliCommand = () => {
       const args = ["run", "--verbose", "--target", "windows", "--runtime", "vm", "--cache-dir", cacheRoot, gmCli.yypPath];
-      const command = gmCli.gmCliCommand(args);
+      return gmCli.gmCliCommand(args);
+    };
+
+    const launchGameRunner = ({ mode, command, label, allowFallback }) => {
       const display = [command.file, ...command.args].map(arg => /\s/.test(arg) ? '"' + arg + '"' : arg).join(" ");
       appendGameLog("stdout", "Command: " + display);
-      child = spawn(command.file, command.args, {
+      const child = spawn(command.file, command.args, {
         cwd: projectRoot,
         env: gmCli.getGmCliEnv(),
         windowsHide: true,
         shell: false,
         stdio: ["ignore", "pipe", "pipe"]
       });
+
+      gameProcess = child;
+      appendGameLog("stdout", `${label} process started (pid ${child.pid})`);
+      const stdoutBuffer = createGameOutputBuffer("stdout");
+      const stderrBuffer = createGameOutputBuffer("stderr");
+      let recentOutput = "";
+      let hasSpawnedGame = false;
+      const rememberOutput = (text) => {
+        recentOutput += text;
+        if (recentOutput.length > 16384) recentOutput = recentOutput.slice(-16384);
+      };
+
+      child.stdout?.on("error", error => appendGameLog("stderr", error.message));
+      child.stderr?.on("error", error => appendGameLog("stderr", error.message));
+
+      child.stdout?.on("data", (chunk) => {
+        stdoutBuffer.push(chunk);
+        const text = stripAnsi(chunk.toString());
+        rememberOutput(text);
+        if (/starting runner|running game|Runner\.exe/i.test(text)) hasSpawnedGame = true;
+        if (text.split(/\r?\n/).some(isGameErrorLogLine)) {
+          setGameStatus("error");
+        }
+      });
+
+      child.stderr?.on("data", (chunk) => {
+        stderrBuffer.push(chunk);
+        const text = stripAnsi(chunk.toString());
+        rememberOutput(text);
+        if (text.split(/\r?\n/).some(isGameErrorLogLine)) {
+          setGameStatus("error");
+        }
+      });
+
+      child.on("spawn", () => {
+        if (gameRunTimer) clearTimeout(gameRunTimer);
+        gameRunTimer = setTimeout(() => {
+          if (gameProcess === child && child.exitCode === null && gameStatus === "building") {
+            setGameStatus("running");
+          }
+        }, 1500);
+      });
+
+      child.on("error", (error) => {
+        appendGameLog("stderr", error.message);
+        if (gameRunTimer) {
+          clearTimeout(gameRunTimer);
+          gameRunTimer = null;
+        }
+        if (gameProcess === child) {
+          gameProcess = null;
+          activeBuildMode = null;
+        }
+        gameLastExitCode = null;
+        setGameStatus("error");
+      });
+
+      child.on("close", (code, signal) => {
+        if (gameProcess !== child) {
+          if (!gameProcess && gameStatus !== "idle") setGameStatus("idle");
+          return;
+        }
+        if (gameRunTimer) clearTimeout(gameRunTimer);
+        const exitCode = typeof code === "number" ? code : signal ? 1 : null;
+        stdoutBuffer.flush();
+        stderrBuffer.flush();
+        if (allowFallback && exitCode !== 0 && !signal) {
+          const fallbackReason = shouldFallbackFromDirectIgor(recentOutput, { hasSpawnedGame });
+          if (fallbackReason) {
+            appendGameLog("stdout", `Direct Igor failed (${fallbackReason}); retrying with gm-cli run`);
+            try {
+              setGameStatus("building");
+              launchGameRunner({
+                mode: "gm-cli",
+                command: buildGmCliCommand(),
+                label: "gm-cli",
+                allowFallback: false
+              });
+              return;
+            } catch (error) {
+              appendGameLog("stderr", error instanceof Error ? error.message : "Failed to start fallback gm-cli");
+            }
+          }
+        }
+        gameLastExitCode = exitCode;
+        appendGameLog("stdout", `${label} run exited (code ${gameLastExitCode}${signal ? `, signal ${signal}` : ""})`);
+        gameProcess = null;
+        activeBuildMode = null;
+        gameLastError = parseGameMakerLastError(gameLastExitCode);
+        setGameStatus(gameLastExitCode === 0 ? "idle" : "error");
+      });
+    };
+
+    try {
+      const direct = gmCli.resolveDirectIgorRunCommand({ cacheRoot, verbose: true });
+      if (direct.ok) {
+        fs.mkdirSync(path.dirname(direct.outputFile), { recursive: true });
+        appendGameLog("stdout", `Starting direct Igor run in ${projectRoot} (runtime ${direct.runtimeVersion})`);
+        launchGameRunner({
+          mode: "igor-direct",
+          command: { file: direct.file, args: direct.args },
+          label: "Igor",
+          allowFallback: true
+        });
+      } else {
+        appendGameLog("stdout", `Skipping direct Igor fast-path (${direct.reason}); using gm-cli run`);
+        launchGameRunner({
+          mode: "gm-cli",
+          command: buildGmCliCommand(),
+          label: "gm-cli",
+          allowFallback: false
+        });
+      }
     } catch (error) {
-      appendGameLog("stderr", error instanceof Error ? error.message : "Failed to start gm-cli");
+      appendGameLog("stderr", error instanceof Error ? error.message : "Failed to start game runner");
       gameLastExitCode = null;
       setGameStatus("error");
-      return res.status(500).json({ ...getGameStatus(), error: "Failed to start gm-cli" });
+      return res.status(500).json({ ...getGameStatus(), error: "Failed to start game runner" });
     }
 
-    gameProcess = child;
-    appendGameLog("stdout", `gm-cli process started (pid ${child.pid})`);
-    const stdoutBuffer = createGameOutputBuffer("stdout");
-    const stderrBuffer = createGameOutputBuffer("stderr");
-    child.stdout?.on("error", error => appendGameLog("stderr", error.message));
-    child.stderr?.on("error", error => appendGameLog("stderr", error.message));
-
-    child.stdout?.on("data", (chunk) => {
-      stdoutBuffer.push(chunk);
-      const text = stripAnsi(chunk.toString());
-      if (/error|failed|exception|compile/i.test(text) && !/0 error/i.test(text)) {
-        setGameStatus("error");
-      }
-    });
-
-    child.stderr?.on("data", (chunk) => {
-      stderrBuffer.push(chunk);
-      const text = stripAnsi(chunk.toString());
-      if (/error|failed|exception|compile/i.test(text)) {
-        setGameStatus("error");
-      }
-    });
-
-    child.on("spawn", () => {
-      if (gameRunTimer) clearTimeout(gameRunTimer);
-      gameRunTimer = setTimeout(() => {
-        if (gameProcess === child && child.exitCode === null && gameStatus === "building") {
-          setGameStatus("running");
-        }
-      }, 1500);
-    });
-
-    child.on("error", (error) => {
-      appendGameLog("stderr", error.message);
-      gameLastExitCode = null;
-      setGameStatus("error");
-    });
-
-    child.on("close", (code, signal) => {
-      if (gameProcess !== child) {
-        if (gameStatus !== "idle") setGameStatus("idle");
-        return;
-      }
-      if (gameRunTimer) clearTimeout(gameRunTimer);
-      gameLastExitCode = typeof code === "number" ? code : signal ? 1 : null;
-      stdoutBuffer.flush();
-      stderrBuffer.flush();
-      appendGameLog("stdout", `gm-cli run exited (code ${gameLastExitCode}${signal ? `, signal ${signal}` : ""})`);
-      gameProcess = null;
-      gameLastError = parseGameMakerLastError(gameLastExitCode);
-      setGameStatus(gameLastExitCode === 0 ? "idle" : "error");
-    });
-
     res.status(202).json({ ...getGameStatus(), started: true });
+    } finally {
+      gameStarting = false;
+    }
   });
 
   app.post(`${routePrefix}/stop`, async (_req, res) => {
-    if (!gameProcess) {
-      gameStatus = "idle";
-      return res.json({ ...getGameStatus(), stopped: false });
+    const stopped = await stopActiveGame("Game process stopped.");
+    res.json({ ...getGameStatus(), stopped });
+  });
+}
+
+function resolveAuthorizedBuildFile(reqBodyOrQuery) {
+  const defaultDir = defaultWindowsBuildDir(projectRoot);
+  const requestedPath = typeof reqBodyOrQuery?.path === "string" ? reqBodyOrQuery.path.trim() : "";
+  const requestedFile = typeof reqBodyOrQuery?.file === "string" ? reqBodyOrQuery.file.trim() : "";
+  if (requestedPath) {
+    const abs = path.resolve(requestedPath);
+    const known = allowedBuildArtifacts.get(abs.toLowerCase());
+    if (known && fs.existsSync(known) && fs.statSync(known).isFile()) {
+      return known;
+    }
+    const rel = path.relative(defaultDir, abs);
+    if (!rel.startsWith("..") && !path.isAbsolute(rel) && !rel.includes(path.sep)) {
+      return resolveArtifactInBuildDir(defaultDir, path.basename(abs));
+    }
+    throw Object.assign(new Error("허용되지 않은 빌드 파일 경로입니다."), { statusCode: 403 });
+  }
+  if (requestedFile) {
+    return resolveArtifactInBuildDir(defaultDir, requestedFile);
+  }
+  if (windowsBuildState.lastOutputFile) {
+    const abs = path.resolve(windowsBuildState.lastOutputFile);
+    const known = allowedBuildArtifacts.get(abs.toLowerCase());
+    if (known && fs.existsSync(known) && fs.statSync(known).isFile()) {
+      return known;
+    }
+  }
+  throw Object.assign(new Error("빌드 산출물 파일을 찾을 수 없습니다."), { statusCode: 404 });
+}
+
+function registerWindowsBuildRoutes(routePrefix) {
+  app.get(`${routePrefix}/info`, (_req, res) => {
+    const defaultDir = defaultWindowsBuildDir(projectRoot);
+    const projectName = gmCli.yypPath
+      ? path.basename(gmCli.yypPath, path.extname(gmCli.yypPath))
+      : path.basename(projectRoot);
+    const configs = [];
+    try {
+      if (gmCli.yypPath && fs.existsSync(gmCli.yypPath)) {
+        const yyp = parseGmJsonShared(fs.readFileSync(gmCli.yypPath, "utf8"));
+        const collectConfigs = (node) => {
+          if (!node || typeof node !== "object") return;
+          if (typeof node.name === "string" && node.name.trim()) configs.push(node.name.trim());
+          if (Array.isArray(node.children)) node.children.forEach(collectConfigs);
+        };
+        collectConfigs(yyp?.configs);
+      }
+    } catch {
+      // Ignore config parse failure; fallback to Default
+    }
+    const artifacts = listWindowsBuildArtifacts(defaultDir).map(({ fullPath, ...rest }) => {
+      allowedBuildArtifacts.set(path.resolve(fullPath).toLowerCase(), path.resolve(fullPath));
+      return { ...rest, path: fullPath };
+    });
+    res.json({
+      ok: true,
+      available: Boolean(gmCli.yypPath),
+      platform: process.platform,
+      projectName,
+      defaultOutputDir: defaultDir,
+      configs: [...new Set(["Default", ...configs])],
+      visualStudioSdks: detectVisualStudioDevCmds(),
+      buildState: windowsBuildState,
+      gameStatus: getGameStatus(),
+      artifacts
+    });
+  });
+
+  app.post(routePrefix, async (req, res) => {
+    if (cleanInProgress) {
+      return res.status(409).json({ ...getGameStatus(), error: "빌드 캐시 정리가 진행 중입니다." });
+    }
+    if (gameStarting || playtestInProgress) {
+      return res.status(409).json({
+        ...getGameStatus(),
+        error: playtestInProgress ? "플레이 검사가 진행 중입니다." : "다른 게임/빌드 작업이 시작 중입니다."
+      });
+    }
+    if (gameProcess && gameProcess.exitCode === null) {
+      return res.status(409).json({
+        ...getGameStatus(),
+        error: activeBuildMode === "package"
+          ? "Windows 빌드가 이미 진행 중입니다."
+          : "실행 중인 게임을 먼저 종료해 주세요."
+      });
+    }
+    if (!gmCli.yypPath) {
+      return res.status(404).json({ ...getGameStatus(), error: "No .yyp project was detected" });
     }
 
-    const child = gameProcess;
-    if (process.platform === "win32" && child.pid) {
-      await new Promise((resolve) => {
-        execFile("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true }, (error) => {
-          appendGameLog("stdout", error ? `Process tree stop requested for pid ${child.pid}` : `Process tree stopped (pid ${child.pid})`);
-          resolve();
-        });
+    const projectName = path.basename(gmCli.yypPath, path.extname(gmCli.yypPath));
+    let options;
+    try {
+      options = resolveWindowsBuildOptions(req.body, { projectRoot, projectName });
+    } catch (error) {
+      return res.status(error?.statusCode || 400).json({
+        ...getGameStatus(),
+        error: error instanceof Error ? error.message : "잘못된 빌드 옵션입니다."
       });
-    } else if (child.pid) {
+    }
+
+    gameStarting = true;
+    try {
+    if (options.cleanFirst) {
       try {
-        process.kill(-child.pid, "SIGTERM");
-      } catch {
-        child.kill("SIGTERM");
+        await performClean();
+      } catch (error) {
+        return res.status(error?.statusCode || 500).json({
+          ...getGameStatus(),
+          ok: false,
+          error: error instanceof Error ? error.message : "빌드 캐시 정리에 실패했습니다."
+        });
       }
     }
 
-    gameLastExitCode = 143;
-    gameProcess = null;
-    setGameStatus("idle");
-    appendGameLog("stdout", "Game process stopped.");
-    res.json({ ...getGameStatus(), stopped: true });
+    gameLogs = [];
+    lastGameLogLine = null;
+    gameLastError = null;
+    gameLastExitCode = null;
+    activeBuildMode = "package";
+    windowsBuildState = {
+      ...windowsBuildState,
+      active: true,
+      runtime: options.runtime,
+      packageType: options.packageType,
+      config: options.config,
+      outputPath: options.outputPath,
+      outputDir: options.outputDir,
+      fileName: options.fileName,
+      startedAt: new Date().toISOString(),
+      finishedAt: null,
+      lastExitCode: null,
+      error: null
+    };
+    setGameStatus("building");
+
+    let cacheRoot;
+    try {
+      ({ cacheRoot } = await gmCli.getOfficialCacheRoot());
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Failed to resolve gm-cli cache";
+      appendGameLog("stderr", message);
+      activeBuildMode = null;
+      windowsBuildState = { ...windowsBuildState, active: false, finishedAt: new Date().toISOString(), error: message };
+      setGameStatus("error");
+      return res.status(500).json({ ...getGameStatus(), error: message });
+    }
+
+    try {
+      fs.mkdirSync(options.outputDir, { recursive: true });
+      const args = buildWindowsPackageArgs({ cacheRoot, yypPath: gmCli.yypPath, options });
+      const command = gmCli.gmCliCommand(args);
+      const display = [command.file, ...command.args].map((arg) => (/\s/.test(arg) ? `"${arg}"` : arg)).join(" ");
+      appendGameLog("stdout", `Starting Windows ${options.runtime.toUpperCase()} package build (${options.packageType.toUpperCase()})`);
+      appendGameLog("stdout", `Output: ${options.outputPath}`);
+      appendGameLog("stdout", `Command: ${display}`);
+
+      const child = spawn(command.file, command.args, {
+        cwd: projectRoot,
+        env: gmCli.getGmCliEnv(),
+        windowsHide: true,
+        shell: false,
+        stdio: ["ignore", "pipe", "pipe"]
+      });
+      gameProcess = child;
+      appendGameLog("stdout", `gm-cli package process started (pid ${child.pid})`);
+
+      const stdoutBuffer = createGameOutputBuffer("stdout");
+      const stderrBuffer = createGameOutputBuffer("stderr");
+      child.stdout?.on("error", (error) => appendGameLog("stderr", error.message));
+      child.stderr?.on("error", (error) => appendGameLog("stderr", error.message));
+      child.stdout?.on("data", (chunk) => stdoutBuffer.push(chunk));
+      child.stderr?.on("data", (chunk) => stderrBuffer.push(chunk));
+
+      child.on("error", (error) => {
+        appendGameLog("stderr", error.message);
+        gameLastExitCode = null;
+        windowsBuildState = {
+          ...windowsBuildState,
+          active: false,
+          finishedAt: new Date().toISOString(),
+          lastExitCode: null,
+          error: error.message
+        };
+        activeBuildMode = null;
+        gameProcess = null;
+        setGameStatus("error");
+      });
+
+      child.on("close", (code, signal) => {
+        if (gameProcess !== child) return;
+        const exitCode = typeof code === "number" ? code : signal ? 1 : null;
+        stdoutBuffer.flush();
+        stderrBuffer.flush();
+        gameLastExitCode = exitCode;
+        gameProcess = null;
+        activeBuildMode = null;
+
+        let outputExists = false;
+        let outputSize = 0;
+        if (exitCode === 0) {
+          try {
+            const stat = fs.statSync(options.outputPath);
+            outputExists = stat.isFile();
+            outputSize = stat.size;
+          } catch {
+            outputExists = false;
+          }
+        }
+
+        if (exitCode === 0 && outputExists) {
+          const resolved = path.resolve(options.outputPath);
+          allowedBuildArtifacts.set(resolved.toLowerCase(), resolved);
+          windowsBuildState = {
+            ...windowsBuildState,
+            active: false,
+            finishedAt: new Date().toISOString(),
+            lastExitCode: 0,
+            lastOutputFile: resolved,
+            lastOutputSize: outputSize,
+            error: null
+          };
+          gameLastError = null;
+          appendGameLog("stdout", `Windows 빌드 완료: ${resolved} (${(outputSize / (1024 * 1024)).toFixed(2)} MB)`);
+          setGameStatus("idle");
+        } else {
+          const message = exitCode === 0
+            ? `빌드 프로세스는 종료됐지만 출력 파일을 찾지 못했습니다: ${options.outputPath}`
+            : `Windows 빌드 실패 (code ${exitCode}${signal ? `, signal ${signal}` : ""})`;
+          appendGameLog("stderr", message);
+          gameLastError = parseGameMakerLastError(exitCode) || {
+            summary: message,
+            rawTrace: gameLogs.slice(-80).join("\n"),
+            exitCode,
+            timestamp: new Date().toISOString()
+          };
+          windowsBuildState = {
+            ...windowsBuildState,
+            active: false,
+            finishedAt: new Date().toISOString(),
+            lastExitCode: exitCode,
+            error: gameLastError.summary || message
+          };
+          setGameStatus("error");
+        }
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Failed to start Windows package build";
+      appendGameLog("stderr", message);
+      activeBuildMode = null;
+      gameProcess = null;
+      windowsBuildState = {
+        ...windowsBuildState,
+        active: false,
+        finishedAt: new Date().toISOString(),
+        lastExitCode: null,
+        error: message
+      };
+      setGameStatus("error");
+      return res.status(500).json({ ...getGameStatus(), error: message });
+    }
+
+    res.status(202).json({ ...getGameStatus(), started: true, options });
+    } finally {
+      gameStarting = false;
+    }
+  });
+
+  app.post(`${routePrefix}/cancel`, async (_req, res) => {
+    if (activeBuildMode !== "package" && !windowsBuildState.active) {
+      return res.json({ ...getGameStatus(), stopped: false });
+    }
+    const stopped = await stopActiveGame("Windows package build cancelled.");
+    windowsBuildState = {
+      ...windowsBuildState,
+      active: false,
+      finishedAt: new Date().toISOString(),
+      lastExitCode: gameLastExitCode,
+      error: "빌드가 취소되었습니다."
+    };
+    activeBuildMode = null;
+    res.json({ ...getGameStatus(), stopped });
+  });
+
+  app.post(`${routePrefix}/reveal`, async (req, res) => {
+    try {
+      const target = resolveAuthorizedBuildFile(req.body);
+      const result = await revealBuildFile(target);
+      res.json({ ...result, path: target });
+    } catch (error) {
+      res.status(error?.statusCode || 500).json({ error: error instanceof Error ? error.message : "폴더 열기 실패" });
+    }
+  });
+
+  app.get(`${routePrefix}/download`, (req, res) => {
+    try {
+      const target = resolveAuthorizedBuildFile(req.query);
+      res.download(target, path.basename(target));
+    } catch (error) {
+      res.status(error?.statusCode || 500).json({ error: error instanceof Error ? error.message : "다운로드 실패" });
+    }
   });
 }
 
@@ -12635,6 +13568,9 @@ registerCleanRoutes("/local/clean");
 
 registerGameRoutes("/api/local/game");
 registerGameRoutes("/local/game");
+
+registerWindowsBuildRoutes("/api/local/build/windows");
+registerWindowsBuildRoutes("/local/build/windows");
 
 app.get("/api/local/files", (req, res) => {
   const relative = String(req.query.path || "");
@@ -12717,18 +13653,19 @@ function saveSoundBufferFile(name, buffer, ext, { duration, sampleRate, bitDepth
   const targetFile = path.join(directory, soundFile);
   return withProjectBackup([directory, yyPath], (backupRoot) => {
     fs.mkdirSync(directory, { recursive: true });
-    fs.writeFileSync(targetFile, buffer);
+    writeFileAtomicSync(targetFile, buffer);
     for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
       if (!entry.isFile()) continue;
+      if (path.extname(entry.name).toLowerCase() === ".yy") continue;
       const entryPath = path.join(directory, entry.name);
       const isOldSoundFile = entry.name === name || entry.name.startsWith(`${name}.`);
-      if (isOldSoundFile && entryPath !== targetFile) fs.rmSync(entryPath, { force: true });
+      if (isOldSoundFile && entryPath !== targetFile) rmWithRetrySync(entryPath, { force: true });
     }
     metadata.soundFile = soundFile;
     if (Number.isFinite(Number(duration)) && Number(duration) >= 0) metadata.duration = Number(duration);
     if (Number.isFinite(Number(sampleRate)) && Number(sampleRate) > 0) metadata.sampleRate = Number(sampleRate);
     if ([0, 1].includes(Number(bitDepth))) metadata.bitDepth = Number(bitDepth);
-    fs.writeFileSync(yyPath, `${JSON.stringify(metadata, null, 2)}\n`, "utf8");
+    writeGmYy(yyPath, metadata);
     return {
       ok: true,
       soundFile,
@@ -12743,18 +13680,40 @@ function saveSoundBufferFile(name, buffer, ext, { duration, sampleRate, bitDepth
 const agentBusy = registerAgent(app, {
   diagnose: gmlParserManager.diagnose,
   saveSoundBuffer: saveSoundBufferFile,
+  withWriteLock: (action) => projectLocks.write.run(action),
   async reloadObjectParser(name) {
     await gmlParserManager.reloadObjectInParser(name).catch(() => gmlParserManager.refresh().catch(() => {}));
     invalidateGmlProjectSymbols();
   },
-  gameBusy: () => Boolean(gameProcess && gameProcess.exitCode === null),
+  gameBusy: () => Boolean(gameStarting || cleanInProgress || (gameProcess && gameProcess.exitCode === null)),
+  stopGame: () => stopActiveGame("플레이 검사를 위해 실행 중인 게임을 종료했습니다."),
+  async withPlaytestLock(action) {
+    if (playtestInProgress || cleanInProgress || gameStarting) {
+      throw Object.assign(new Error("다른 빌드/정리/플레이 검사가 진행 중입니다. 잠시 후 다시 시도하세요."), { preLaunch: true });
+    }
+    playtestInProgress = true;
+    try {
+      return await action();
+    } finally {
+      playtestInProgress = false;
+      activePlaytestStop = null;
+    }
+  },
+  registerPlaytestStop(stopFn) {
+    activePlaytestStop = stopFn;
+    return () => {
+      if (activePlaytestStop === stopFn) activePlaytestStop = null;
+    };
+  },
   compileVm: async ctx => (await import("./project/agentCompile.js")).compileVm(ctx),
   recordInterrupted(userMessageId, data, sessionId) {
     // A closed tab cannot append the reply with the manual rollback handle.
-    const messages = readChatLog(sessionId);
-    const user = messages.at(-1);
-    if (!userMessageId || user?.role !== "user" || user.id !== userMessageId) return;
-    writeChatLog([...messages, { role: "assistant", id: userMessageId + "-reply", data }], sessionId);
+    void projectLocks.chat.run(() => {
+      const messages = readChatLog(sessionId);
+      const user = messages.at(-1);
+      if (!userMessageId || user?.role !== "user" || user.id !== userMessageId) return;
+      writeChatLog([...messages, { role: "assistant", id: userMessageId + "-reply", data }], sessionId);
+    });
   },
   planChanged() { broadcast({ planRevision: randomUUID() }); },
   manager, gmCli, projectRoot, requireProjectYyp, getProjectResourceOrderPath,
@@ -12769,6 +13728,9 @@ const agentBusy = registerAgent(app, {
     manager.initialize();
     resetSpriteCache();
     invalidateGmlProjectSymbols();
+    if (paths.some((p) => /\.(?:gml|yy|yyp)$/i.test(p))) {
+      void gmlParserManager.refresh().catch(() => {});
+    }
     for (const relative of paths) manager.updateFileCache(relative);
     broadcast({ status: "synchronized", projectMap: manager.projectMap, recentlyModified: manager.recentlyModified,
       agentChange: { id: randomUUID(), paths } });
@@ -13311,18 +14273,76 @@ async function handleLocalApply(req, res) {
 app.post("/api/local/apply", handleLocalApply);
 app.post("/local/apply", handleLocalApply);
 
+function assertSafeExternalAssetUrl(rawUrl) {
+  let parsed;
+  try {
+    parsed = new URL(String(rawUrl || ""));
+  } catch {
+    throw Object.assign(new Error("Invalid sourceUrl"), { status: 400 });
+  }
+  if (parsed.protocol !== "https:") {
+    throw Object.assign(new Error("Only HTTPS sourceUrl is allowed"), { status: 400 });
+  }
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (
+    !host ||
+    host === "localhost" ||
+    host.endsWith(".local") ||
+    host === "metadata.google.internal" ||
+    /^127\./.test(host) ||
+    /^10\./.test(host) ||
+    /^192\.168\./.test(host) ||
+    /^169\.254\./.test(host) ||
+    /^172\.(?:1[6-9]|2\d|3[01])\./.test(host) ||
+    /^0\./.test(host) ||
+    host === "::1" ||
+    /^(?:fc|fd|fe80:)/i.test(host)
+  ) {
+    throw Object.assign(new Error("Private or loopback sourceUrl is not allowed"), { status: 403 });
+  }
+  return parsed;
+}
+
+function assertSafeLocalSourceFile(rawPath) {
+  if (typeof rawPath !== "string" || !rawPath.trim()) {
+    throw Object.assign(new Error("Source file path is required"), { status: 400 });
+  }
+  const candidate = path.isAbsolute(rawPath) ? path.resolve(rawPath) : path.resolve(projectRoot, rawPath);
+  assertSafeProjectPath(candidate);
+  if (!fs.existsSync(candidate) || fs.lstatSync(candidate).isSymbolicLink() || !fs.statSync(candidate).isFile()) {
+    throw Object.assign(new Error("Source file must exist inside the active project"), { status: 400 });
+  }
+  return assertSafeProjectPath(fs.realpathSync.native(candidate));
+}
+
 app.post("/api/local/gm-cli/add-resource", async (req, res) => {
   const { type, name, folder, sourcePath, sourceUrl, fshPath, vshPath, gmlPath } = req.body || {};
   let tempDir = null;
   try {
-    let resolvedSource = sourcePath;
+    let resolvedSource = sourcePath ? assertSafeLocalSourceFile(sourcePath) : null;
     if (sourceUrl) {
-      const response = await fetch(sourceUrl);
-      if (!response.ok) throw new Error(`Failed to download generated asset (${response.status})`);
-      tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "gm-asset-"));
-      const urlName = path.basename(new URL(sourceUrl).pathname);
-      resolvedSource = path.join(tempDir, urlName || "asset");
-      fs.writeFileSync(resolvedSource, Buffer.from(await response.arrayBuffer()));
+      const parsedUrl = assertSafeExternalAssetUrl(sourceUrl);
+      const ac = new AbortController();
+      const timeout = setTimeout(() => ac.abort(), 30_000);
+      try {
+        const response = await fetch(parsedUrl.href, { signal: ac.signal, redirect: "error" });
+        if (!response.ok) throw Object.assign(new Error(`Failed to download generated asset (${response.status})`), { status: 502 });
+        const MAX_ASSET_BYTES = 32 * 1024 * 1024;
+        const contentLen = Number(response.headers.get("content-length") || 0);
+        if (contentLen > MAX_ASSET_BYTES) {
+          throw Object.assign(new Error("Downloaded asset exceeds 32MB limit"), { status: 413 });
+        }
+        const buf = Buffer.from(await response.arrayBuffer());
+        if (buf.byteLength > MAX_ASSET_BYTES) {
+          throw Object.assign(new Error("Downloaded asset exceeds 32MB limit"), { status: 413 });
+        }
+        tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "gm-asset-"));
+        const rawBase = path.basename(parsedUrl.pathname).replace(/[^A-Za-z0-9_.-]/g, "_");
+        resolvedSource = path.join(tempDir, rawBase && rawBase !== "." && rawBase !== ".." ? rawBase : "asset");
+        fs.writeFileSync(resolvedSource, buf);
+      } finally {
+        clearTimeout(timeout);
+      }
     }
     let result;
     if (type === "sprite") {
@@ -13330,9 +14350,12 @@ app.post("/api/local/gm-cli/add-resource", async (req, res) => {
     } else if (type === "sound") {
       result = await gmCli.addSound({ name, soundPath: resolvedSource, folder });
     } else if (type === "script") {
-      result = await gmCli.addScript({ name, gmlPath: gmlPath || resolvedSource, folder });
+      const safeGml = gmlPath ? assertSafeLocalSourceFile(gmlPath) : resolvedSource;
+      result = await gmCli.addScript({ name, gmlPath: safeGml, folder });
     } else if (type === "shader") {
-      result = await gmCli.addShader({ name, fshPath: fshPath || sourcePath, vshPath, folder });
+      const safeFsh = fshPath ? assertSafeLocalSourceFile(fshPath) : resolvedSource;
+      const safeVsh = assertSafeLocalSourceFile(vshPath);
+      result = await gmCli.addShader({ name, fshPath: safeFsh, vshPath: safeVsh, folder });
     } else {
       return res.status(400).json({ error: "Unsupported gm-cli resource type" });
     }
@@ -13340,7 +14363,8 @@ app.post("/api/local/gm-cli/add-resource", async (req, res) => {
     broadcast({ status: "synchronized", recentlyModified: manager.recentlyModified, projectMap: manager.projectMap });
     res.json({ applied: true, result, projectMap: manager.projectMap });
   } catch (error) {
-    res.status(502).json({
+    const status = Number.isInteger(error?.status) ? error.status : 502;
+    res.status(status).json({
       error: error instanceof Error ? error.message : "gm-cli resource registration failed"
     });
   } finally {
@@ -13348,26 +14372,45 @@ app.post("/api/local/gm-cli/add-resource", async (req, res) => {
   }
 });
 
-const liveProject = registerLiveProject(app, { project, workspaceId, notifyEditors, studioOpen,
-    roomInfo: () => manager.projectMap.roomMeta });
-const studio = registerStudio(app, project, workspaceId, (paths, settingsChanged) => {
-  if (settingsChanged) notifyEditors({kind:"studioSettings"});
-  if (!paths.length) return;
-  for (const file of paths) liveProject.change(path.join(projectRoot, file));
-  const structural = paths.some(p => /\.yyp?$/i.test(p));
-  if (structural) manager.initialize();
-  for (const file of paths) manager.updateFileCache(file);
-  const sources = paths.filter(p => /\.gml$/i.test(p));
-  if (structural || sources.length) invalidateGmlProjectSymbols();
-  const agentChange = { id:randomUUID(), paths };
-  broadcast({ status:"synchronized", projectMap:manager.projectMap, recentlyModified:manager.recentlyModified, agentChange });
-  // The normal resource stream pauses in background tabs. Deliver every
-  // changed path on the always-connected workspace stream as well.
-  notifyEditors({kind:"studioSaved",agentChange});
+const recentSelfWrites = new Map();
+const SELF_WRITE_TTL_MS = 650;
+const watchPathKey = (filePath) => process.platform === "win32"
+  ? path.resolve(filePath).toLowerCase()
+  : path.resolve(filePath);
+function sourceStamp(filePath) {
+  if (!/\.gml$/i.test(filePath)) return;
+  const stat = fs.statSync(filePath, { bigint: true, throwIfNoEntry: false });
+  return stat && [stat.ino, stat.mtimeNs, stat.size].join("/");
+}
+const unregisterSelfWrite = registerSelfWriteObserver((resolvedPath) => {
+  resources.watch(resolvedPath);
+  liveProject.change(resolvedPath);
+  const key = watchPathKey(resolvedPath);
+  const now = Date.now();
+  recentSelfWrites.set(key, { time: now, stamp: sourceStamp(resolvedPath) });
+  if (recentSelfWrites.size > 256) {
+    for (const [k, entry] of recentSelfWrites) {
+      if (now - entry.time > SELF_WRITE_TTL_MS * 2) recentSelfWrites.delete(k);
+    }
+  }
 });
+function isRecentSelfWrite(filePath) {
+  const key = watchPathKey(filePath);
+  const entry = recentSelfWrites.get(key);
+  if (!entry) return false;
+  // Another editor can replace the source immediately after our atomic write.
+  if (Date.now() - entry.time <= SELF_WRITE_TTL_MS && entry.stamp === sourceStamp(filePath)) return true;
+  recentSelfWrites.delete(key);
+  return false;
+}
+
 const watcher = startProjectWatcher(() => chokidar.watch(projectRoot, {
   ignored: (input) => {
     const normalized = input.replace(/\\/g, "/");
+    const base = path.posix.basename(normalized);
+    if (/\.tmp(?:$|[.-])/i.test(base) || /\.bak-[0-9a-f]+$/i.test(base) || /\.stage-[0-9a-f]+$/i.test(base)) {
+      return true;
+    }
     return normalized.includes("/.gm_cache/") || normalized.endsWith("/.gm_cache") ||
       normalized.includes("/.git/") ||
       normalized.includes("/_gm_client/") ||
@@ -13380,7 +14423,11 @@ const watcher = startProjectWatcher(() => chokidar.watch(projectRoot, {
 }), {
   onFile: handleProjectFile,
   onReady(recovered) {
-    if (recovered) refreshWatchedProject();
+    if (recovered) {
+      pendingWatchResetSprites = true;
+      invalidateGmlIndex();
+      refreshWatchedProject();
+    }
     liveProject.ready(recovered);
   },
   onFailure(error) {
@@ -13389,14 +14436,27 @@ const watcher = startProjectWatcher(() => chokidar.watch(projectRoot, {
   }
 });
 let projectRetry;
+let watchBroadcastTimer;
+let pendingWatchResetSprites = false;
+function scheduleProjectBroadcast() {
+  clearTimeout(watchBroadcastTimer);
+  watchBroadcastTimer = setTimeout(() => {
+    if (!disposed) broadcast({ status: "synchronized", recentlyModified: manager.recentlyModified, projectMap: manager.projectMap });
+  }, 120);
+}
+
 function refreshWatchedProject(attempt = 0) {
   if (disposed) return;
   clearTimeout(projectRetry);
+  const resetSprites = pendingWatchResetSprites;
+  pendingWatchResetSprites = false;
   try {
     manager.parseProject();
-    resetSpriteCache(true);
+    resources.registrations(manager.projectMap.resources);
+    if (resetSprites) resetSpriteCache(true);
     broadcast({ status: "synchronized", recentlyModified: manager.recentlyModified, projectMap: manager.projectMap });
   } catch (error) {
+    pendingWatchResetSprites = pendingWatchResetSprites || resetSprites;
     // Editors may replace the file in several writes. Keep the last valid map.
     if (attempt < 3) projectRetry = setTimeout(() => refreshWatchedProject(attempt + 1), 200 * 2 ** attempt);
     else console.error("[Project watcher] Could not refresh project:", error.message);
@@ -13406,23 +14466,34 @@ function refreshWatchedProject(attempt = 0) {
 function handleProjectFile(event, filePath) {
   if (disposed) return;
   try {
+    resources.watch(filePath);
     liveProject.change(filePath, event);
     const relative = manager.toRelative(filePath);
     const extension = path.extname(relative).toLowerCase();
+    const selfWrite = isRecentSelfWrite(filePath);
     if (extension === ".yyp") {
-      refreshWatchedProject();
+      pendingWatchResetSprites = true;
+      if (!selfWrite) invalidateGmlIndex();
+      clearTimeout(projectRetry);
+      projectRetry = setTimeout(() => refreshWatchedProject(), 150);
     } else if (extension === ".gml" || extension === ".yy") {
       if (relative.startsWith("sprites/")) spriteMetadataCache.delete(path.resolve(filePath));
       if (event === "unlink") manager.fileCache.delete(relative);
       else manager.updateFileCache(relative);
+      if (!selfWrite) {
+        if (extension === ".gml" && event === "change") invalidateGmlIndex([relative]);
+        else if (extension === ".gml" || relative.startsWith("objects/") || relative.startsWith("scripts/")) invalidateGmlIndex();
+        else invalidateGmlProjectSymbols();
+      }
       if ((extension === ".yy" && relative.startsWith("rooms/")) ||
           (extension === ".gml" && relative.startsWith("objects/") && event !== "change")) {
         // Coalesce multi-file IDE saves and directory renames.
         clearTimeout(projectRetry);
-        projectRetry = setTimeout(() => refreshWatchedProject(), 100);
+        projectRetry = setTimeout(() => refreshWatchedProject(), 150);
         return;
       }
-      broadcast({ status: "synchronized", recentlyModified: manager.recentlyModified, projectMap: manager.projectMap });
+      if (selfWrite) return;
+      scheduleProjectBroadcast();
     }
   } catch (error) {
     console.warn("[Project watcher]", filePath, error.message);
@@ -13430,42 +14501,64 @@ function handleProjectFile(event, filePath) {
 }
 
 function stopGameOnExit() {
-  if (!gameProcess?.pid) return;
-  if (process.platform === "win32") {
-    execFile("taskkill", ["/pid", String(gameProcess.pid), "/T", "/F"], { windowsHide: true });
-  } else {
-    try {
-      process.kill(-gameProcess.pid, "SIGTERM");
-    } catch {
-      gameProcess.kill("SIGTERM");
-    }
+  if (typeof activePlaytestStop === "function") {
+    try { activePlaytestStop(); } catch {}
+    activePlaytestStop = null;
   }
+  if (!gameProcess?.pid) return;
+  killProcessTreeFireAndForget(gameProcess);
 }
 
 return {
   router: app, project, manager,
-  busy: () => agentBusy() || cleanInProgress || Boolean(gameProcess) || ["building", "cleaning", "running"].includes(gameStatus),
+  waitForIdleWrites: () => projectLocks.write.run(() => {}),
+  busy: () => agentBusy() || projectLocks.write.locked || cleanInProgress || gameStarting || playtestInProgress || Boolean(gameProcess) || ["building", "cleaning", "running"].includes(gameStatus),
   async close(exiting = false) {
     disposed = true;
+    resources.close();
     liveProject.close();
+    unregisterSelfWrite();
     if (exiting) stopGameOnExit();
+    else if (typeof activePlaytestStop === "function") {
+      try { activePlaytestStop(); } catch {}
+      activePlaytestStop = null;
+    }
     clearTimeout(projectRetry);
+    clearTimeout(watchBroadcastTimer);
+    clearTimeout(gameLogBroadcastTimer);
+    gameLogBroadcastTimer = null;
     await Promise.all([watcher.close(), gmlParserManager.dispose()]);
   }
 };
 }
 
 const app = express();
-// Only the local UI can call the bridge, even if a reverse proxy is misconfigured.
+const allowedLocalOriginPorts = new Set([String(localPort), "5173", "5175", "5176"]);
+function isAllowedLocalOrigin(origin) {
+  if (!origin) return true;
+  try {
+    const parsed = new URL(origin);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+    if (!/^(?:localhost|127\.0\.0\.1)$/i.test(parsed.hostname)) return false;
+    const port = parsed.port || (parsed.protocol === "https:" ? "443" : "80");
+    return allowedLocalOriginPorts.has(port);
+  } catch {
+    return false;
+  }
+}
+// Only the local UI on allowed studio ports can call the bridge.
 app.use((req, res, next) => {
   const origin = req.get("origin");
-  if (!/^(?:localhost|127\.0\.0\.1)$/i.test(req.hostname) ||
-      (origin && !/^https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?$/i.test(origin))) {
+  if (!/^(?:localhost|127\.0\.0\.1)$/i.test(req.hostname) || !isAllowedLocalOrigin(origin)) {
     return res.sendStatus(403);
   }
   next();
 });
-app.use(cors({ origin: true }));
+app.use(cors({
+  origin(origin, callback) {
+    callback(null, isAllowedLocalOrigin(origin));
+  }
+}));
 
 const sseClients = new Set();
 let lastState = {};
@@ -13523,7 +14616,7 @@ setInterval(() => {
 
 
 const workspace = await registerWorkspace(app, {
-  initialPath: projectPath?.trim() && path.resolve(projectPath.trim()),
+  initialPath: projectPath && path.resolve(projectPath),
   createContext: createProjectContext, onChange: broadcast
 });
 
@@ -13575,9 +14668,11 @@ process.on("unhandledRejection", reason => reportBackgroundError(reason, "unhand
 process.on("uncaughtException", reportBackgroundError);
 
 const server = app.listen(localPort, "127.0.0.1", () => {
-  console.log(`GM Studio local client: http://127.0.0.1:${localPort}`);
+  const actualPort = server.address()?.port ?? localPort;
+  allowedLocalOriginPorts.add(String(actualPort));
+  console.log(`GM Studio local client: http://127.0.0.1:${actualPort}`);
   console.log(`Project root: ${workspace.status().projectRoot || "(not selected)"}`);
-  process.send?.({ ready: true, port: server.address().port });
+  process.send?.({ ready: true, port: actualPort });
 });
 
 server.on("error", (error) => {
@@ -13589,9 +14684,18 @@ server.on("error", (error) => {
   process.exit(1);
 });
 
+let shuttingDown = false;
 async function shutdown() {
-  for (const client of sseClients) client.end();
-  await workspace.close();
+  if (shuttingDown) return;
+  shuttingDown = true;
+  const forceExit = setTimeout(() => process.exit(0), 5000);
+  forceExit.unref();
+  for (const client of sseClients) {
+    try { client.end(); } catch {}
+  }
+  sseClients.clear();
+  try { await workspace.close(); } catch {}
+  server.closeAllConnections?.();
   server.close(() => process.exit(0));
 }
 process.once("SIGINT", shutdown);

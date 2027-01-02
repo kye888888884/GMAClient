@@ -6,8 +6,6 @@ const path = require("node:path");
 const { spawn } = require("node:child_process");
 
 const clientDir = path.resolve(__dirname, "..");
-const projectDir = path.resolve(clientDir, "..");
-const sourceYyp = path.join(projectDir, "YoYoYo_GM.yyp");
 const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "gm-sound-upload-"));
 const tempYyp = path.join(tempRoot, "SmokeUpload.yyp");
 const tempPort = 4999;
@@ -68,7 +66,8 @@ async function jsonRequest(url, options) {
 }
 
 async function main() {
-  fs.copyFileSync(sourceYyp, tempYyp);
+  const { selectedProject } = await import("./selectedProject.mjs");
+  fs.copyFileSync(selectedProject().yypPath, tempYyp);
   fs.mkdirSync(path.join(tempRoot, "sounds"), { recursive: true });
 
   const serverProcess = spawn(process.execPath, [path.join(clientDir, "localServer.js")], {
@@ -76,7 +75,7 @@ async function main() {
     env: {
       ...process.env,
       PORT: String(tempPort),
-      GM_PROJECT_PATH: tempYyp
+      GM_PROJECT_DIR: "", GMA_DATA_DIR: path.join(tempRoot, ".test-data"), GM_PROJECT_PATH: tempYyp
     },
     stdio: ["ignore", "pipe", "pipe"]
   });

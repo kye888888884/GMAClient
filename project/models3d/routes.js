@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { commit } from "../backupManager.js";
+import { renameWithRetrySync, writeFileAtomicSync } from "../atomicFs.js";
 import { insertJsonArrayItem, removeJsonArrayObjects } from "../gmCliBridge.js";
 import express from "express";
 import multer from "multer";
@@ -34,25 +35,32 @@ function append(text, key, entry) {
 // Keep unrelated events, properties, and opaque fields in existing resources.
 const cameraName = "obj_gma_3d_camera";
 const v1Defaults = {z:"128",yaw:"0",pitch:"-20"};
-// SHA-256 of the ordered [filename, normalized source] pairs shipped in v1-v4.
+// SHA-256 of the ordered [filename, normalized source] pairs shipped in v1-v5.
 // Never silently overwrite edits just because a version marker is still present.
 const legacySources = {
   scr_gma_3d_collision: {
+    5:"fb3206a1293089097371769611d9e15122dbecb1b2d5aff490839811da70315e",
     4:"ae66b9fb9f9bb0bb66c114650e2fa8e123ccd10071a54ce7d4ac9305f7f3e345"
   },
   scr_gma_3d: {
+    5:[
+      "d3edbb28315ff1375c0e98bab4dc29add90757c3e9bae42215c5960ff179bf75",
+      "adefbe21c9290aa4f7538bba0560420ac8d071d5880b6e3b516ce3ec5d842c16"
+    ],
     4:"bd1f42314ac1139069c3fd04d950ff50f0d18f1b2a2c5ffe895dd351771e91ab",
     1:"0c01b1e89c5df78cdd7b1969591e3482ce44c1ccb42054b4965ce34cca3964c7",
     2:"e6cadb2257e914b4b90632e7c29f96ab1f7eb354b6b3c6226722766bcd714625",
     3:"5f99bfd9b5f461729005be1091a374a8afbbd216093aa23e7d4752eaeacd45ea"
   },
   obj_gma_3d_prop: {
+    5:"3334187a56001e2469fb078574d0a4334e94ef72529332d29530717b85647331",
     4:"c100650a2a0491beb73de8fcdb9dd297fb30a1c05dc17965e4f0ae9bd6c8ba9c",
     1:"211420c7778844631e8e4807bd2b1f34b3813aa8f83ee5b83bdff6acfaeffcb2",
     2:"2161e742434b6e51020497be6732db13c4ffed99059c57b728b0e7c30226b935",
     3:"0a2193f6be9e360c9fecb72bd821dcb9ff52a3fcd69e7ed07e31dfb19a4da0df"
   },
   obj_gma_3d_camera: {
+    5:"0d5fa9982250b4ce89a95eaaa418fd683286488a6f2d3f6875e9cde22756b404",
     4:"ef075492e5cb46f1ae10c3e3875323f97d5f40383a065f36d0a3ba9852253855",
     1:"a42c75b69f3924b688fb7a5ce7458f199cafc58a768077f25d098f34b152cc79",
     2:"f0ddd4f6bbb768797e9be544bdda28abe3d8815d182750bda2dce058687cf775",
@@ -136,8 +144,9 @@ function inspect(template, file, project) {
   const addsCollider = yy.name==="obj_gma_3d_prop" && existing &&
     metadata.properties.at(-1)?.name==="collider" &&
     JSON.stringify({...metadata,properties:metadata.properties.slice(0,-1)})===JSON.stringify(existing);
-  const stockUpgrade = installed && legacy &&
-    createHash("sha256").update(JSON.stringify(originals)).digest("hex")===legacy &&
+  const currentHash = createHash("sha256").update(JSON.stringify(originals)).digest("hex");
+  const legacyMatch = Array.isArray(legacy) ? legacy.includes(currentHash) : currentHash === legacy;
+  const stockUpgrade = installed && legacy && legacyMatch &&
     (!changes.has(yyFile) || addsCollider || (yy.name===cameraName &&
       JSON.stringify(metadata.eventList.slice(0,existing.eventList.length))===JSON.stringify(existing.eventList) &&
       existing.parent?.path===parent.path && existing.parent.name===parent.name));
@@ -390,14 +399,7 @@ export function registerModels3d(app, { projectRoot, requireProjectYyp, getProje
       if (!Buffer.isBuffer(data) || data.length < 8 || !data.subarray(0, 8).equals(pngMagic)) {
         return res.status(400).json({ error: "올바른 PNG 이미지가 아닙니다." });
       }
-      fs.mkdirSync(path.dirname(preview), { recursive: true });
-      const tmp = preview + "." + randomUUID() + ".tmp";
-      try {
-        fs.writeFileSync(tmp, data, { flag: "wx" });
-        fs.renameSync(tmp, preview);
-      } finally {
-        fs.rmSync(tmp, { force: true });
-      }
+      writeFileAtomicSync(preview, data);
       const st = fs.statSync(preview);
       res.json({ ok: true, size: st.size, mtimeMs: st.mtimeMs });
     } catch (error) {
@@ -528,12 +530,12 @@ export function registerModels3d(app, { projectRoot, requireProjectYyp, getProje
         const done = [];
         try {
           for (const [from, to] of caseRenames) {
-            fs.renameSync(from, to);
+            renameWithRetrySync(from, to);
             done.push([from, to]);
           }
         } catch (err) {
           for (const [from, to] of done.reverse()) {
-            try { fs.renameSync(to, from); } catch { /* best-effort rollback */ }
+            try { renameWithRetrySync(to, from); } catch { /* best-effort rollback */ }
           }
           throw err;
         }

@@ -49,7 +49,7 @@ function newPlacement(item: GmlPlacement) {
 
 function verify(next: Project, index: NativeIndex, space: Workspace) {
   if (next?.mode !== 'gml') throw new Error('로컬 GML 프로젝트만 저장할 수 있습니다.')
-  validateGmlProject(next.gml, true)
+  validateGmlProject(next.gml, true, true)
   const p = next.gml
   if (!space.roomLayers.has(p.room) || Object.keys(p.roomCodes ?? {}).some(n => !space.roomLayers.has(n))) {
     throw new Error('프로젝트에 없는 룸입니다.')
@@ -86,13 +86,26 @@ function verify(next: Project, index: NativeIndex, space: Workspace) {
   }
 }
 
-function planObject(space: Workspace, changes: Changes, parent: Ref, current: GmlObject, old?: GmlObject) {
+type EventMove = { name: string; from: string; to: string }
+
+function planObject(space: Workspace, changes: Changes, parent: Ref, current: GmlObject, old: GmlObject | undefined, moves: EventMove[]) {
   const { disk } = space
   const name = current.name, yy = assetRef('objects',name).path
   const before = old?.events ?? {}, after = current.events
+  const destinations = new Map<string,string>(), sources = new Map<string,string>()
+  for (const {from,to} of moves) {
+    // Hints can only pair a validated removal with a validated addition.
+    if (typeof from !== 'string' || typeof to !== 'string' ||
+        !Object.hasOwn(before,from) || Object.hasOwn(after,from) || destinations.has(from) ||
+        Object.hasOwn(before,to) || !Object.hasOwn(after,to) || sources.has(to)) {
+      throw new Error('이벤트 변경 대상이 올바르지 않습니다. ' + name)
+    }
+    destinations.set(from,to)
+    sources.set(to,from)
+  }
   for (const [key, code] of Object.entries(after)) {
     const path = eventPath(name,key)
-    if (before[key] !== code) changes.set(path,disk.encode(path,code))
+    if (before[key] !== code) changes.set(path,disk.encode(eventPath(name,sources.get(key) ?? key),code))
   }
   for (const key of Object.keys(before)) if (!Object.hasOwn(after,key)) changes.set(eventPath(name,key), null)
   if (old && same(Object.keys(before),Object.keys(after)) &&
@@ -110,7 +123,12 @@ function planObject(space: Workspace, changes: Changes, parent: Ref, current: Gm
     const e = obj.eventList[i]
     // Keep an implicit self-collision registered when editing other object fields.
     const key = eventKey(e.eventType, e.eventNum, e.eventType === 4 && e.collisionObjectId == null ? name : e.collisionObjectId?.name)
-    if (Object.hasOwn(before,key) && !Object.hasOwn(after,key)) obj.eventList.splice(i,1)
+    const destination = destinations.get(key)
+    if (destination) {
+      const {eventType,eventNum,collisionObjectId} = newEvent(destination)
+      Object.assign(e,{eventType,eventNum,collisionObjectId})
+      registered.add(destination)
+    } else if (Object.hasOwn(before,key) && !Object.hasOwn(after,key)) obj.eventList.splice(i,1)
     else if (Object.hasOwn(after,key) && !Object.hasOwn(before,key)) throw new Error('기존 이벤트와 겹칩니다. ' + name + '.' + key)
     else registered.add(key)
   }
@@ -176,7 +194,7 @@ function planRooms(space: Workspace, changes: Changes, next: GmlProject) {
   }
 }
 
-export function planSave(space: Workspace, next: Project) {
+export function planSave(space: Workspace, next: Project, eventMoves: EventMove[] = []) {
   const { disk, project: { gml: old } } = space
   const changes: Changes = new Map()
   const index = parseYY<NativeIndex>(decoder.decode(disk.sources.get(disk.index)!))
@@ -210,7 +228,8 @@ export function planSave(space: Workspace, next: Project) {
         add.push(id)
       }
       if (same(prev,item)) continue
-      if (kind === 'objects') planObject(space,changes,parent,item as GmlObject,prev as GmlObject | undefined)
+      if (kind === 'objects') planObject(space,changes,parent,item as GmlObject,prev as GmlObject | undefined,
+        eventMoves.filter(move => move.name === name))
       if (kind === 'scripts') {
         if (!prev) metadata(disk,changes,id.path,{
           ...baseResource('GMScript',name,parent), isCompatibility:false, isDnD:false,

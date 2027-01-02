@@ -1,3 +1,4 @@
+import { useWaveformColors } from "/avoidance/studioTheme.js";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, ReactNode } from 'react'
 import { createPortal } from 'react-dom'
@@ -70,6 +71,7 @@ export function WaveformTrack({
   formatTime, onSeek, onMarker, onMarkerDragStart, onMarkerTimeChange, onMarkerDragEnd,
   onDeleteMarker, onDeleteRange, onMoveRange, onColorRange, range, onRangeChange, onLoopRange,
 }: WaveformTrackProps) {
+  const inks = useWaveformColors()
   const canvas = useRef<HTMLCanvasElement>(null)
   const overviewCanvas = useRef<HTMLCanvasElement>(null)
   const track = useRef<HTMLDivElement>(null)
@@ -190,15 +192,15 @@ export function WaveformTrack({
     const height = 88
     if (canvas.current!.width !== width) canvas.current!.width = width
     ctx.clearRect(0, 0, width, height)
-    ctx.fillStyle = '#171d2d'
+    ctx.fillStyle = inks.panel
     ctx.fillRect(0, 0, width, height)
     const contentScale = width / contentWidth
     const startX = TIMELINE_PADDING_X * contentScale
     const endX = (contentWidth - TIMELINE_PADDING_X) * contentScale
-    ctx.fillStyle = '#111725'
+    ctx.fillStyle = inks.workspace
     ctx.fillRect(0, 0, startX, height)
     ctx.fillRect(endX, 0, width - endX, height)
-    ctx.strokeStyle = '#536074'
+    ctx.strokeStyle = inks.muted
     for (const x of [startX, endX]) {
       ctx.beginPath()
       ctx.moveTo(Math.round(x) + 0.5, 0)
@@ -208,7 +210,7 @@ export function WaveformTrack({
     const interval = tickIntervals.find(value => value * (width / duration) >= 68) ?? 0.2
     for (let time = Math.floor(visibleStart / interval) * interval; time <= visibleEnd + interval; time += interval) {
       const x = timeToX(time) * contentScale
-      ctx.strokeStyle = '#293143'
+      ctx.strokeStyle = inks.border
       ctx.beginPath()
       ctx.moveTo(x, 0)
       ctx.lineTo(x, height)
@@ -220,27 +222,27 @@ export function WaveformTrack({
         const time = i / peaks.length * audioDuration
         const x = timeToX(time) * contentScale
         const h = Math.max(1, peaks[i] * 37)
-        ctx.fillStyle = '#557e80'
+        ctx.fillStyle = inks.focus
         const peakWidth = audioDuration / peaks.length / Math.max(1e-9, duration) * timeAxisWidth * contentScale
         ctx.fillRect(x, height / 2 - h, Math.max(1, peakWidth - 0.5), h * 2)
       }
     } else {
-      ctx.fillStyle = '#405064'
+      ctx.fillStyle = inks.border
       ctx.fillRect(0, height / 2, width, 1)
     }
-  }, [peaks, audioDuration, duration, zoom, visibleStart, visibleEnd, contentWidth, timeAxisWidth, trackWidth, timeToX])
+  }, [inks, peaks, audioDuration, duration, zoom, visibleStart, visibleEnd, contentWidth, timeAxisWidth, trackWidth, timeToX])
 
   useEffect(() => {
     const ctx = overviewCanvas.current?.getContext('2d')
     if (!ctx || duration <= 0) return
     const width = 900, height = 18
     ctx.clearRect(0, 0, width, height)
-    ctx.fillStyle = '#171d2d'
+    ctx.fillStyle = inks.panel
     ctx.fillRect(0, 0, width, height)
-    ctx.fillStyle = '#111725'
+    ctx.fillStyle = inks.workspace
     ctx.fillRect(0, 0, TIMELINE_PADDING_X, height)
     ctx.fillRect(width - TIMELINE_PADDING_X, 0, TIMELINE_PADDING_X, height)
-    ctx.strokeStyle = '#536074'
+    ctx.strokeStyle = inks.muted
     ctx.beginPath()
     ctx.moveTo(TIMELINE_PADDING_X + 0.5, 0)
     ctx.lineTo(TIMELINE_PADDING_X + 0.5, height)
@@ -252,7 +254,7 @@ export function WaveformTrack({
       for (let index = 0; index < peaks.length; index++) {
         if (peaks[index] < 0) continue
         const barHeight = Math.max(1, peaks[index] * (height - 2))
-        ctx.fillStyle = '#6f9c95'
+        ctx.fillStyle = inks.accent
         ctx.fillRect(TIMELINE_PADDING_X + index * barWidth,
           (height - barHeight) / 2, Math.max(1, barWidth), barHeight)
       }
@@ -270,7 +272,7 @@ export function WaveformTrack({
       ctx.arc(x, height / 2, 2, 0, Math.PI * 2)
       ctx.fill()
     }
-  }, [peaks, duration, markers, overviewAxisWidth])
+  }, [inks, peaks, duration, markers, overviewAxisWidth])
 
   const xToTime = useCallback((clientX: number, element: HTMLDivElement, scroll = scrollLeft, zoomLevel = zoom) => {
     const box = element.getBoundingClientRect()

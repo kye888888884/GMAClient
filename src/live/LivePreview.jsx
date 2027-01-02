@@ -80,7 +80,7 @@ export default function LivePreview({ workspace, minimized, setWindow, modalOpen
   const [view, setView] = useState({ connection:"connecting", playing:true, order:[], warnings:[], loading:true });
   const session = useLiveSession(stage, workspace.workspaceId, delta => {
     setView(current => ({ ...current, ...delta }));
-  });
+  }, undefined, workspace.activeProject.yypPath);
   useEffect(() => {
     session.current?.setSuspended(minimized || modalOpen);
   }, [minimized, modalOpen, workspace.workspaceId]);
@@ -130,6 +130,7 @@ export default function LivePreview({ workspace, minimized, setWindow, modalOpen
       </div>
       {error && <div className="gma-live-error" role="alert">{error}</div>}
       {view.audioError && <div className="gma-live-error">{view.audioError}</div>}
+      {view.saveError && <div className="gma-live-error" role="alert">{view.saveError}</div>}
       <p>게임 화면을 클릭하면 Tab과 단축키도 게임에 전달됩니다. 화면 밖을 클릭하면 해제됩니다.</p>
       <details>
         <summary>실행 상태 · 인스턴스 {status?.instances ?? 0} · 입자 {status?.particles ?? 0}</summary>

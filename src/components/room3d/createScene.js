@@ -3,7 +3,7 @@ import { watchCanvasContext } from "../../utils/canvasContext";
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { TransformControls } from "three/addons/controls/TransformControls.js";
-import { isCamera, isSpatial, valuesOf, visitBounds } from "./instances";
+import { PROP, isCamera, isSpatial, valuesOf, visitBounds } from "./instances";
 import { colliderOverlays, frustum, makeFloor, roomGrid, sceneAssets } from "./sceneAssets";
 import { createAssetPlanes, isFlatInstance } from "./assetPlanes";
 import { displayPoint, gmSpace } from "../models3d/gmSpace";
@@ -351,6 +351,7 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
     if (!active || dead || context.lost) return;
     const w=Math.round(sizeRef.current.width),h=Math.round(sizeRef.current.height);
     if (!w || !h) return;
+    // Coalesce sprite loads and layer edits into at most one repaint per frame.
     assetPlanes.update(props.current,objectMap,width,height);
     if (dirtySize) {
       renderer.setDrawingBufferSize(w,h,Math.min(window.devicePixelRatio||1,2));
@@ -462,7 +463,7 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
         if (layer.visible===false) continue;
         for (const i of layer.instances??[]) {
           if (p.show2d && isFlatInstance(i,objectMap,p.objectMappings)) continue;
-          if (isSpatial(i)) visitBounds(i,p.models,add,zUp);
+          if (isSpatial(i,objectMap)) visitBounds(i,p.models,add,zUp,objectMap);
           else if (p.draft.layer3dNames.includes(layer.name) || p.objectMappings?.[i.objectId?.name]?.model) {
             const extra=p.draft.instanceTransforms?.[i.name];
             add(i.x,i.y,Number.isFinite(Number(extra?.z))?Number(extra.z):0);
@@ -479,7 +480,7 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
     back.normalize();
     const right=new THREE.Vector3().crossVectors(camera.up,back).normalize();
     const up=new THREE.Vector3().crossVectors(back,right);
-    const tangent=Math.tan(rad(camera.fov/2));
+    const tangent=Math.tan(rad(persp.fov/2));
     const corner=new THREE.Vector3();
     let distance=20;
     for(let n=0;n<8;n++){
@@ -554,8 +555,11 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
     }
     const cam=!!p.placement.camera;
     const objName=p.placement.object || "";
-    const mapped=!cam && objName ? p.objectMappings?.[objName] : null;
-    const modelName=cam ? "" : (p.placement.model || mapped?.model || "");
+    const objMeta=objName ? objectMap.get(objName) : null;
+    const is3dObj=!!objMeta?.is3dProp;
+    const defaults=is3dObj ? objMeta.model3dDefaults : null;
+    const mapped=!cam && objName && !is3dObj ? p.objectMappings?.[objName] : null;
+    const modelName=cam ? "" : (p.placement.model || defaults?.model || mapped?.model || "");
     const model=modelName ? p.models.get(modelName) : null;
     const spriteName=!cam && !model && objName ? (objectSprites.get(objName) || "") : "";
     const mappedSpriteName=mapped?.model ? (objectSprites.get(objName) || "") : spriteName;
@@ -574,10 +578,11 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
       mapped.rotX??0, mapped.rotY??0, mapped.rotZ??0,
       mapped.scaleX??1, mapped.scaleY??1, mapped.scaleZ??1
     ].join(",") : "";
+    const defKey=defaults ? [defaults.rotX??0, defaults.rotY??0, defaults.scaleZ??1].join(",") : "";
     const modelVer=model?.version??model?.build?.mtimeMs??"missing";
     const spriteVer=spriteName ? (versions.get(spriteName)??0) : "";
     const boundsKey=(model?.bounds ?? []).join(",");
-    const stamp=`${cam?1:0}|${objName}|${modelName}:${modelVer}|${boundsKey}|m:${mapKey}|s:${spriteName}:${spriteVer}|b:${boxKey}`;
+    const stamp=`${cam?1:0}|${objName}|${modelName}:${modelVer}|${boundsKey}|m:${mapKey}|d:${defKey}|s:${spriteName}:${spriteVer}|b:${boxKey}`;
     ghostSpec={cam,bounds:[-16,-16,-16,16,16,16]};
     if (stamp!==ghostStamp) {
       ghostStamp=stamp;
@@ -607,8 +612,14 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
         },false);
         applyGhostStyle(holder);
       } else {
+        if (defaults) {
+          ghostVisual.rotation.set(-rad(Number(defaults.rotX)||0),-rad(Number(defaults.rotY)||0),0,"ZXY");
+          ghostVisual.scale.set(1,1,Number(defaults.scaleZ)||1);
+          ghostVisual.updateMatrix();
+        }
         if (model) {
-          ghostBounds=(model.bounds ?? [-16,-16,-16,16,16,16]).slice();
+          const raw=model.bounds ?? [-16,-16,-16,16,16,16];
+          ghostBounds=defaults ? transformBounds(raw,ghostVisual.matrix.elements) : raw.slice();
         } else if (boxInfo) {
           ghostBounds=[
             boxInfo.cx-boxInfo.w*0.5, boxInfo.cy-boxInfo.h*0.5, boxInfo.cz-boxInfo.d*0.5,
@@ -723,8 +734,9 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
       const spatial=p.draft.layer3dNames.includes(layer.name);
       for (const instance of layer.instances??[]) {
         if (p.show2d && isFlatInstance(instance,objectMap,p.objectMappings)) continue;
-        const mapped = !isSpatial(instance) ? p.objectMappings?.[instance.objectId?.name] : null;
-        if (!spatial && !isSpatial(instance) && !mapped?.model) continue;
+        const instSpatial = isSpatial(instance,objectMap);
+        const mapped = !instSpatial ? p.objectMappings?.[instance.objectId?.name] : null;
+        if (!spatial && !instSpatial && !mapped?.model) continue;
         live.add(instance.name);
         let entry=entries.get(instance.name);
         const cam=isCamera(instance);
@@ -750,12 +762,14 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
           }
         }
         const {root}=entry;
-        const extra=!cam && !isSpatial(instance) ? p.draft.instanceTransforms?.[instance.name] : null;
-        const baseValues=instance===entry.instance && entry.baseValues ? entry.baseValues : valuesOf(instance,zUp);
+        const extra=!cam && !instSpatial ? p.draft.instanceTransforms?.[instance.name] : null;
+        const baseValues=instance===entry.instance && entry.objectMapRef===objectMap && entry.baseValues
+          ? entry.baseValues : valuesOf(instance,zUp,objectMap);
         const values=extra ? {...baseValues,z:extra.z??0,rotX:extra.rotX??0,rotY:extra.rotY??0,scaleZ:extra.scaleZ??1} : baseValues;
         if (snap.source===entry && ((snap.dragging && entry.instance!==instance) || layer.hierarchyFrozen || instance.frozen)) snap.cancel();
-        entry.instance=instance;entry.layer=layer;entry.baseValues=baseValues;entry.values=values;
-        if (drag?.entry!==entry && !(snap.dragging && snap.source===entry)) {
+        entry.instance=instance;entry.layer=layer;entry.baseValues=baseValues;entry.values=values;entry.objectMapRef=objectMap;
+        const inModal=modal?.entries?.includes(entry);
+        if (drag?.entry!==entry && !inModal && !(snap.dragging && snap.source===entry)) {
           root.position.set(instance.x,instance.y,values.z);
           if (cam) {
             const tilt=-rad(THREE.MathUtils.clamp(values.pitch,-89.99,89.99));
@@ -785,7 +799,7 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
           const mappedSpriteName = mapped?.model ? (objectSprites.get(instance.objectId?.name) || "") : spriteName;
           const sprInfo = mappedSpriteName ? spriteMeta.get(mappedSpriteName) : null;
           let boxInfo = null;
-          if (!isSpatial(instance) && sprInfo && sprInfo.width > 0 && sprInfo.height > 0) {
+          if (!cam && instance.objectId?.name !== PROP && sprInfo && sprInfo.width > 0 && sprInfo.height > 0) {
             const w = Number(sprInfo.width);
             const h = Number(sprInfo.height);
             const ox = Number(sprInfo.origin?.x ?? w / 2);
@@ -846,6 +860,10 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
             }
           }
           entry.bounds=model?.bounds;
+          entry.boxBounds=boxInfo
+            ? [boxInfo.cx-boxInfo.w*0.5, boxInfo.cy-boxInfo.h*0.5, boxInfo.cz-boxInfo.d*0.5,
+               boxInfo.cx+boxInfo.w*0.5, boxInfo.cy+boxInfo.h*0.5, boxInfo.cz+boxInfo.d*0.5]
+            : null;
           overlays.sync(entry,p.colliders);
         }
       }
@@ -875,8 +893,8 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
     if (!drag) {
       if (enabled) {
         transform.setMode(selected.cam && mode==="scale" ? "translate" : mode);
-        const spatial=isSpatial(selected.instance);
-        const can3d=spatial || p.draft.layer3dNames.includes(selected.layer?.name) || !!p.draft.instanceTransforms?.[selected.instance.name];
+        const spatial=isSpatial(selected.instance,objectMap);
+        const can3d=spatial || p.draft.layer3dNames.includes(selected.layer?.name) || !!p.draft.instanceTransforms?.[selected.instance.name] || !!p.objectMappings?.[selected.instance.objectId?.name]?.model;
         transform.showX=can3d || mode!=="rotate";
         transform.showY=transform.showX && !(zUp && selected.cam && mode==="rotate");
         transform.showZ=(can3d || mode==="rotate") && !(!zUp && selected.cam && mode==="rotate");
@@ -896,6 +914,16 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
     if (!hud) return;
     hud.hidden=false;
     hud.textContent=`${res.hud} · X/Y/Z 축 · 클릭/Enter 확정 · 우클릭/Esc 취소`;
+  }
+  function refreshModal(shiftKey, altKey) {
+    if (!modal) return;
+    modal.shiftKey=!!shiftKey;
+    modal.altKey=!!altKey;
+    const res=modal.op.update(modal.mouse,modal.shiftKey,modal.altKey);
+    for (const item of modal.entries) overlays.transform(item);
+    guides.show(res.guides,res.pivot,res.guideQuat,Math.max(1000,(camera.far||10000)*0.25));
+    updateModalHud(res);
+    request();
   }
   function startModal(keyMode) {
     if (modal || drag || blocked || preview) return;
@@ -920,9 +948,9 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
       lastMouse.y=(1-ndc.y)*rect.height*0.5;
     }
     const primaryEntry=candidates[0];
-    const spatial=isSpatial(primaryEntry.instance);
+    const spatial=isSpatial(primaryEntry.instance,objectMap);
     const p=props.current;
-    const can3d=spatial || p.draft.layer3dNames.includes(primaryEntry.layer?.name) || !!p.draft.instanceTransforms?.[primaryEntry.instance.name];
+    const can3d=spatial || p.draft.layer3dNames.includes(primaryEntry.layer?.name) || !!p.draft.instanceTransforms?.[primaryEntry.instance.name] || !!p.objectMappings?.[primaryEntry.instance.objectId?.name]?.model;
     press=null;
     const space=p.space==="local"?"local":"world";
     const op=createModalTransform({entries:candidates,entry:primaryEntry,mode:keyMode,space,camera,world,rect,startMouse:lastMouse,zUp,can3d});
@@ -933,12 +961,11 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
       op,
       mouse:{x:lastMouse.x,y:lastMouse.y},
       cursor:{x:lastMouse.x,y:lastMouse.y},
-      locked:false
+      locked:false,
+      shiftKey:false,
+      altKey:false
     };
-    const res=op.update(modal.mouse,false);
-    for (const item of modal.entries) overlays.transform(item);
-    guides.show(res.guides,res.pivot,res.guideQuat,Math.max(1000,(camera.far||10000)*0.25));
-    updateModalHud(res);
+    refreshModal(false,false);
     syncControls();
     try {
       const req=canvas.requestPointerLock?.();
@@ -979,8 +1006,18 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
     request();
   }
   function pointerLockChange() {
-    if (!modal) return;
-    modal.locked=document.pointerLockElement===canvas;
+    const lockedNow=document.pointerLockElement===canvas;
+    if (!modal) {
+      if (lockedNow) {
+        try { document.exitPointerLock?.(); } catch {}
+      }
+      return;
+    }
+    if (modal.locked && !lockedNow) {
+      finishModal(false);
+      return;
+    }
+    modal.locked=lockedNow;
     drawModalCursor();
     request();
   }
@@ -1135,9 +1172,11 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
     if (blocked || preview) return;
     axisAnim.cancel();
     const rect=canvas.getBoundingClientRect();
-    lastMouse.x=event.clientX-rect.left;
-    lastMouse.y=event.clientY-rect.top;
-    hasMouse=true;
+    if (!modal?.locked) {
+      lastMouse.x=event.clientX-rect.left;
+      lastMouse.y=event.clientY-rect.top;
+      hasMouse=true;
+    }
     if (modal) {
       event.preventDefault();
       event.stopImmediatePropagation();
@@ -1179,11 +1218,7 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
         modal.cursor.x=nx; modal.cursor.y=ny;
         drawModalCursor();
       }
-      const res=modal.op.update(modal.mouse,event.shiftKey);
-      for (const item of modal.entries) overlays.transform(item);
-      guides.show(res.guides,res.pivot,res.guideQuat,Math.max(1000,(camera.far||10000)*0.25));
-      updateModalHud(res);
-      request();
+      refreshModal(event.shiftKey,event.altKey);
       return;
     }
     const nx=event.clientX-rect.left, ny=event.clientY-rect.top;
@@ -1277,8 +1312,10 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
     const entry=entries.get(hit?.name);
     p.onSelect(entry?.instance,entry?.layer,shiftKey);
   }
+  const shell = host.closest(".resource-shell [role=region]");
+  const keyTarget = shell ?? window;
   function keyDown(event) {
-    if (hasEditingFocus(event)) return;
+    if (!active || hasEditingFocus(event,shell)) return;
     if (blocked || preview || event.target.isContentEditable ||
       event.target.closest?.("input,select,textarea,[contenteditable]:not([contenteditable=false]),[role=dialog]") || document.querySelector("dialog[open]")) return;
     ctrlDown=!!event.ctrlKey;
@@ -1286,12 +1323,13 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
     if (modal) {
       if (key==="escape") {finishModal(false);event.preventDefault();event.stopImmediatePropagation();return;}
       if (key==="enter") {finishModal(true);event.preventDefault();event.stopImmediatePropagation();return;}
+      if (key==="alt" || key==="shift") {
+        refreshModal(event.shiftKey,event.altKey);
+        if (key==="alt") event.preventDefault();
+        return;
+      }
       if (modal.op.key(key,event.shiftKey)) {
-        const res=modal.op.update(modal.mouse,event.shiftKey);
-        for (const item of modal.entries) overlays.transform(item);
-        guides.show(res.guides,res.pivot,res.guideQuat,Math.max(1000,(camera.far||10000)*0.25));
-        updateModalHud(res);
-        request();
+        refreshModal(event.shiftKey,event.altKey);
         event.preventDefault();
         event.stopImmediatePropagation();
       }
@@ -1431,6 +1469,9 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
   function keyUp(event) {
     ctrlDown=!!event.ctrlKey;
     const key=event.key.toLowerCase();
+    if (modal && (key==="alt" || key==="shift")) {
+      refreshModal(event.shiftKey,event.altKey);
+    }
     if (event.key==="Control") {
       cancelCtrlShift();
       free=!!event.ctrlKey || !!event.altKey;
@@ -1493,8 +1534,8 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
   canvas.addEventListener("pointerup",up);
   canvas.addEventListener("pointercancel",stopInput);
   canvas.addEventListener("wheel",wheel,{passive:false});
-  window.addEventListener("keydown",keyDown,true);
-  window.addEventListener("keyup",keyUp);
+  keyTarget.addEventListener("keydown",keyDown,true);
+  keyTarget.addEventListener("keyup",keyUp);
   window.addEventListener("blur",stopInput);
   document.addEventListener("pointerlockchange",pointerLockChange);
   return {update,focus,alignAxis,toggleOrtho,dispose(){
@@ -1502,8 +1543,8 @@ export function createScene(host,props,setMode,report,hud,marker,gizmoRef,onProj
     stopInput();
     cancelAnimationFrame(frame);
     observer.disconnect();
-    window.removeEventListener("keydown",keyDown,true);
-    window.removeEventListener("keyup",keyUp);
+    keyTarget.removeEventListener("keydown",keyDown,true);
+    keyTarget.removeEventListener("keyup",keyUp);
     window.removeEventListener("blur",stopInput);
     document.removeEventListener("pointerlockchange",pointerLockChange);
     canvas.removeEventListener("pointerdown",down,true);

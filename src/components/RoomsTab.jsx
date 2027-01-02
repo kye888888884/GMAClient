@@ -1,22 +1,37 @@
 import { projectSetting } from "../utils/workspace";
+import OpenFloatingButton from "../editor-shell/OpenFloatingButton";
 import { useAgentResource, useAgentChanges } from "../utils/agentChanges";
 import { createRoomLayer } from "../shared/roomLayers.js";
 import { resourceItems } from "../utils/resourceItems";
 import { hasEditingFocus } from "../utils/editorKeys";
-import { useWorkspaceSave } from "../utils/useAutoSaveResource";
+import { AutoSavePaused, useWorkspaceSave } from "../utils/useAutoSaveResource";
+import { checkGmlAutoSave } from "../utils/gmlAutoSave";
 import { SequenceNumberInput as DeferredNumberInput } from "./SequencePropertyFields";
 import { AssetFields, EffectFields, PathFields, RoomText } from "./RoomLayerFields";
 import { createGraphic, drawRoomPath, editableGraphic, editableLayer, graphicNames, roomGraphicRenderer, useRoomResources } from "../utils/roomGraphics";
 import { drawRoomEffect, previewEffects } from "../utils/roomEffects";
 import { useTabEffect } from "../utils/tabActivity";
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { lazyPanel } from "./lazyPanel";
 import { ObjectModelMappingInspector, Palette3D, SpatialInspector } from "./room3d/Room3DFields";
 import RoomInstanceVariablesPanel from "./RoomInstanceVariablesPanel";
 import { modelBuiltEvent, modelVersion } from "./models3d/buildEvents";
 import ModelPreviewThumb from "./models3d/ModelPreviewThumb";
 import { drawFloorLayer } from "./room3d/floor";
-import { PROP, CAMERA, drawSpatial, footprint, planePose, patchPlane, projectPoint, placementOnPlane, visitBounds, isSpatial, patchSpatial, valuesOf } from "./room3d/instances";
+import {
+  PROP, CAMERA,
+  drawSpatial as drawSpatialRaw,
+  footprint as footprintRaw,
+  planePose as planePoseRaw,
+  patchPlane as patchPlaneRaw,
+  projectPoint,
+  placementOnPlane,
+  visitBounds as visitBoundsRaw,
+  isSpatial as isSpatialRaw,
+  isCustom3dObject as isCustom3dObjectRaw,
+  patchSpatial as patchSpatialRaw,
+  valuesOf as valuesOfRaw
+} from "./room3d/instances";
 import {
   ChevronLeft,
   ChevronRight,
@@ -29,7 +44,6 @@ import {
   Grid3X3,
   Lock,
   Magnet,
-  PictureInPicture2,
   Plus,
   Redo2,
   RefreshCw,
@@ -393,7 +407,10 @@ function collectVisiblePaletteFolderPaths(items, folders, search = "") {
 
 const renderItemIcon = () => <Grid3X3 size={14} className="shrink-0 text-[#9EC2A8]" />;
 
-export default function RoomsTab({ active, flushRef }) {
+export default function RoomsTab({ active, flushRef, pane, Explorer = ResourceExplorerTree }) {
+  const floating = Boolean(pane);
+  const root = useRef(null);
+  const pauseSave = useContext(AutoSavePaused);
   const [roomView,setRoomView] = useState("XY");
   const view3d=roomView==="3D";
   const plane=view3d ? "XY" : roomView;
@@ -406,12 +423,11 @@ export default function RoomsTab({ active, flushRef }) {
   const [placement3d,setPlacement3d] = useState(null);
   const [palette3dTab,setPalette3dTab] = useState("models");
   const camera3d = useRef(null);
-  const studioRevisions = useRef(new Map());
   const savedMeta = useRef("");
   const [items, setItems] = useState([]);
   const [folders, setFolders] = useState([]);
   const [folderCounts, setFolderCounts] = useState({});
-  const [selectedName, setSelectedName] = useState("");
+  const [selectedName, setSelectedName] = useState(pane?.resourceName ?? "");
   const [detail, setDetail] = useState(null);
   const [draft, setDraft] = useState(null);
   const zUp = draft?.upAxis === "+Z";
@@ -433,6 +449,17 @@ export default function RoomsTab({ active, flushRef }) {
   const [placementObject, setPlacementObjectName] = useState("");
   const placementObjectName=projection ? "" : placementObject;
   const [objectItems, setObjectItems] = useState([]);
+  const [convertingObject3d, setConvertingObject3d] = useState(false);
+  const object3dMap = useMemo(() => new Map(objectItems.map((o) => [o.name, o])), [objectItems]);
+  const isSpatial = useCallback((instance) => isSpatialRaw(instance, object3dMap), [object3dMap]);
+  const isCustom3d = useCallback((instance) => isCustom3dObjectRaw(instance, object3dMap), [object3dMap]);
+  const valuesOf = (instance, up = zUp) => valuesOfRaw(instance, up, object3dMap);
+  const patchSpatial = (instance, patch, initialize = false, up = zUp) => patchSpatialRaw(instance, patch, initialize, up, object3dMap);
+  const planePose = (instance, targetPlane, up = zUp) => planePoseRaw(instance, targetPlane, up, object3dMap);
+  const patchPlane = (instance, patch, targetPlane, up = zUp) => patchPlaneRaw(instance, patch, targetPlane, up, object3dMap);
+  const visitBounds = (instance, models, visit, up = zUp) => visitBoundsRaw(instance, models, visit, up, object3dMap);
+  const footprint = (instance, models, targetPlane = "XY", up = zUp) => footprintRaw(instance, models, targetPlane, up, object3dMap);
+  const drawSpatial = (ctx, instance, models, screen, zoom, targetPlane, rendered, label, up = zUp) => drawSpatialRaw(ctx, instance, models, screen, zoom, targetPlane, rendered, label, up, object3dMap);
   const [paletteSearch, setPaletteSearch] = useState("");
   const [objectFolders, setObjectFolders] = useState([]);
   const [spriteFolders, setSpriteFolders] = useState([]);
@@ -461,9 +488,10 @@ export default function RoomsTab({ active, flushRef }) {
       return false;
     }
   });
+  const paletteWidthKey = floating ? "gm_rooms_floating_palette_width" : "gm_rooms_resource_palette_width";
   const [resourcePaletteWidth, setResourcePaletteWidth] = useState(() => {
     try {
-      const saved = Number(localStorage.getItem("gm_rooms_resource_palette_width"));
+      const saved = Number(localStorage.getItem(paletteWidthKey) ?? 300);
       return Number.isFinite(saved) ? Math.min(420, Math.max(240, saved)) : 300;
     } catch {
       return 300;
@@ -558,6 +586,9 @@ export default function RoomsTab({ active, flushRef }) {
   const [shiftPressed, setShiftPressed] = useState(false);
   const [controlPressed, setControlPressed] = useState(false);
   const [creationCodeModal, setCreationCodeModal] = useState(null);
+  const creationModalRef = useRef(creationCodeModal);
+  creationModalRef.current = creationCodeModal;
+  const studioRevisions = useRef(new Map());
   const [roomCreationCodeExists, setRoomCreationCodeExists] = useState(false);
   const [instanceCreationCodeExists, setInstanceCreationCodeExists] = useState({});
 
@@ -653,7 +684,7 @@ export default function RoomsTab({ active, flushRef }) {
     ?.find((instance) => instance.name === selectedInstanceName) || null;
   const layer3d = selectedLayer?.resourceType === "GMRInstanceLayer" && draft.layer3dNames.includes(selectedLayer.name);
   const hasSpatialRoom = useMemo(() => !!draft?.layer3dNames.length ||
-    !!draft?.layers.some(layer => layer.instances?.some(isSpatial)), [draft?.layer3dNames, draft?.layers]);
+    !!draft?.layers.some(layer => layer.instances?.some(isSpatial)), [draft?.layer3dNames, draft?.layers, isSpatial]);
   const needsModels = view3d || hasSpatialRoom;
   useEffect(()=>{ setPlacement3d(null); },[selectedLayerUid,layer3d]);
   const selectedGraphics = useMemo(() => (draft?.layers ?? [])
@@ -677,6 +708,7 @@ export default function RoomsTab({ active, flushRef }) {
 
   const listVersion = useRef(0);
   const reload = useCallback(async (options = {}) => {
+    if (floating) return;
     const version = ++listVersion.current;
     if (!options.silent) setLoading(true);
     setLoadError("");
@@ -694,7 +726,7 @@ export default function RoomsTab({ active, flushRef }) {
     } finally {
       if (version === listVersion.current) setLoading(false);
     }
-  }, []);
+  }, [floating]);
 
   useEffect(()=>{
     const onAxisChanged = event => {
@@ -709,7 +741,15 @@ export default function RoomsTab({ active, flushRef }) {
       setBuildRevision(n => n + 1);
     };
     window.addEventListener("gma-up-axis-changed", onAxisChanged);
-    return () => window.removeEventListener("gma-up-axis-changed", onAxisChanged);
+    const onObjects3dChanged = () => {
+      setPaletteRevision((n) => n + 1);
+      setBuildRevision((n) => n + 1);
+    };
+    window.addEventListener("gma-objects-3d-changed", onObjects3dChanged);
+    return () => {
+      window.removeEventListener("gma-up-axis-changed", onAxisChanged);
+      window.removeEventListener("gma-objects-3d-changed", onObjects3dChanged);
+    };
   },[]);
 
   useEffect(()=>{
@@ -922,6 +962,7 @@ export default function RoomsTab({ active, flushRef }) {
         const data = await response.json();
         if (!response.ok) throw new Error(data.error || "룸 정보를 불러오지 못했습니다.");
         if (request !== detailRequestRef.current) return;
+        studioRevisions.current.set(selectedName, data.studioRevision ?? 0);
         const nextDraft = {
           layer3dNames: meta.layer3dNames,
           upAxis: meta.upAxis,
@@ -939,7 +980,6 @@ export default function RoomsTab({ active, flushRef }) {
         savedMeta.current = metaSignature(nextDraft,meta.camera);
         lastSavedSnapshotRef.current.set(selectedName, snapshot);
         draftRef.current = nextDraft;
-        studioRevisions.current.set(selectedName, data.studioRevision ?? 0);
         setDetail(data);
         setDraft(nextDraft);
         const initialLayer = nextDraft.layers.find(layer => layer.name === retainedLayer) || nextDraft.layers.find((layer) => layer.visible !== false) || nextDraft.layers[0] || null;
@@ -956,6 +996,7 @@ export default function RoomsTab({ active, flushRef }) {
       .catch((error) => {
         if (request === detailRequestRef.current) {
           showNotice(error instanceof Error ? error.message : "룸 정보를 불러오지 못했습니다.");
+          if (floating) setLoadError(error.message || "룸 정보를 불러오지 못했습니다.");
           setDetail(null);
           setDraft(null);
         }
@@ -963,19 +1004,19 @@ export default function RoomsTab({ active, flushRef }) {
       .finally(() => {
         if (request === detailRequestRef.current) setDetailLoading(false);
       });
-  }, [selectedName, showNotice, agentRevision]);
+  }, [selectedName, showNotice, agentRevision, floating]);
 
-  const saveRoomNow = useCallback((name, snapshotOverride = null, keepalive = false) => {
+  const saveRoomNow = useCallback((name, snapshotOverride = null, keepalive = false, metaOverride = null) => {
     if (!name || deletingNamesRef.current.has(name)) return Promise.resolve(false);
     const snapshot = snapshotOverride || (draftRef.current ? draftSignature(draftRef.current) : "");
     if (!snapshot) return Promise.resolve(false);
-    const meta = metaSignature(draftRef.current,camera3d.current);
+    const meta = metaOverride ?? (draftRef.current ? metaSignature(draftRef.current, camera3d.current) : savedMeta.current);
     if (!savingNamesRef.current.has(name) && lastSavedSnapshotRef.current.get(name) === snapshot && savedMeta.current === meta) {
       if (selectedNameRef.current === name) setAutoSaveStatus("saved");
       return Promise.resolve(true);
     }
     const pending = savingNamesRef.current.get(name);
-    if (pending) return pending.then(ok => ok && saveRoomNow(name, snapshot, keepalive));
+    if (pending) return pending.then(ok => ok && saveRoomNow(name, snapshot, keepalive, meta));
     if (selectedNameRef.current === name) setAutoSaveStatus("saving");
     const url = "/local/rooms/"+encodeURIComponent(name);
     const put = async (path,body) => {
@@ -994,7 +1035,14 @@ export default function RoomsTab({ active, flushRef }) {
           await put(url+"/meta3d",meta);
           savedMeta.current = meta;
         }
-        if (selectedNameRef.current === name) setAutoSaveStatus("saved");
+        if (selectedNameRef.current === name) {
+          const currentDraft = draftRef.current;
+          const stillClean = !currentDraft || (
+            draftSignature(currentDraft) === snapshot &&
+            metaSignature(currentDraft, camera3d.current) === meta
+          );
+          setAutoSaveStatus(stillClean ? "saved" : "dirty");
+        }
         return true;
       })()
       .catch((error) => {
@@ -1008,6 +1056,10 @@ export default function RoomsTab({ active, flushRef }) {
   }, [showNotice]);
 
   useEffect(() => {
+    if (pauseSave) {
+      window.clearTimeout(debounceTimerRef.current);
+      return;
+    }
     if (!draft || !active || draft !== draftRef.current) return;
     const snapshot = draftSignature(draft);
     const saved = lastSavedSnapshotRef.current.get(selectedName) || "";
@@ -1017,10 +1069,13 @@ export default function RoomsTab({ active, flushRef }) {
       return;
     }
     setAutoSaveStatus("dirty");
+    const targetName = selectedName;
     debounceTimerRef.current = window.setTimeout(() => {
-      void saveRoomNow(selectedName, draftSignature(draftRef.current));
+      if (selectedNameRef.current !== targetName || !draftRef.current) return;
+      void saveRoomNow(targetName, draftSignature(draftRef.current), false, metaSignature(draftRef.current, camera3d.current));
     }, 700);
-  }, [draft, selectedName, active, saveRoomNow]);
+    return () => window.clearTimeout(debounceTimerRef.current);
+  }, [draft, selectedName, active, saveRoomNow, pauseSave]);
 
   const flushCurrentRoom = useCallback(async (event) => {
     window.clearTimeout(debounceTimerRef.current);
@@ -1040,8 +1095,10 @@ export default function RoomsTab({ active, flushRef }) {
   const cameraChanged = useCallback(camera=>{
     camera3d.current = camera;
     window.clearTimeout(debounceTimerRef.current);
+    if (floating) setAutoSaveStatus("dirty");
+    if (pauseSave) return;
     debounceTimerRef.current = window.setTimeout(()=>void flushCurrentRoom(),700);
-  },[flushCurrentRoom]);
+  },[flushCurrentRoom,floating,pauseSave]);
 
   useEffect(()=>{
     if (!flushRef) return;
@@ -1053,13 +1110,34 @@ export default function RoomsTab({ active, flushRef }) {
   },[flushRef,flushCurrentRoom]);
 
   useEffect(() => {
-    if (!active) flushCurrentRoom();
-  }, [active, flushCurrentRoom]);
+    if (!active && !floating) flushCurrentRoom();
+  }, [active, floating, flushCurrentRoom]);
 
   useEffect(() => {
+    if (floating) return; // The shell owns leave, discard and unload.
+    const handleBeforeUnload = (event) => {
+      const name = selectedNameRef.current;
+      const current = draftRef.current;
+      if (!name || !current || deletingNamesRef.current.has(name)) return;
+      const snapshot = draftSignature(current);
+      const meta = metaSignature(current, camera3d.current);
+      const roomDirty = lastSavedSnapshotRef.current.get(name) !== snapshot;
+      const metaDirty = savedMeta.current !== meta;
+      if (!roomDirty && !metaDirty && !savingNamesRef.current.has(name)) return;
+      // Chromium drops keepalive requests larger than 64KB; warn before closing large rooms or active saves.
+      if (savingNamesRef.current.has(name) || new Blob([snapshot]).size + new Blob([meta]).size > 60_000) {
+        event.preventDefault();
+        return;
+      }
+      void saveRoomNow(name, snapshot, true, meta);
+    };
+    window.addEventListener("beforeunload", handleBeforeUnload);
     window.addEventListener("pagehide", flushCurrentRoom);
-    return () => window.removeEventListener("pagehide", flushCurrentRoom);
-  }, [flushCurrentRoom]);
+    return () => {
+      window.removeEventListener("beforeunload", handleBeforeUnload);
+      window.removeEventListener("pagehide", flushCurrentRoom);
+    };
+  }, [flushCurrentRoom, saveRoomNow, floating]);
 
   const reapplyActiveRotateModifier = (centerHeld, shiftHeld) => {
     const gizmo = gizmoRef.current;
@@ -1275,8 +1353,11 @@ export default function RoomsTab({ active, flushRef }) {
   };
 
   useTabEffect(() => {
+    const shell = root.current?.closest(".resource-shell [role=region]");
+    const keys = shell ?? window;
     const onKeyDown = (event) => {
-      if (hasEditingFocus(event)) return;
+      if (hasEditingFocus(event, shell)) return;
+      if (shell && (event.ctrlKey || event.metaKey) && event.code === "KeyS") return;
       if (!active || document.querySelector("dialog[open]")) return;
       const target = event.target;
       const isEditableTarget = target instanceof HTMLInputElement
@@ -1289,7 +1370,7 @@ export default function RoomsTab({ active, flushRef }) {
         ));
       if (creationCodeModal && event.key === "Escape") {
         event.preventDefault();
-        setCreationCodeModal(null);
+        closeCreationCodeModal();
         return;
       }
       if (creationCodeModal) return;
@@ -1522,13 +1603,13 @@ export default function RoomsTab({ active, flushRef }) {
         setGizmoHud(null);
       }
     };
-    window.addEventListener("keydown", onKeyDown);
-    window.addEventListener("keyup", onKeyUp);
+    keys.addEventListener("keydown", onKeyDown);
+    keys.addEventListener("keyup", onKeyUp);
     window.addEventListener("blur", onBlur);
     document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
-      window.removeEventListener("keydown", onKeyDown);
-      window.removeEventListener("keyup", onKeyUp);
+      keys.removeEventListener("keydown", onKeyDown);
+      keys.removeEventListener("keyup", onKeyUp);
       window.removeEventListener("blur", onBlur);
       document.removeEventListener("visibilitychange", onVisibilityChange);
       setSpacePressed(false);
@@ -1584,8 +1665,8 @@ export default function RoomsTab({ active, flushRef }) {
     window.clearTimeout(layerDragTimerRef.current);
     clearLayerHandleWindowListeners();
     layerHandleDragRef.current = null;
-    flushCurrentRoom();
-  }, [flushCurrentRoom]);
+    if (!floating) flushCurrentRoom();
+  }, [flushCurrentRoom, floating]);
 
   useTabEffect(() => {
     if (!roomSettingsOpen) return undefined;
@@ -1720,17 +1801,33 @@ export default function RoomsTab({ active, flushRef }) {
   const undoRoom = () => restoreRoom(undoStack, setUndoStack, setRedoStack);
   const redoRoom = () => restoreRoom(redoStack, setRedoStack, setUndoStack);
 
+  const creationCodeRequestRef = useRef(0);
+  const closeCreationCodeModal = () => {
+    const modal = creationCodeModal;
+    if (modal && !modal.loading && modal.code !== (modal.originalCode ?? "")) {
+      if (!window.confirm("저장되지 않은 Creation Code 변경사항이 있습니다. 저장하지 않고 닫으시겠습니까?")) {
+        return;
+      }
+    }
+    creationCodeRequestRef.current += 1;
+    setCreationCodeModal(null);
+  };
+
   const openRoomCreationCode = async () => {
     const name = selectedNameRef.current;
     if (!name) return;
-    setCreationCodeModal({ kind: "room", name, code: "", exists: false, loading: true, saving: false });
+    const reqId = ++creationCodeRequestRef.current;
+    setCreationCodeModal({ kind: "room", name, code: "", originalCode: "", exists: false, loading: true, saving: false });
     try {
       const response = await fetch(`/local/rooms/${encodeURIComponent(name)}/creation-code`);
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "룸 Creation Code를 불러오지 못했습니다.");
+      if (reqId !== creationCodeRequestRef.current) return;
+      const code = data.code || "";
       setRoomCreationCodeExists(data.exists === true);
-      setCreationCodeModal({ kind: "room", name, code: data.code || "", originalCode: data.code || "", exists: data.exists === true, loading: false, saving: false });
+      setCreationCodeModal({ kind: "room", name, code, originalCode: code, exists: data.exists === true, loading: false, saving: false });
     } catch (error) {
+      if (reqId !== creationCodeRequestRef.current) return;
       setCreationCodeModal(null);
       showNotice(error instanceof Error ? error.message : "룸 Creation Code를 불러오지 못했습니다.");
     }
@@ -1739,22 +1836,27 @@ export default function RoomsTab({ active, flushRef }) {
   const openInstanceCreationCode = async (instanceName) => {
     const roomName = selectedNameRef.current;
     if (!roomName || !instanceName || !await flushCurrentRoom()) return;
-    setCreationCodeModal({ kind: "instance", roomName, name: instanceName, code: "", exists: false, loading: true, saving: false });
+    const reqId = ++creationCodeRequestRef.current;
+    setCreationCodeModal({ kind: "instance", roomName, name: instanceName, code: "", originalCode: "", exists: false, loading: true, saving: false });
     try {
       const response = await fetch(`/local/rooms/${encodeURIComponent(roomName)}/instances/${encodeURIComponent(instanceName)}/creation-code`);
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "인스턴스 Creation Code를 불러오지 못했습니다.");
+      if (reqId !== creationCodeRequestRef.current) return;
+      const code = data.code || "";
       setInstanceCreationCodeExists((current) => ({ ...current, [instanceName]: data.exists === true }));
       setCreationCodeModal({
         kind: "instance",
         roomName,
         name: instanceName,
-        code: data.code || "", originalCode: data.code || "",
+        code,
+        originalCode: code,
         exists: data.exists === true,
         loading: false,
         saving: false
       });
     } catch (error) {
+      if (reqId !== creationCodeRequestRef.current) return;
       setCreationCodeModal(null);
       showNotice(error instanceof Error ? error.message : "인스턴스 Creation Code를 불러오지 못했습니다.");
     }
@@ -1771,7 +1873,7 @@ export default function RoomsTab({ active, flushRef }) {
 
   const saveCreationCode = async () => {
     const modal = creationCodeModal;
-    if (!modal || modal.loading || modal.saving) return;
+    if (!modal || modal.loading || modal.saving) return false;
     setCreationCodeModal((current) => current ? { ...current, saving: true } : current);
     try {
       const url = modal.kind === "room"
@@ -1787,7 +1889,7 @@ export default function RoomsTab({ active, flushRef }) {
       const exists = data.exists === true;
       if (modal.kind === "room") setRoomCreationCodeExists(exists);
       else setInstanceCreationCodeExists((current) => ({ ...current, [modal.name]: exists }));
-      setCreationCodeModal((current) => current ? { ...current, exists, saving: false } : current);
+      setCreationCodeModal((current) => current ? { ...current, originalCode: modal.code, exists, saving: false } : current);
       publishFloatingCodeSaved(
         modal.kind === "room"
           ? { kind: "room-creation", roomName: modal.name, roomKind: "room" }
@@ -1795,10 +1897,36 @@ export default function RoomsTab({ active, flushRef }) {
         "docked"
       );
       showNotice("Creation Code를 저장했습니다.");
+      return true;
     } catch (error) {
       setCreationCodeModal((current) => current ? { ...current, saving: false } : current);
       showNotice(error instanceof Error ? error.message : "Creation Code를 저장하지 못했습니다.");
+      return false;
     }
+  };
+
+  const creationDirty = creationCodeModal && creationCodeModal.code !== creationCodeModal.originalCode;
+  const creationPath = creationCodeModal?.kind === "room"
+    ? `rooms/${creationCodeModal.name}/RoomCreationCode.gml`
+    : `rooms/${creationCodeModal?.roomName}/InstanceCreationCode_${creationCodeModal?.name}.gml`;
+  const flushCreationCode = async mode => {
+    if (!creationDirty) return true;
+    if (mode !== "manual") {
+      const reason = await checkGmlAutoSave(creationPath, creationCodeModal.code, AbortSignal.timeout(15000))
+        .catch(() => "GML 진단을 완료하지 못했습니다.");
+      if (creationModalRef.current !== creationCodeModal) return false;
+      if (reason) {
+        showNotice(`자동 저장 보류 · ${reason}`);
+        return false;
+      }
+    }
+    return saveCreationCode();
+  };
+  useWorkspaceSave(flushCreationCode, creationDirty ? "dirty" : "idle");
+  const flushPane = async mode => {
+    if (root.current?.contains(document.activeElement)) document.activeElement.blur();
+    if (!await flushCurrentRoom()) return false;
+    return flushCreationCode(mode);
   };
 
   const getSelectedAssetRecords = () => {
@@ -2557,7 +2685,7 @@ export default function RoomsTab({ active, flushRef }) {
     setCanvasHoverCursor("default");
   };
   const planRenderer=useRef(null);
-  const hasProps=renderLayers.some(l=>l.instances?.some(i=>isSpatial(i) && i.objectId?.name!==CAMERA));
+  const hasProps=renderLayers.some(l=>l.instances?.some(i=>isSpatial(i) && i.objectId?.name!==CAMERA && (projection || !isCustom3d(i))));
   useEffect(()=>{
     if(!active || view3d || !hasProps) return;
     let disposed=false;
@@ -2692,7 +2820,7 @@ export default function RoomsTab({ active, flushRef }) {
     if (!projection) ctx.fillRect(topLeft.x, topLeft.y, roomWidth, roomHeight);
 
     const objectByName = new Map(objectItems.map((object) => [object.name, object]));
-    planRenderer.current?.retain(currentLayers);
+    planRenderer.current?.retain(currentLayers, object3dMap);
     const hovered=hasProps && hoverScreen ? findInstanceAtWorld(screenToWorld(hoverScreen.x,hoverScreen.y))?.instance : null;
     for (const source of renderLayers) {
       if (projection && source.resourceType!=="GMRInstanceLayer") continue;
@@ -2708,9 +2836,9 @@ export default function RoomsTab({ active, flushRef }) {
           cssWidth,cssHeight,tileSetItems,getSpriteImage,abgrToCss});
       }
       if (layer.resourceType === "GMRInstanceLayer" && Array.isArray(layer.instances)) {
-        const loaded=planRenderer.current?.draw(ctx,layer,models3d,spriteItems,plane,view,cssWidth,cssHeight,dpr);
+        const loaded=planRenderer.current?.draw(ctx,layer,models3d,spriteItems,plane,view,cssWidth,cssHeight,dpr,object3dMap);
         for (const instance of layer.instances) {
-          if (isSpatial(instance)) {
+          if (isSpatial(instance) && (projection || !isCustom3d(instance))) {
             const pose=planePose(instance,plane,zUp);
             drawSpatial(ctx,instance,models3d,worldToScreen(pose.x,pose.y),view.zoom,plane,loaded?.has(instance.name),
               hovered?.name===instance.name || selectedInstanceName===instance.name,zUp);
@@ -3542,7 +3670,7 @@ export default function RoomsTab({ active, flushRef }) {
         const objectName = instance.objectId?.name || "";
         const spriteName = objectByName.get(objectName)?.spriteName;
         const spriteMeta = spriteName ? getSpriteMetadata(spriteName) : null;
-        const metrics = isSpatial(instance) ? footprint(instance,models3d,plane,zUp) : getSpriteTransformMetrics(spriteMeta, 32, 32);
+        const metrics = (isSpatial(instance) && (projection || !isCustom3d(instance))) ? footprint(instance,models3d,plane,zUp) : getSpriteTransformMetrics(spriteMeta, 32, 32);
         const pose = planePose(instance,plane,zUp);
         const origin = { x: metrics.xorigin, y: metrics.yorigin };
         const width = metrics.width;
@@ -3576,7 +3704,7 @@ export default function RoomsTab({ active, flushRef }) {
     const objectName = instance.objectId?.name || "";
     const spriteName = objectItems.find((object) => object.name === objectName)?.spriteName || null;
     const spriteMeta = spriteName ? getSpriteMetadata(spriteName) : null;
-    const metrics = isSpatial(instance) ? footprint(instance,models3d,plane,zUp) : getSpriteTransformMetrics(spriteMeta, 32, 32);
+    const metrics = (isSpatial(instance) && (projection || !isCustom3d(instance))) ? footprint(instance,models3d,plane,zUp) : getSpriteTransformMetrics(spriteMeta, 32, 32);
     instance = planePose(instance,plane,zUp);
     const origin = { x: metrics.xorigin, y: metrics.yorigin };
     const width = metrics.width;
@@ -4169,7 +4297,9 @@ export default function RoomsTab({ active, flushRef }) {
     const instance = layer.instances.pop();
     let placed = instance;
     if (placement3d.object) {
-      if (z !== 0) {
+      if (isSpatial(instance)) {
+        if (valuesOf(instance, zUp).z !== z) placed = patchSpatial(instance, { z }, false, zUp);
+      } else if (z !== 0) {
         next.instanceTransforms = {
           ...(next.instanceTransforms ?? {}),
           [placed.name]: { z, rotX: 0, rotY: 0, scaleZ: 1 }
@@ -4189,6 +4319,61 @@ export default function RoomsTab({ active, flushRef }) {
     commitDraft(next);
     setPlacement3d(null);
     spatialPick(placed,layer);
+  };
+
+  const convertObjectTo3dFromRoom = async (objectName) => {
+    if (!objectName || convertingObject3d) return;
+    setConvertingObject3d(true);
+    try {
+      const mappedModel = objectMappings3d[objectName]?.model || "";
+      const response = await fetch(`/local/objects/${encodeURIComponent(objectName)}/convert-3d`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ modelName: mappedModel })
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "3D 오브젝트 전환에 실패했습니다.");
+      if (data.object) {
+        setObjectItems((current) => current.map((item) => item.name === objectName ? data.object : item));
+        const before = draftRef.current;
+        const prevTransforms = before?.instanceTransforms;
+        if (before && prevTransforms && Object.keys(prevTransforms).length) {
+          const nextObjMap = new Map(object3dMap);
+          nextObjMap.set(objectName, data.object);
+          let migrated = false;
+          const nextTransforms = { ...prevTransforms };
+          const nextLayers = before.layers.map((layer) => {
+            if (layer.resourceType !== "GMRInstanceLayer" || !Array.isArray(layer.instances)) return layer;
+            let layerChanged = false;
+            const nextInstances = layer.instances.map((inst) => {
+              if (inst.objectId?.name !== objectName || !prevTransforms[inst.name]) return inst;
+              const t = prevTransforms[inst.name];
+              const patched = patchSpatialRaw(inst, {
+                z: Number.isFinite(Number(t.z)) ? Number(t.z) : 0,
+                rotX: Number.isFinite(Number(t.rotX)) ? Number(t.rotX) : 0,
+                rotY: Number.isFinite(Number(t.rotY)) ? Number(t.rotY) : 0,
+                scaleZ: Number.isFinite(Number(t.scaleZ)) ? Number(t.scaleZ) : 1
+              }, false, zUp, nextObjMap);
+              delete nextTransforms[inst.name];
+              migrated = true;
+              if (patched !== inst) layerChanged = true;
+              return patched;
+            });
+            return layerChanged ? { ...layer, instances: nextInstances } : layer;
+          });
+          if (migrated) commitDraft({ ...before, layers: nextLayers, instanceTransforms: nextTransforms });
+        }
+      }
+      setBuildRevision((n) => n + 1);
+      window.dispatchEvent(new CustomEvent("gma-objects-3d-changed", { detail: { name: objectName } }));
+      showNotice(mappedModel
+        ? `${objectName}을(를) 3D 오브젝트로 전환하고 모델 "${mappedModel}"을 등록했습니다.`
+        : `${objectName}을(를) 3D 오브젝트로 전환했습니다. 오브젝트 탭에서 3D 모델을 선택할 수 있습니다.`);
+    } catch (error) {
+      showNotice(error instanceof Error ? error.message : "3D 오브젝트 전환에 실패했습니다.");
+    } finally {
+      setConvertingObject3d(false);
+    }
   };
 
   const saveObjectMapping3d = (objectName, nextMapping) => {
@@ -5715,7 +5900,7 @@ export default function RoomsTab({ active, flushRef }) {
 
   const changeResourcePaletteWidth = (width) => {
     setResourcePaletteWidth(width);
-    try { localStorage.setItem("gm_rooms_resource_palette_width", String(width)); } catch {}
+    try { localStorage.setItem(paletteWidthKey, String(width)); } catch {}
   };
 
   const changeBottomInspectorHeight = (height) => {
@@ -6407,9 +6592,9 @@ export default function RoomsTab({ active, flushRef }) {
                 position: "relative",
                 zIndex: 20,
                 boxShadow: "0 8px 20px rgba(0, 0, 0, 0.35)",
-                border: "1px solid rgba(54, 163, 100, 0.55)",
+                border: "1px solid var(--ui-focus, rgba(54, 163, 100, 0.55))",
                 borderRadius: "3px",
-                background: "#303D36"
+                background: "var(--ui-selected, #303D36)"
               };
             } else if (drag.fromIndex < drag.overIndex && index > drag.fromIndex && index <= drag.overIndex) {
               offsetY = -drag.rowStep;
@@ -6546,8 +6731,13 @@ export default function RoomsTab({ active, flushRef }) {
   ) : null;
 
   return (
-    <div className="h-full min-h-0">
-      <ResourceExplorerTree
+    <div ref={root} className="h-full min-h-0 min-w-0 w-full">
+      <Explorer
+        {...(floating && {
+          pane, flush: flushPane,
+          dirty: Boolean(creationDirty || autoSaveStatus !== "saved"),
+          status: creationCodeModal?.saving ? "saving" : autoSaveStatus
+        })}
         ref={null}
         storageKey="gm-room-expanded-folders"
         resourceType="room"
@@ -7281,7 +7471,7 @@ export default function RoomsTab({ active, flushRef }) {
                               objectItems,
                               objectFolders,
                               (object) => {
-                                const mappedName = view3d ? objectMappings3d[object.name]?.model : "";
+                                const mappedName = view3d ? (object.modelName || objectMappings3d[object.name]?.model || "") : "";
                                 const mappedModel = mappedName ? models3d.get(mappedName) : null;
                                 if (mappedModel?.build) {
                                   return <ModelPreviewThumb name={mappedName} model={mappedModel} upAxis={draft?.upAxis} size={24} />;
@@ -7475,6 +7665,7 @@ export default function RoomsTab({ active, flushRef }) {
                                 </span>
                               </header>
                               {isSpatial(selectedInstance) ? <SpatialInspector zUp={zUp} key={selectedInstance.name} instance={selectedInstance}
+                                objectMap={object3dMap}
                                 surfaceReady={runtime3d?.resources.some(r=>r.name===CAMERA && r.installed && r.version>=3)}
                                 colliderReady={runtime3d?.resources.some(r=>r.name===PROP && r.installed && r.version>=4)}
                                 room={draft.roomSettings} view={detail?.viewSettings?.enableViews ? detail.views?.[0] : null}
@@ -7567,6 +7758,22 @@ export default function RoomsTab({ active, flushRef }) {
                                 );
                               })()}
                               {!isSpatial(selectedInstance) && selectedInstance.objectId?.name && (
+                                <div className="mt-2 space-y-1.5 rounded border border-[#3B4A42] bg-[#1F2723] p-2">
+                                  <div className="text-[10px] font-bold text-[#9de6bb]">3D 오브젝트로 전환</div>
+                                  <p className="text-[9px] leading-snug text-[#B7C7BE]">
+                                    <code>{selectedInstance.objectId.name}</code>에 <code>obj_gma_3d_prop</code> 템플릿을 적용하면 실제 게임에 3D 모델·3축 회전·스케일이 반영됩니다.
+                                  </p>
+                                  <button
+                                    type="button"
+                                    disabled={convertingObject3d || selectedInstance.frozen || selectedLayer?.hierarchyFrozen}
+                                    onClick={() => void convertObjectTo3dFromRoom(selectedInstance.objectId.name)}
+                                    className="primary-button !h-7 !min-h-7 w-full justify-center text-[10px]"
+                                  >
+                                    {convertingObject3d ? "전환 중..." : "3D 오브젝트로 전환"}
+                                  </button>
+                                </div>
+                              )}
+                              {!isSpatial(selectedInstance) && selectedInstance.objectId?.name && (
                                 <ObjectModelMappingInspector
                                   objectName={selectedInstance.objectId.name}
                                   mapping={objectMappings3d[selectedInstance.objectId.name]}
@@ -7575,7 +7782,7 @@ export default function RoomsTab({ active, flushRef }) {
                                   disabled={selectedInstance.frozen || selectedLayer?.hierarchyFrozen}
                                 />
                               )}
-                              {!isSpatial(selectedInstance) && selectedInstance.objectId?.name && (
+                              {selectedInstance.objectId?.name && selectedInstance.objectId.name !== PROP && selectedInstance.objectId.name !== CAMERA && (
                                 <RoomInstanceVariablesPanel
                                   instance={selectedInstance}
                                   disabled={selectedInstance.frozen || selectedLayer?.hierarchyFrozen}
@@ -7654,11 +7861,11 @@ export default function RoomsTab({ active, flushRef }) {
             </>
           ) : (
             <div className="grid h-full place-items-center text-[12px] text-[#777]">
-              왼쪽에서 룸을 선택하거나 새 룸을 생성하세요.
+              {floating ? loadError || "룸을 불러오는 중…" : "왼쪽에서 룸을 선택하거나 새 룸을 생성하세요."}
             </div>
           )}
         </section>
-      </ResourceExplorerTree>
+      </Explorer>
 
       {layerMenuOpen && draft && (
         <aside
@@ -7738,25 +7945,24 @@ export default function RoomsTab({ active, flushRef }) {
               {creationCodeModal.exists && (
                 <span className="rounded-full border border-[#4B7C5A] bg-[#2E4936] px-2 py-0.5 text-[9px] text-[#A9D5B5]">파일 있음</span>
               )}
-              <button
-                type="button"
+              {!floating && <OpenFloatingButton codeOnly
                 disabled={creationCodeModal.loading || creationCodeModal.saving}
                 onClick={async () => {
                   const modal = creationCodeModal;
-                  await saveCreationCode();
+                  if (modal.code !== (modal.originalCode ?? "")) {
+                    const ok = await flushCreationCode();
+                    if (!ok) return;
+                  }
                   openFloatingCodeWindow(
                     modal.kind === "room"
                       ? { kind: "room-creation", roomName: modal.name, roomKind: "room" }
                       : { kind: "room-creation", roomName: modal.roomName, roomKind: "instance", instanceName: modal.name }
                   );
+                  creationCodeRequestRef.current += 1;
                   setCreationCodeModal(null);
                 }}
-                className="secondary-button !h-8 !min-h-8 shrink-0 whitespace-nowrap !px-2.5 text-[10px]"
-                title="Creation Code를 플로팅 창으로 띄우기"
-              >
-                <PictureInPicture2 size={13} /> 플로팅
-              </button>
-              <button type="button" onClick={() => setCreationCodeModal(null)} className="secondary-button !h-8 !min-h-8 shrink-0 whitespace-nowrap !px-3">닫기</button>
+                title="Creation Code를 플로팅 창으로 띄우기"/>}
+              <button type="button" onClick={closeCreationCodeModal} className="secondary-button !h-8 !min-h-8 shrink-0 whitespace-nowrap !px-3">닫기</button>
             </header>
             <div className="min-h-0 flex-1">
               {creationCodeModal.loading ? (
@@ -7767,20 +7973,27 @@ export default function RoomsTab({ active, flushRef }) {
                   fileName={creationCodeModal.kind === "room"
                     ? "RoomCreationCode.gml"
                     : `InstanceCreationCode_${creationCodeModal.name}.gml`}
-                  relativePath={creationCodeModal.kind === "room"
-                    ? `rooms/${creationCodeModal.name}/RoomCreationCode.gml`
-                    : `rooms/${creationCodeModal.roomName}/InstanceCreationCode_${creationCodeModal.name}.gml`}
+                  relativePath={creationPath}
                   onChange={(code) => setCreationCodeModal((current) => current ? { ...current, code } : current)}
                   onSave={saveCreationCode}
                 />
               )}
             </div>
             <footer className="flex h-14 shrink-0 items-center justify-end gap-2 border-t border-[#171717] px-4">
-              <button type="button" onClick={() => setCreationCodeModal(null)} className="secondary-button !h-9 !min-h-9 !px-4">닫기 (Esc)</button>
-              <button type="button" onClick={saveCreationCode} disabled={creationCodeModal.loading || creationCodeModal.saving}
-                className="primary-button !h-9 !min-h-9 !px-4">
-                {creationCodeModal.saving ? "저장 중..." : "저장 (Ctrl+S)"}
-              </button>
+              <button type="button" onClick={closeCreationCodeModal} className="secondary-button !h-9 !min-h-9 !px-4">닫기 (Esc)</button>
+              {(() => {
+                const creationCodeDirty = creationCodeModal.code !== (creationCodeModal.originalCode ?? "");
+                return (
+                  <button
+                    type="button"
+                    onClick={saveCreationCode}
+                    disabled={creationCodeModal.loading || creationCodeModal.saving || !creationCodeDirty}
+                    className="primary-button !h-9 !min-h-9 !px-4"
+                  >
+                    {creationCodeModal.saving ? "저장 중..." : creationCodeDirty ? "저장 (Ctrl+S)" : "저장됨"}
+                  </button>
+                );
+              })()}
             </footer>
           </section>
         </div>

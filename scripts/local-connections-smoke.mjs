@@ -56,8 +56,10 @@ test("Helium fixes autocomplete at MINIMAL and preserves manual reasoning on bot
       }
     }
   }
-  assert.equal(normalizeGeminiCodeModel("gemini-3.8-flash"), "gemini-helium");
-  assert.equal(normalizeGeminiCodeModel("mai-code-2-flash"), "gemini-helium");
+  {
+    assert.equal(normalizeGeminiCodeModel("gemini-3.8-flash"), "gemini-helium");
+    assert.equal(normalizeGeminiCodeModel("mai-code-2-flash"), "gemini-helium");
+  }
 });
 
 test("3D height axis agrees across primitives, editing, import and compiled data", async () => {
@@ -537,4 +539,190 @@ test("unauthorized polling stops permanently including after visibility changes"
   await tick(10000);
   assert.equal(calls, 1);
   stop();
+});
+
+test("math_eval runs GML matrix helpers safely, works in plan mode, and blocks escapes/timeouts", async () => {
+  const tool = registry.get("math_eval");
+  assert.ok(tool && tool.readOnly);
+
+  // Verify GML row-vector matrix round-trip (invView * lightView)
+  const calc = await tool.handler(agentFixture(), {
+    code: `
+      const V = gmLookat(0, -100, 220, 0, -16, 0, 0, -1, 0);
+      const invV = gmMatInverse(V);
+      const L = gmLookat(480, -780, 400, 0, -16, 0, 0, -1, 0);
+      const V2L = gmMatMul(invV, L);
+      const vp = gmMatTransform(V, 100, -16, -200);
+      const direct = gmMatTransform(L, 100, -16, -200);
+      const via = gmMatTransform(V2L, vp.x, vp.y, vp.z);
+      const P = gmProjPerspectiveFov(60, 16/9, 1, 1000);
+      const O = gmProjOrtho(900, 900, 1, 2400);
+      log("ok", { dx: Math.abs(direct.x - via.x) });
+      return {
+        err: Math.hypot(direct.x - via.x, direct.y - via.y, direct.z - via.z),
+        projYPositive: P[5] > 0,
+        orthoScale: O[0]
+      };
+    `
+  });
+  assert.equal(calc.ok, true);
+  assert.ok(calc.result.err < 1e-4, "expected inverse/multiply round-trip error < 1e-4");
+  assert.equal(calc.result.projYPositive, true);
+  assert.ok(Math.abs(calc.result.orthoScale - 2 / 900) < 1e-5);
+  assert.equal(calc.logs.length, 1);
+
+  // Available in planOnly and existing renderer modes
+  await runAgent({ ...agentFixture(), vision: false }, { prompt: "행렬 확인", planOnly: true }, () => {}, async ({ tools, contents }) => {
+    assert.equal(tools[0].functionDeclarations.some(d => d.name === "math_eval"), true);
+    if (contents.length === 1) return modelResponse([{ functionCall: { name: "math_eval", args: { code: "return 2+2;" } } }]);
+    return modelResponse([{ text: "4" }]);
+  });
+
+  // Sandbox blocks host access, dynamic code gen, and infinite loops
+  const blockedProc = await tool.handler(agentFixture(), { code: "return typeof process + ':' + typeof require;" });
+  assert.equal(blockedProc.ok, true);
+  assert.equal(blockedProc.result, "undefined:undefined");
+
+  const blockedEscape = await tool.handler(agentFixture(), { code: "return ({}).constructor.constructor('return 1')();" });
+  assert.equal(blockedEscape.ok, false);
+
+  const blockedEval = await tool.handler(agentFixture(), { code: "return eval('1+1');" });
+  assert.equal(blockedEval.ok, false);
+
+  const timedOut = await tool.handler(agentFixture(), { code: "while (true) {}" });
+  assert.equal(timedOut.ok, false);
+  assert.match(timedOut.error, /시간 초과/);
+});
+
+test("playtest log extraction strips frame chunks, preserves errors, and supports 320x180 frames", async () => {
+  const { extractPlaytestLogs, compareFrames } = await import("../project/agentPlaytest.js");
+  const tag = "GMA0123456789abcdef0123456789abcdef";
+  const fakeChunk = tag + "0:1:" + "A".repeat(768) + "!";
+  const output = [
+    "Compiling project...",
+    fakeChunk,
+    "show_debug: player spawned at 0,-32,0",
+    "ERROR in action number 1 of Draw Event: variable not set",
+    tag + "1:1:" + "B".repeat(768) + "! trailing message",
+    "Game finished."
+  ].join("\n");
+  const logs = extractPlaytestLogs(output, tag);
+  assert.equal(logs.text.includes("AAAA"), false);
+  assert.equal(logs.text.includes("BBBB"), false);
+  assert.equal(logs.text.includes("player spawned"), true);
+  assert.equal(logs.text.includes("ERROR in action number 1"), true);
+  assert.equal(logs.text.includes("trailing message"), true);
+  assert.equal(logs.truncated, false);
+
+  const longOutput = "ERROR: boom\n" + "info line ".repeat(600) + "\nfinal line";
+  const truncated = extractPlaytestLogs(longOutput, tag, 400);
+  assert.equal(truncated.truncated, true);
+  assert.equal(truncated.text.includes("ERROR: boom"), true);
+  assert.equal(truncated.text.includes("final line"), true);
+  assert.ok(truncated.text.length <= 400);
+
+  const hi = compareFrames([Buffer.alloc(320 * 180 * 4), Buffer.alloc(320 * 180 * 4, 255)], {
+    width: 320, height: 180, roomName: "rStage01", logs
+  });
+  assert.equal(hi.width, 320);
+  assert.equal(hi.height, 180);
+  assert.equal(hi.room, "rStage01");
+  assert.equal(hi.changedPixels, 320 * 180);
+  assert.ok(hi.logs.includes("player spawned"));
+});
+
+test("playtest stage 2 supports multi-capture grid, gml timing validation, and strips chunks 0-3", async () => {
+  const { normalizeCaptures, compareFrames, extractPlaytestLogs } = await import("../project/agentPlaytest.js");
+  const tag = "GMA0123456789abcdef0123456789abcdef";
+
+  // Reject duplicate frames and too-close gml captures
+  assert.throws(() => normalizeCaptures([{ frame: 15 }, { frame: 15 }]), /중복/);
+  assert.throws(() => normalizeCaptures([{ frame: 15 }, { frame: 17, gml: "x = 1;" }]), /최소 3프레임/);
+
+  const caps = normalizeCaptures([
+    { frame: 40, label: "shadow", gml: "shadow_debug_view = true;" },
+    { frame: 10, label: "default" },
+    { frame: 25, label: "flip_off", gml: "shadow_flip_y = false;" }
+  ]);
+  assert.deepEqual(caps.map(c => c.frame), [10, 25, 40]);
+
+  const samples = [0, 100, 200].map(v => Buffer.alloc(256 * 144 * 4, v));
+  const grid = compareFrames(samples, { roomName: "rStage01", captures: caps });
+  assert.equal(grid.width, 256);
+  assert.equal(grid.height, 144);
+  assert.equal(grid.stats.length, 3);
+  assert.equal(grid.stats[1].label, "flip_off");
+  assert.equal(grid.stats[1].changedFromPrev, 256 * 144);
+
+  const multiLog = extractPlaytestLogs([
+    tag + "0:1:" + "A".repeat(768) + "!",
+    tag + "2:1:" + "C".repeat(768) + "!",
+    tag + "3:1:" + "D".repeat(768) + "!",
+    "GMA_CAPTURE_2 frame=40",
+    "GMA_STEP_ERR_1(25f): ok"
+  ].join("\n"), tag);
+  assert.equal(multiLog.text.includes("CCCC"), false);
+  assert.equal(multiLog.text.includes("DDDD"), false);
+  assert.equal(multiLog.text.includes("GMA_CAPTURE_2 frame=40"), true);
+});
+
+test("math_eval accepts array/scalar args, object events accept .gml aliases, and playtest keys + preLaunch retry work", async () => {
+  // 1) math_eval array and scalar equivalence
+  const mathTool = registry.get("math_eval");
+  const evalRes = await mathTool.handler(agentFixture(), {
+    code: `
+      const eye = [0, -100, 220], tgt = [0, -16, 0], up = [0, -1, 0];
+      const vArr = gmLookat(eye, tgt, up);
+      const vNum = gmLookat(0, -100, 220, 0, -16, 0, 0, -1, 0);
+      const pArr = gmMatTransform(vArr, [10, -20, 30]);
+      const pObj = gmMatTransform(vArr, { x: 10, y: -20, z: 30 });
+      const pNum = gmMatTransform(vNum, 10, -20, 30);
+      return {
+        matDiff: Math.max(...vArr.map((v, i) => Math.abs(v - vNum[i]))),
+        ptDiff: Math.hypot(pArr.x - pNum.x, pArr.y - pNum.y, pArr.z - pNum.z),
+        objDiff: Math.hypot(pObj.x - pNum.x, pObj.y - pNum.y, pObj.z - pNum.z)
+      };
+    `
+  });
+  assert.equal(evalRes.ok, true);
+  assert.ok(evalRes.result.matDiff < 1e-6);
+  assert.ok(evalRes.result.ptDiff < 1e-6);
+  assert.ok(evalRes.result.objDiff < 1e-6);
+
+  const badMat = await mathTool.handler(agentFixture(), { code: "return gmLookat([0,0], [1,1,1], [0,-1,0]);" });
+  assert.equal(badMat.ok, false);
+  assert.match(badMat.error, /gmLookat/);
+
+  // 2) object_upsert event filename aliases
+  const { resolveObjectEventSpec } = await import("../project/gmCliBridge.js");
+  assert.equal(resolveObjectEventSpec("Create_0.gml").fileName, "Create_0.gml");
+  assert.equal(resolveObjectEventSpec("Step_0.gml").fileName, "Step_0.gml");
+  assert.equal(resolveObjectEventSpec("Draw_73.gml").fileName, "Draw_73.gml");
+  assert.equal(resolveObjectEventSpec("Other_4.gml").fileName, "Other_4.gml");
+  assert.equal(resolveObjectEventSpec("Collision_objWall.gml").fileName, "Collision_objWall.gml");
+
+  // 3) playtest keys validation + label + preLaunch error allows retry
+  const { resolvePlaytestKeyGml, normalizeCaptures, compareFrames } = await import("../project/agentPlaytest.js");
+  assert.equal(resolvePlaytestKeyGml("b"), 'ord("B")');
+  assert.equal(resolvePlaytestKeyGml("W"), 'ord("W")');
+  assert.equal(resolvePlaytestKeyGml("up"), "vk_up");
+  assert.equal(resolvePlaytestKeyGml("space"), "vk_space");
+  assert.equal(resolvePlaytestKeyGml("f5"), "vk_f5");
+  assert.throws(() => resolvePlaytestKeyGml('ord("X"); game_end()'), /지원하지 않는/);
+  assert.throws(() => normalizeCaptures([{ frame: 10 }, { frame: 11, keys: ["B"] }]), /최소 2프레임/);
+
+  const keyCaps = normalizeCaptures([
+    { frame: 5, label: "init" },
+    { frame: 10, label: "press_b", keys: ["B"] },
+    { frame: 45, label: "hold_w", keys: [{ key: "W", holdFrames: 30 }] }
+  ]);
+  assert.equal(keyCaps[1].keys[0].gmlKey, 'ord("B")');
+  assert.equal(keyCaps[1].keys[0].holdFrames, 2);
+  assert.equal(keyCaps[2].keys[0].holdFrames, 30);
+  const keyGrid = compareFrames(
+    [0, 50, 100].map(v => Buffer.alloc(256 * 144 * 4, v)),
+    { roomName: "rStage01", captures: keyCaps }
+  );
+  assert.equal(keyGrid.stats.length, 3);
+  assert.equal(keyGrid.stats[1].label, "press_b");
 });

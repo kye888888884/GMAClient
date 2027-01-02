@@ -2,7 +2,7 @@ import { cachePath } from "../project/projectCache.js";
 import os from "node:os";
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { selectedProject } from "./selectedProject.mjs";
 import {
   BLOB_47_TEMPLATE,
   CORNER_16_TEMPLATE,
@@ -13,8 +13,7 @@ import {
 } from "../src/utils/autotileRules.ts";
 import { normalizeGmYy, parseGmJson, serializeGmYy } from "../project/gmYySchema.js";
 
-const scriptDir = path.dirname(fileURLToPath(import.meta.url));
-const projectRoot = path.resolve(scriptDir, "..", "..");
+const { rootPath: projectRoot } = selectedProject();
 const yyPath = path.join(projectRoot, "tilesets", "tAllTiles", "tAllTiles.yy");
 const yy = parseGmJson(fs.readFileSync(yyPath, "utf8"));
 

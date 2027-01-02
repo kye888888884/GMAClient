@@ -1,4 +1,4 @@
-import { placementCenter } from "../../../../avoidance/nativeProject.js";
+import { placementCenter } from "/avoidance/nativeProject.js";
 import { useState } from 'react'
 import { CodeXml, Copy, Plus, Trash2 } from 'lucide-react'
 import { eventLabel, gmlEventLabels } from '../../types/gml'

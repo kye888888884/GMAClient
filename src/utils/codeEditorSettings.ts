@@ -89,8 +89,20 @@ export function stepCodeEditorFontSize(delta: number): number {
     CODE_EDITOR_MAX_FONT_SIZE,
     Math.max(CODE_EDITOR_MIN_FONT_SIZE, Math.round(current.fontSize + delta))
   );
-  saveCodeEditorSettings({ ...current, fontSize: next });
+  if (next !== current.fontSize) saveCodeEditorSettings({ ...current, fontSize: next });
   return next;
+}
+
+// Bind to the editor (including its gutters), never the workspace or timeline.
+export function bindCodeFontZoom(element: HTMLElement) {
+  function onWheel(event: WheelEvent) {
+    if (!event.ctrlKey || event.deltaY === 0 || event.defaultPrevented) return;
+    event.preventDefault();
+    event.stopPropagation();
+    stepCodeEditorFontSize(event.deltaY < 0 ? 1 : -1);
+  }
+  element.addEventListener("wheel", onWheel, { capture: true, passive: false });
+  return () => element.removeEventListener("wheel", onWheel, true);
 }
 
 export function useCodeEditorSettings(): CodeEditorSettings {
@@ -106,7 +118,11 @@ export function useCodeEditorSettings(): CodeEditorSettings {
       }
     };
     const handleStorage = (event: StorageEvent) => {
-      if (event.key === CODE_EDITOR_SETTINGS_STORAGE_KEY) setSettings(loadCodeEditorSettings());
+      if (event.key === CODE_EDITOR_SETTINGS_STORAGE_KEY || event.key === null) {
+        const next = loadCodeEditorSettings();
+        setSettings(next);
+        ensureUserCodeFontCss(next.fontFamily);
+      }
     };
 
     window.addEventListener(CODE_EDITOR_SETTINGS_EVENT, handleCustomEvent);
@@ -131,6 +147,18 @@ export function buildCodeFontFamily(fontFamily: string): string {
   return `"${GM_USER_CODE_FONT_FAMILY}", "${escapeCssFontFamily(trimmed)}", ${fallback}`;
 }
 
+export function codeFontStyle(settings: CodeEditorSettings) {
+  return {
+    fontFamily: buildCodeFontFamily(settings.fontFamily),
+    fontSize: settings.fontSize + "px",
+    fontWeight: settings.fontWeight,
+    lineHeight: 1.55,
+    tabSize: settings.indentSize,
+    fontVariantLigatures: settings.ligatures ? "normal" : "none",
+    fontFeatureSettings: settings.ligatures ? '"liga" 1, "calt" 1' : '"liga" 0, "calt" 0'
+  };
+}
+
 export function ensureUserCodeFontCss(fontFamily: string): Promise<void> {
   if (typeof window === "undefined" || typeof document === "undefined") return Promise.resolve();
   const trimmed = typeof fontFamily === "string" ? fontFamily.trim() : "";
@@ -149,10 +177,10 @@ export function ensureUserCodeFontCss(fontFamily: string): Promise<void> {
     link.type = "text/css";
     document.head.appendChild(link);
   }
-  if (link.href && new URL(link.href, window.location.href).pathname + new URL(link.href, window.location.href).search === href) {
-    return document.fonts.ready.then(() => {
-      window.dispatchEvent(new CustomEvent(CODE_EDITOR_FONT_READY_EVENT, { detail: { fontFamily: trimmed } }));
-    });
+  if (link.getAttribute("href") === href) {
+    // Other mounted panes share this stylesheet. A size change already
+    // requests a measure and must not broadcast another font-load event.
+    return document.fonts.ready.then(() => undefined);
   }
 
   link.href = href;

@@ -90,12 +90,11 @@ export default function FloatingCodeHost() {
     };
   }, [drag]);
 
-  const visibleWindows = windows.filter((win) => !win.minimized);
   const minimizedWindows = windows.filter((win) => win.minimized);
 
   return (
     <>
-      {visibleWindows.map((win) => (
+      {windows.map((win) => (
         <FloatingCodeWindow key={win.id} state={win} />
       ))}
 

@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { commit, createBackup } from "../backupManager.js";
+import { rmdirWithRetrySync, writeJsonAtomicSync } from "../atomicFs.js";
 import { parseGmJson, withGmWriteCheck } from "../gmYySchema.js";
 
 const digest = data => createHash("sha256").update(data).digest("hex");
@@ -47,19 +48,16 @@ function snapshotPath(ctx, id, relative) {
 
 function save(ctx, state) {
   const file = snapshotPath(ctx, state.id, "transaction.json");
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = file + "." + randomUUID() + ".tmp";
-  try {
-    fs.writeFileSync(tmp, JSON.stringify(state, null, 2), { flag: "wx" });
-    fs.renameSync(tmp, file);
-  } finally { fs.rmSync(tmp, { force: true }); }
+  writeJsonAtomicSync(file, state);
 }
 
 function restore(ctx, state) {
   // Check the entire set before touching any files. Leave later manual edits intact.
   const changes = new Map();
   const priority = item => item.relative.endsWith(".yyp") ? 2 : item.relative.endsWith(".gmvb") ? 1 : 0;
-  for (const { relative, before, after, step } of [...state.files].sort((a,b) => priority(a)-priority(b))) {
+  const files = Array.isArray(state?.files) ? state.files : [];
+  const newDirs = Array.isArray(state?.newDirs) ? state.newDirs : [];
+  for (const { relative, before, after, step } of [...files].sort((a,b) => priority(a)-priority(b))) {
     const file = projectFile(ctx, relative);
     if (hashFile(file) !== after) throw new Error("이후 변경된 파일이 있어 전체 복원을 중단했습니다. " + relative);
     const data = before === null ? null : fs.readFileSync(snapshotPath(ctx, state.id, step + "/" + relative));
@@ -68,18 +66,32 @@ function restore(ctx, state) {
   }
   commit(ctx.projectRoot, changes);
   // The model list determines stale builds by comparing source and build times.
-  for (const { relative, modified } of state.files) {
-    if (modified != null) fs.utimesSync(projectFile(ctx, relative), new Date(), modified / 1000);
+  for (const { relative, modified } of files) {
+    if (modified != null) {
+      try { fs.utimesSync(projectFile(ctx, relative), new Date(), modified / 1000); } catch { /* ignore timestamp restore failure */ }
+    }
   }
-  for (const dir of [...state.newDirs].sort((a, b) => b.length - a.length)) {
-    const folder = projectFile(ctx, dir);
-    if (fs.statSync(folder, { throwIfNoEntry:false })?.isDirectory() && !fs.readdirSync(folder).length) fs.rmdirSync(folder);
+  for (const dir of [...newDirs].sort((a, b) => b.length - a.length)) {
+    try {
+      const folder = projectFile(ctx, dir);
+      if (fs.statSync(folder, { throwIfNoEntry:false })?.isDirectory() && !fs.readdirSync(folder).length) {
+        rmdirWithRetrySync(folder);
+      }
+    } catch { /* ignore non-empty or locked dir cleanup */ }
   }
 }
 
 export function rollbackTransaction(ctx, id, owner) {
-  const state = JSON.parse(fs.readFileSync(snapshotPath(ctx, id, "transaction.json"), "utf8"));
-  if (state.owner !== digest(owner) || state.id !== id || state.rolledBack) throw new Error("복원할 수 없는 백업입니다.");
+  const file = snapshotPath(ctx, id, "transaction.json");
+  let state;
+  try {
+    state = JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch (error) {
+    throw new Error(error?.code === "ENOENT" ? "백업 기록을 찾을 수 없습니다." : "백업 기록 파일이 손상되었습니다.");
+  }
+  if (!state || !Array.isArray(state.files) || state.owner !== digest(owner) || state.id !== id || state.rolledBack) {
+    throw new Error("복원할 수 없는 백업입니다.");
+  }
   restore(ctx, state);
   save(ctx, { ...state, rolledBack: true });
   return state.files.map(item => item.relative);
@@ -96,6 +108,7 @@ export function transaction(ctx, owner) {
     get revision() { return revision; },
     get paths() { return state.files.map(entry => entry.relative); },
     async write(targets, action) {
+      const executeWrite = async () => {
       const paths = [...targets, ...index()];
       const originals = new Set();
       const before = collect(ctx, paths, originals);
@@ -161,6 +174,8 @@ export function transaction(ctx, owner) {
         }
         throw error;
       }
+      };
+      return typeof ctx.withWriteLock === "function" ? ctx.withWriteLock(executeWrite) : executeWrite();
     }
   };
 }

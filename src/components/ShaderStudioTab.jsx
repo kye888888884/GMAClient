@@ -1,10 +1,13 @@
+import { usePaneSave } from "../editor-shell/usePane";
 import { resourceItems } from "../utils/resourceItems";
 import { DeferredInput } from "./DeferredInput";
 import { watchCanvasContext } from "../utils/canvasContext";
 import { useTabEffect } from "../utils/tabActivity";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Copy, Pause, PictureInPicture2, Play, RotateCcw, Save, WandSparkles, X } from "lucide-react";
-import { GmShaderPreviewEngine } from "../utils/gmShaderPreview";
+import { Copy, Pause, Play, RotateCcw, WandSparkles, X } from "lucide-react";
+import OpenFloatingButton from "../editor-shell/OpenFloatingButton";
+import CodeSaveControl from "./CodeSaveControl";
+import { GmShaderPreviewEngine, shaderSaveIssue } from "../utils/gmShaderPreview";
 import {
   openFloatingCodeWindow,
   publishFloatingCodeSaved,
@@ -21,6 +24,7 @@ import {
 } from "../utils/gmShaderPreview3d";
 import { convertShadertoyToGm } from "../utils/shadertoyToGm";
 import { GmGlslEditor } from "./GmGlslEditor";
+import CodeTextarea from "./CodeTextarea";
 import GmShaderAiPanel from "./GmShaderAiPanel";
 import PanelResizeHandle from "./PanelResizeHandle";
 import ResourceTreePicker from "./ResourceTreePicker";
@@ -362,6 +366,8 @@ function clampPreviewDimension(value, fallback) {
 }
 
 export default function ShaderStudioTab({
+  pane,
+  loadError,
   pendingRef,
   selected,
   detail,
@@ -382,9 +388,11 @@ export default function ShaderStudioTab({
   const [fsh, setFsh] = useState("");
   const [originalVsh, setOriginalVsh] = useState("");
   const [originalFsh, setOriginalFsh] = useState("");
-  const [activeCodeTab, setActiveCodeTab] = useState("fsh");
+  const [activeCodeTab, setActiveCodeTab] = useState(pane.subTarget === "vsh" ? "vsh" : "fsh");
+  useEffect(() => { pane.onSubTargetChange?.(activeCodeTab); }, [activeCodeTab, pane.onSubTargetChange]);
   const [inlineSuggestState, setInlineSuggestState] = useState(null);
   const [compileError, setCompileError] = useState(null);
+  const lastCompile = useRef(null);
   const [uniformSpecs, setUniformSpecs] = useState([]);
   const [uniformValues, setUniformValues] = useState({});
   const uniformValuesRef = useRef({});
@@ -491,6 +499,8 @@ export default function ShaderStudioTab({
   const codeEditorSettings = useCodeEditorSettings();
 
   const shaderName = selected?.name || detail?.name || "";
+  const shaderNameRef = useRef(shaderName);
+  shaderNameRef.current = shaderName;
   const rawShaderType = detail?.shaderType;
   const normalizedShaderType = rawShaderType == null ? null : Number(rawShaderType);
   const isGlslEs = normalizedShaderType == null || normalizedShaderType === 1;
@@ -585,7 +595,7 @@ export default function ShaderStudioTab({
 
   const [contextVersion, setContextVersion] = useState(0);
   useEffect(() => {
-    if (!canvasEl) return;
+    if (!canvasEl?.isConnected) return;
     const context = watchCanvasContext(canvasEl, () => setContextVersion(n => n + 1), () => {
       cancelAnimationFrame(renderAnimationRef.current);
       renderAnimationRef.current = 0;
@@ -678,6 +688,7 @@ export default function ShaderStudioTab({
       const result = previewMode === "3d"
         ? engine.recompile(vsh, fsh, shaderName)
         : engine.recompile(vsh, fsh);
+      lastCompile.current = { engine, shaderName, vsh, fsh, issue: shaderSaveIssue(result) };
       requestPreview.current?.();
       if (result.success) {
         setCompileError(null);
@@ -756,6 +767,11 @@ export default function ShaderStudioTab({
     return () => window.clearInterval(timer);
   }, [spriteDetail, textureChoice, spritePlaying]);
 
+  const detected3DSettings = useMemo(
+    () => (previewMode === "3d" ? detectShader3DSettings(shaderName, vsh, fsh) : null),
+    [previewMode, shaderName, vsh, fsh]
+  );
+
   useTabEffect(() => {
     if (!canvasEl || !engineReady) return;
     let previous = performance.now();
@@ -766,20 +782,19 @@ export default function ShaderStudioTab({
       const delta = Math.min(0.05, (now - previous) / 1000);
       previous = now;
       if (timePlaying) elapsedRef.current += delta;
-      if (previewMode === "3d") {
-        const detected = detectShader3DSettings(shaderName, vsh, fsh);
+      if (previewMode === "3d" && detected3DSettings) {
         const opts = options3DRef.current;
         engineRef.current?.render(uniformValuesRef.current, elapsedRef.current, {
           passMode: opts.passMode,
-          baseBuffer: opts.baseBuffer === "auto" ? detected.baseBuffer : opts.baseBuffer,
-          composite: opts.composite === "auto" ? detected.composite : opts.composite,
+          baseBuffer: opts.baseBuffer === "auto" ? detected3DSettings.baseBuffer : opts.baseBuffer,
+          composite: opts.composite === "auto" ? detected3DSettings.composite : opts.composite,
           camera: camera3DRef.current,
           light: light3DRef.current
         });
       } else {
         engineRef.current?.render(uniformValuesRef.current, elapsedRef.current);
       }
-      if (now - lastLabel >= 80) {
+      if (now - lastLabel >= 150) {
         setElapsedText(elapsedRef.current.toFixed(2));
         lastLabel = now;
       }
@@ -794,24 +809,29 @@ export default function ShaderStudioTab({
       if (renderAnimationRef.current) cancelAnimationFrame(renderAnimationRef.current);
       renderAnimationRef.current = 0;
     };
-  }, [canvasEl, timePlaying, engineReady, previewMode, shaderName, vsh, fsh]);
+  }, [canvasEl, timePlaying, engineReady, previewMode, detected3DSettings]);
 
   const save = async ({ silent = false } = {}) => {
-    if (!shaderName || detail?.name !== shaderName) return false;
+    const targetName = shaderName;
+    const snapVsh = vsh;
+    const snapFsh = fsh;
+    if (!targetName || detail?.name !== targetName) return false;
     setSaving(true);
     try {
       const response = await fetch("/local/shaders/save", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: shaderName, vsh, fsh, expectedVsh: originalVsh, expectedFsh: originalFsh })
+        body: JSON.stringify({ name: targetName, vsh: snapVsh, fsh: snapFsh, expectedVsh: originalVsh, expectedFsh: originalFsh })
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "쉐이더 저장에 실패했습니다.");
-      setOriginalVsh(vsh);
-      setOriginalFsh(fsh);
-      publishFloatingCodeSaved({ kind: "shader", shaderName, stage: activeCodeTab }, "docked");
+      if (shaderNameRef.current === targetName) {
+        setOriginalVsh(snapVsh);
+        setOriginalFsh(snapFsh);
+      }
+      publishFloatingCodeSaved({ kind: "shader", shaderName: targetName, stage: activeCodeTab }, "docked");
       onSaved?.(data);
-      if (!silent) showNotice?.(`"${shaderName}" 셰이더를 저장했습니다.`);
+      if (!silent) showNotice?.(`"${targetName}" 셰이더를 저장했습니다.`);
     } catch (error) {
       if (!silent) showNotice?.(error.message);
       throw error;
@@ -821,30 +841,35 @@ export default function ShaderStudioTab({
   };
 
   const shaderRevision = useMemo(() => [vsh, fsh], [vsh, fsh]);
-  const { status: autoSaveStatus, flush: flushCode } = useAutoSaveResource({
+  const { status: autoSaveStatus, flush: flushCode, blocked } = useAutoSaveResource({
+    standalone: pane.hostMode === "floating",
     enabled: codeEditorSettings.autoSave,
     intervalSec: codeEditorSettings.autoSaveIntervalSec,
     active,
     resourceKey: shaderName,
     isDirty: dirty && detail?.name === shaderName,
     revision: shaderRevision,
+    checkAutoSave: isNonGlsl ? undefined : () => {
+      const engine = engineRef.current;
+      if (!engine) return "셰이더 컴파일을 확인하지 못했습니다.";
+      if (!vsh.trim() || !fsh.trim()) return "셰이더 코드가 비어 있습니다.";
+      const last = lastCompile.current;
+      if (last?.engine === engine && last.shaderName === shaderName && last.vsh === vsh && last.fsh === fsh) return last.issue;
+      return shaderSaveIssue(engine.recompile(vsh, fsh, shaderName));
+    },
     onError: showNotice,
     save: () => save({ silent: true }),
     keepaliveSave: () => {
-      if (!shaderName) return;
+      if (!shaderName) return true;
       const payload = JSON.stringify({ name: shaderName, vsh, fsh, expectedVsh: originalVsh, expectedFsh: originalFsh });
-      const sent = navigator.sendBeacon?.(
-        "/local/shaders/save",
-        new Blob([payload], { type: "application/json" })
-      );
-      if (!sent) {
-        void fetch("/local/shaders/save", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: payload,
-          keepalive: true
-        }).catch(() => {});
-      }
+      if (new Blob([payload]).size > 60_000) return false;
+      void fetch("/local/shaders/save", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: payload,
+        keepalive: true
+      }).catch(() => {});
+      return true;
     }
   });
 
@@ -919,6 +944,7 @@ export default function ShaderStudioTab({
   const resolvedPass3D = passMode3D === "auto" ? detected3D.passMode : passMode3D;
   const customUniforms = uniformSpecs.filter((uniform) => uniform.category === "custom");
   const autoUniforms = uniformSpecs.filter((uniform) => uniform.category !== "custom");
+  usePaneSave(pane, dirty, autoSaveStatus, flushCode);
   const codeSource = activeCodeTab === "fsh" ? fsh : vsh;
 
   const setCodeSource = (value) => {
@@ -932,13 +958,17 @@ export default function ShaderStudioTab({
       ? "bg-[#D9D9D9]"
       : "bg-[#161616]";
 
-  useEffect(() => subscribeFloatingCodeSaved(({ target, source }) => {
-    if (source !== "floating" || target.kind !== "shader" || target.shaderName !== shaderName) return;
-    if (dirty) return;
-    fetch(`/local/shaders/detail?name=${encodeURIComponent(shaderName)}`, { cache: "no-store" })
+  const dirtyRef = useRef(dirty);
+  dirtyRef.current = dirty;
+
+  useEffect(() => subscribeFloatingCodeSaved(({ target }) => {
+    if (target.kind !== "shader" || target.shaderName !== shaderNameRef.current) return;
+    if (dirtyRef.current) return;
+    const expected = target.shaderName;
+    fetch(`/local/shaders/detail?name=${encodeURIComponent(expected)}`, { cache: "no-store" })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
-        if (data) {
+        if (data && shaderNameRef.current === expected && !dirtyRef.current) {
           setVsh(data.vsh || "");
           setOriginalVsh(data.vsh || "");
           setFsh(data.fsh || "");
@@ -946,7 +976,7 @@ export default function ShaderStudioTab({
         }
       })
       .catch(() => {});
-  }), [shaderName, dirty]);
+  }), []);
 
   const floatCurrentShader = async () => {
     if (!shaderName) return;
@@ -958,6 +988,9 @@ export default function ShaderStudioTab({
     return <aside className="ml-2 hidden min-h-0 w-[520px] shrink-0 items-center justify-center rounded-[4px] border border-[#424242] bg-[#282828] text-xs text-[#777] xl:flex">쉐이더를 선택하세요.</aside>;
   }
 
+  if (loadError) return <p className="m-auto text-xs text-[#ff9999]" role="alert">{loadError}</p>;
+  if (!detail) return <p className="m-auto text-xs text-[#aaa]">셰이더 소스를 확인하고 있습니다.</p>;
+
   return (
     <div ref={studioLayoutRef} className="ml-2 flex min-h-0 flex-1 min-w-0">
     <aside
@@ -966,7 +999,7 @@ export default function ShaderStudioTab({
     >
       <header className="flex min-h-12 shrink-0 flex-wrap items-center gap-2 border-b border-[#141414] px-3 py-2">
         <span
-          draggable
+          draggable={pane.hostMode === "embedded"}
           onDragStart={(dragEvent) => {
             dragEvent.dataTransfer.setData("text/plain", shaderName);
             setFloatingCodeDrag({
@@ -978,30 +1011,35 @@ export default function ShaderStudioTab({
           }}
           onDragEnd={() => setFloatingCodeDrag(null)}
           className="max-w-[180px] cursor-grab truncate rounded-[3px] px-1 py-0.5 text-xs font-bold text-[#EFEFEF] hover:bg-[#333333] active:cursor-grabbing"
-          title="드래그하여 플로팅 창으로 띄우기"
+          title={pane.hostMode === "embedded" ? "드래그하여 플로팅 창으로 띄우기" : shaderName}
         >
           {shaderName}{dirty ? "*" : ""}
         </span>
         {isGlslEs
           ? <span className="rounded-[2px] border border-[#3E8061] bg-[#244D39] px-1.5 py-0.5 text-[9px] font-bold text-[#75D69C]">GLSL ES</span>
           : <span className="max-w-[320px] text-[10px] text-[#F0B267]">WebGL 프리뷰는 GLSL ES 셰이더만 지원합니다</span>}
-        {codeEditorSettings.autoSave && (
-          <span className="rounded-[2px] border border-[#3E8061] bg-[#244D39] px-1.5 py-0.5 text-[9px] text-[#A6E3B9]" aria-live="polite">
-            {autoSaveStatus === "saving"
-              ? "자동 저장 중..."
-              : autoSaveStatus === "saved"
-                ? `자동 저장됨 (${codeEditorSettings.autoSaveIntervalSec}s)`
-                : `자동 저장 (${codeEditorSettings.autoSaveIntervalSec}s)`}
-          </span>
-        )}
         <select className="field h-8 max-w-[260px] flex-1 !py-1 text-[10px]" value={preset} onChange={(event) => applyPreset(event.target.value)}>
           <option value="">프리셋 불러오기</option>
           {Object.entries(PRESETS).map(([key, item]) => <option key={key} value={key}>{item.label}</option>)}
         </select>
         <button type="button" onClick={() => setConvertOpen(true)} className="secondary-button !h-8 !min-h-8 !px-2 text-[10px]"><WandSparkles size={13} /> GLSL 변환</button>
         <button type="button" onClick={copyGml} className="secondary-button !h-8 !min-h-8 !px-2 text-[10px]"><Copy size={13} /> GML 사용법 복사</button>
-        <button type="button" onClick={() => { void floatCurrentShader(); }} className="secondary-button !h-8 !min-h-8 !px-2 text-[10px]" title="셰이더 코드를 플로팅 창으로 띄우기"><PictureInPicture2 size={13} /> 플로팅</button>
-        <button type="button" onClick={flushCode} disabled={saving} className="primary-button !h-8 !min-h-8 !px-2 text-[10px]"><Save size={13} /> {saving ? "저장 중" : "저장 (Ctrl+S)"}</button>
+        {pane.hostMode === "embedded" && <>
+          <OpenFloatingButton onClick={async () => {
+            if (await flushCode()) pane.onRequestOpenResource?.({ type: "shader", name: shaderName });
+          }}/>
+          <OpenFloatingButton codeOnly title="셰이더 코드만 플로팅 창으로 띄우기" onClick={floatCurrentShader}/>
+        </>}
+        <CodeSaveControl
+          blocked={blocked}
+          autoSave={codeEditorSettings.autoSave}
+          autoSaveIntervalSec={codeEditorSettings.autoSaveIntervalSec}
+          dirty={dirty}
+          saving={saving}
+          status={autoSaveStatus}
+          loading={!detail || detail?.name !== shaderName}
+          onSave={() => { void flushCode("manual"); }}
+        />
       </header>
 
       <div ref={bodyLayoutRef} className="flex min-h-0 flex-1 overflow-hidden">
@@ -1064,7 +1102,8 @@ export default function ShaderStudioTab({
                 height: previewDisplaySize.height ? `${previewDisplaySize.height}px` : "100%"
               }}
             >
-              <canvas
+              {/* destroy() loses the WebGL context. Resume with a fresh canvas and callback ref. */}
+              {active && <canvas
                 key={previewMode}
                 ref={setCanvasEl}
                 className={`block h-full w-full ${previewMode === "3d" ? "cursor-grab active:cursor-grabbing" : ""}`}
@@ -1113,7 +1152,7 @@ export default function ShaderStudioTab({
                   orbitDragRef.current = null;
                   if (event.currentTarget.hasPointerCapture?.(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
                 }}
-              />
+              />}
               {previewMode === "3d" && (
                 <div className="pointer-events-none absolute left-2 top-2 flex items-center gap-1.5 rounded-[3px] border border-black/30 bg-black/65 px-2 py-1 text-[9px] text-[#DCE6DF]">
                   <span>가상 3D · {resolvedPass3D === "post" ? `후처리(${baseBuffer3D === "auto" ? detected3D.baseBuffer : baseBuffer3D})` : "메시"}</span>
@@ -1187,7 +1226,7 @@ export default function ShaderStudioTab({
               stage={activeCodeTab}
               fileName={shaderName}
               onChange={setCodeSource}
-              onSave={() => { void flushCode(); }}
+              onSave={() => { void flushCode("manual"); }}
               compileError={compileError?.stage === activeCodeTab ? compileError : null}
               onInlineSuggestStateChange={setInlineSuggestState}
             />
@@ -1419,7 +1458,7 @@ export default function ShaderStudioTab({
                   <span className="text-[10px] font-bold text-[#AFAFAF]">Shadertoy 코드</span>
                   <button type="button" onClick={loadShadertoySample} className="secondary-button !h-7 !min-h-7 !px-2 text-[10px]">샘플 불러오기</button>
                 </div>
-                <textarea
+                <CodeTextarea
                   value={shadertoySource}
                   onChange={(event) => setShadertoySource(event.target.value)}
                   spellCheck="false"
@@ -1450,7 +1489,7 @@ export default function ShaderStudioTab({
                 )}
 
                 <div className="mb-1 text-[10px] font-bold text-[#AFAFAF]">변환된 GameMaker .fsh</div>
-                <textarea
+                <CodeTextarea
                   value={converted.fsh}
                   readOnly
                   spellCheck="false"

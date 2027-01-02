@@ -1,5 +1,5 @@
 import type { GmlObject, PropertyOverride } from '../types/gml.ts'
-import type { Vars } from './values.ts'
+import { NOONE, type Vars } from './values.ts'
 
 type Definitions = Map<string,{ type:number; value:string|number }>
 
@@ -8,6 +8,16 @@ type Definitions = Map<string,{ type:number; value:string|number }>
 function literal(type:number, raw:string) {
   if (type===2) return String(raw)
   if (type===3) return Number(/^(?:true|1)$/i.test(String(raw)))
+  // Asset references use the same ID table as resource names in GML.
+  if (type===5) return String(raw)
+  if (type===6) {
+    const value=String(raw).trim()
+    if (/^"(?:[^"\\]|\\.)*"$/.test(value)) {
+      try { return JSON.parse(value) as string } catch { return }
+    }
+    if (Number.isFinite(Number(value))) return Number(value)
+  }
+  if (type===7 && /^\$[\da-f]{6,8}$/i.test(raw)) return parseInt(raw.slice(1),16)
   if (type===0 || type===1) {
     const n=Number(raw)
     if (Number.isFinite(n)) return type===1 ? Math.trunc(n) : n
@@ -33,10 +43,11 @@ export function propertyDefaults(parents:GmlObject[]) {
   }
   return fields.size ? fields : undefined
 }
-export function initProperties(dst:Vars, defaults:Definitions, overrides?:PropertyOverride[]) {
-  for (const [key,def] of defaults) dst[key]=def.value
+export function initProperties(dst:Vars, defaults:Definitions, ids:ReadonlyMap<string,number>, overrides?:PropertyOverride[]) {
+  const resolve=(type:number,value:string|number)=>type===5 ? ids.get(String(value))??NOONE : value
+  for (const [key,def] of defaults) dst[key]=resolve(def.type,def.value)
   for (const item of overrides??[]) {
     const key=item.propertyId?.name, def=defaults.get(key)
-    if (def) dst[key]=literal(def.type,item.value)??def.value
+    if (def) dst[key]=resolve(def.type,literal(def.type,item.value)??def.value)
   }
 }

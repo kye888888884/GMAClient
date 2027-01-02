@@ -140,7 +140,7 @@ export function subscribeGmlProjectSymbols(listener: ProjectSymbolsListener) {
 
 let symbolsController: AbortController | undefined;
 
-// Saves already updated the parser and invalidated the server's symbol snapshot.
+// "updated" consumes pending changes on the server without forcing a full reindex.
 export function loadProjectSymbols(force: boolean | "updated" = false) {
   if (!force && loaded) return Promise.resolve(symbolsState);
   if (!force && loadingPromise) return loadingPromise;

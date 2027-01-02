@@ -1,4 +1,4 @@
-/// @gma_runtime_version 5
+/// @gma_runtime_version 6
 /// Static GM-space collision. Build once in Room Start, after prop Create events.
 /// world3d = new GmaCollisionWorld(); world3d.register_room_props();
 /// GMA_Z_UP selects +Z or legacy -Y. Ray distances are world units, including for non-unit directions.
@@ -41,7 +41,7 @@ function GmaAABB(_minX,_minY,_minZ,_maxX,_maxY,_maxZ) constructor {
     static from_instance = function(_inst) {
         if (!is_struct(_inst.gma_model)) return undefined;
         var _b = _inst.gma_model.bounds;
-        var _m = matrix_build(_inst.x,_inst.y,_inst.z,_inst.rotX,_inst.rotY,_inst.image_angle,
+        var _m = gma_3d_matrix_build(_inst.x,_inst.y,_inst.z,_inst.rotX,_inst.rotY,_inst.image_angle,
                               _inst.image_xscale,_inst.image_yscale,_inst.scaleZ);
         var _out = new GmaAABB(infinity,infinity,infinity,-infinity,-infinity,-infinity);
         for (var _i=0; _i<8; ++_i) {
@@ -190,7 +190,7 @@ function GmaCollisionWorld(_cellSize=128) constructor {
     static add_model_mesh = function(_model,_x,_y,_z,_rx,_ry,_rz,_sx,_sy,_sz,_owner=noone) {
         var _verts = _model.collisionTris;
         if (!is_array(_verts)) return 0;
-        var _m = matrix_build(_x,_y,_z,_rx,_ry,_rz,_sx,_sy,_sz);
+        var _m = gma_3d_matrix_build(_x,_y,_z,_rx,_ry,_rz,_sx,_sy,_sz);
         var _count = 0;
         for (var _i=0; _i+8<array_length(_verts); _i+=9) {
             var _a = matrix_transform_vertex(_m,_verts[_i],_verts[_i+1],_verts[_i+2]);
@@ -213,16 +213,16 @@ function GmaCollisionWorld(_cellSize=128) constructor {
     };
 
     static register_room_props = function() {
-        var _count = instance_number(obj_gma_3d_prop);
         var _factory = new GmaAABB(0,0,0,0,0,0);
-        for (var _i=0; _i<_count; ++_i) {
-            var _p = instance_find(obj_gma_3d_prop,_i);
-            if (!is_struct(_p.gma_model)) continue;
-            if (_p.collider == "aabb") {
-                add_aabb(_factory.from_instance(_p),_p.id);
-            } else if (_p.collider == "mesh") {
-                add_model_mesh(_p.gma_model,_p.x,_p.y,_p.z,_p.rotX,_p.rotY,_p.image_angle,
-                    _p.image_xscale,_p.image_yscale,_p.scaleZ,_p.id);
+        var _world = self;
+        with (all) {
+            if (!variable_instance_exists(id, "gma_model") || !is_struct(gma_model)) continue;
+            var _col = variable_instance_exists(id, "collider") ? collider : "none";
+            if (_col == "aabb") {
+                _world.add_aabb(_factory.from_instance(id), id);
+            } else if (_col == "mesh") {
+                _world.add_model_mesh(gma_model, x, y, z, rotX, rotY, image_angle,
+                    image_xscale, image_yscale, scaleZ, id);
             }
         }
     };

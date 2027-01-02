@@ -1,18 +1,6 @@
+import { findProjectYyp } from "./projectPath.js";
 import fs from "node:fs";
 import path from "node:path";
-
-function findProjectYyp(projectRoot) {
-  const configured = process.env.GM_PROJECT_PATH?.trim();
-  if (configured && fs.existsSync(configured)) {
-    if (fs.statSync(configured).isFile() && configured.toLowerCase().endsWith(".yyp")) {
-      return path.resolve(configured);
-    }
-    const match = fs.readdirSync(configured).find((name) => name.toLowerCase().endsWith(".yyp"));
-    if (match) return path.resolve(path.join(configured, match));
-  }
-  const names = fs.readdirSync(projectRoot).filter((name) => name.toLowerCase().endsWith(".yyp"));
-  return names.length ? path.join(projectRoot, names[0]) : null;
-}
 
 function isObjectRegisteredInYyp(projectRoot, objectName, yypPath = findProjectYyp(projectRoot)) {
   if (!yypPath) return false;

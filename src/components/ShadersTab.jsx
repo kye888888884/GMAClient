@@ -1,12 +1,14 @@
-import { useAgentResource } from "../utils/agentChanges";
 import { resourceItems } from "../utils/resourceItems";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Braces, RefreshCw } from "lucide-react";
 import ResourceExplorerTree, { ResourceExplorerDialog, resourceNameError } from "./ResourceExplorerTree";
-import ShaderStudioTab from "./ShaderStudioTab";
+import { lazyPanel } from "./lazyPanel";
+import { useEmbeddedPane } from "../editor-shell/usePane";
+import { registry } from "../editor-shell/registry";
 import { createExplorerFolder, deleteExplorerFolder, explorerRequest, moveExplorerResource, readFolderContents } from "./resourceExplorerApi";
 import { loadProjectSymbols } from "../utils/gmlProjectSymbolsStore";
 
+const ShaderEditorPane = lazyPanel(registry.shader.loadPane, registry.shader.label);
 const readShaderFolderContents = (path) => readFolderContents("shader", path);
 const typeLabel = (type) => type === 1 ? "GLSL ES" : "타입 " + type;
 
@@ -25,12 +27,10 @@ export default function ShadersTab({ active }) {
   const [loadError, setLoadError] = useState("");
   const [create, setCreate] = useState(null);
   const [creating, setCreating] = useState(false);
-  const [detail, setDetail] = useState(null);
-  const [detailLoading, setDetailLoading] = useState(false);
+  const { pane, reserve, dirty } = useEmbeddedPane(active);
   const [notice, setNotice] = useState("");
   const explorerRef = useRef(null);
   const requestRef = useRef(0);
-  const shaderPending = useRef(false);
   const noticeTimer = useRef(null);
   const [explorerWidth, setExplorerWidth] = useState(() => {
     try {
@@ -40,16 +40,6 @@ export default function ShadersTab({ active }) {
       return 260;
     }
   });
-  const [aiPanelOpen, setAiPanelOpen] = useState(false);
-  const [aiPanelWidth, setAiPanelWidth] = useState(() => {
-    try {
-      const saved = Number(localStorage.getItem("gm_shader_ai_panel_width"));
-      return Number.isFinite(saved) ? Math.min(560, Math.max(260, saved)) : 350;
-    } catch {
-      return 350;
-    }
-  });
-  const selected = items.find((item) => item.name === selectedName);
 
   const showNotice = (message) => {
     window.clearTimeout(noticeTimer.current);
@@ -66,50 +56,23 @@ export default function ShadersTab({ active }) {
       if (request === requestRef.current) {
         setItems(resourceItems(items));
         setFolders(folders);
-        setSelectedName((current) => items.some((item) => item.name === current) ? current : "");
+        if (!dirty.current) setSelectedName((current) => items.some((item) => item.name === current) ? current : "");
       }
     } catch (error) {
       if (request === requestRef.current) setLoadError(error.message);
     } finally {
       if (request === requestRef.current) setLoading(false);
     }
-  }, []);
+  }, [dirty]);
 
   useEffect(() => {
     if (active) reload();
   }, [active, reload]);
 
-  const agentRevision = useAgentResource("shaders", selectedName, reload,
-    () => shaderPending.current, showNotice);
   useEffect(() => () => {
     requestRef.current++;
     window.clearTimeout(noticeTimer.current);
   }, []);
-
-  useEffect(() => {
-    if (!selectedName) {
-      setDetail(null);
-      return;
-    }
-    let cancelled = false;
-    setDetailLoading(true);
-    fetch(`/local/shaders/detail?name=${encodeURIComponent(selectedName)}`, { cache: "no-store" })
-      .then(async (response) => {
-        const data = await response.json();
-        if (!response.ok) throw new Error(data.error || "쉐이더 상세 정보를 불러오지 못했습니다.");
-        if (!cancelled) setDetail(data);
-      })
-      .catch((error) => {
-        if (!cancelled) {
-          setDetail(null);
-          showNotice(error.message);
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setDetailLoading(false);
-      });
-    return () => { cancelled = true; };
-  }, [selectedName, agentRevision]);
 
   const nameError = create ? resourceNameError(create.name, items, "쉐이더") : "";
 
@@ -174,11 +137,6 @@ export default function ShadersTab({ active }) {
     try { localStorage.setItem("gm_shader_explorer_width", String(width)); } catch {}
   };
 
-  const changeAiPanelWidth = (width) => {
-    setAiPanelWidth(width);
-    try { localStorage.setItem("gm_shader_ai_panel_width", String(width)); } catch {}
-  };
-
   return (
     <div className="h-full min-h-0">
       <ResourceExplorerTree
@@ -209,22 +167,11 @@ export default function ShadersTab({ active }) {
         splitPanelDefaultWidth={260}
         splitPanelMinWidth={180}
         splitPanelMaxWidth={480}
-        splitPanelReserveWidth={aiPanelOpen ? aiPanelWidth + 6 : 0}
+        splitPanelReserveWidth={reserve}
         onSplitPanelWidthChange={changeExplorerWidth}
         onSplitPanelResizeEnd={() => window.dispatchEvent(new CustomEvent("gm-code-editor-resize"))}
       >
-        <ShaderStudioTab
-          pendingRef={shaderPending}
-          selected={selected}
-          detail={detailLoading ? null : detail}
-          active={active}
-          onSaved={() => reload()}
-          showNotice={showNotice}
-          aiPanelOpen={aiPanelOpen}
-          onAiPanelOpenChange={setAiPanelOpen}
-          aiPanelWidth={aiPanelWidth}
-          onAiPanelWidthChange={changeAiPanelWidth}
-        />
+        <ShaderEditorPane {...pane} resourceName={selectedName} items={items} reload={reload}/>
       </ResourceExplorerTree>
 
       {create && (

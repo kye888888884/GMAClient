@@ -44,7 +44,23 @@
     "smoke:studio": "node --experimental-strip-types scripts/studio-project-smoke.mjs",
     "test:models3d": "node --experimental-strip-types scripts/model-boolean-smoke.mjs",
     "prepackage:client": "npm run test:live && npm run smoke:live-events && npm run test:models3d",
-    "package:client": "node scripts/packageClient.js"
+    "package:client": "node scripts/packageClient.js",
+    "import:legacy-cache": "node scripts/import-legacy-cache.mjs",
+    "smoke:project": "node scripts/project-selection-smoke.mjs",
+    "smoke:studio-resources": "node --experimental-strip-types scripts/editor-shell-smoke.mjs --studio-resources",
+    "smoke:editor-shell": "node --experimental-strip-types scripts/editor-shell-smoke.mjs",
+    "smoke:themes": "node --experimental-strip-types scripts/editor-shell-smoke.mjs --themes",
+    "smoke:editor-fonts": "node --experimental-strip-types scripts/editor-shell-smoke.mjs --fonts",
+    "smoke:object-split": "node --experimental-strip-types scripts/editor-shell-smoke.mjs --object-split",
+    "smoke:event-menu": "node --experimental-strip-types scripts/editor-shell-smoke.mjs --event-menu",
+    "smoke:editor-stress": "node --experimental-strip-types scripts/editor-shell-smoke.mjs --stress",
+    "smoke:quick-open": "node --experimental-strip-types scripts/editor-shell-smoke.mjs --quick-open",
+    "smoke:editor-tabs": "node --experimental-strip-types scripts/editor-shell-smoke.mjs --tabs",
+    "smoke:editor-session": "node --experimental-strip-types scripts/editor-shell-smoke.mjs --session",
+    "smoke:resource-shortcuts": "node --experimental-strip-types scripts/editor-shell-smoke.mjs --shortcuts",
+    "smoke:resource-sync": "node --experimental-strip-types scripts/editor-shell-smoke.mjs --sync",
+    "smoke:code-save": "node --experimental-strip-types scripts/code-save-smoke.mjs",
+    "smoke:packages": "node scripts/package-manager-smoke.mjs"
   },
   "devDependencies": {
     "@bscotch/gml-syntax": "1.1.0",
@@ -63,7 +79,9 @@
     "tailwindcss": "^4.3.5",
     "type-fest": "^6.0.3",
     "typescript": "^7.0.2",
-    "vite": "^7.2.4"
+    "vite": "^7.2.4",
+    "@babel/parser": "^7.29.19",
+    "planck": "1.4.2"
   },
   "dependencies": {
     "@bscotch/gml-parser": "^3.3.1",

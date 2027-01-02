@@ -1,19 +1,26 @@
 import path from "node:path";
-import { canonical, ProjectFiles, problem } from "./files.js";
+import { canonical, isIncludedModel, ProjectFiles, problem } from "./files.js";
 import { excludedFromPreview, ignoredObject } from "./gmlive.js";
 import { decodeGmvb } from "../../src/shared/gmvbCodec.js";
 import { modelName } from "../models3d/model.js";
-import { projectSpeed } from "../projectSpeed.js";
+import { projectSpeed } from "../studioSettings.js";
 
 const folders = new Set(["objects","scripts","sprites","shaders","rooms","sounds","particles","animcurves","fonts","tilesets",
   "paths","sequences","timelines"]);
 const events = ["Create","Destroy","Alarm","Step","Collision","Keyboard","Mouse","Other","Draw","KeyPress","KeyRelease","Trigger","CleanUp"];
-const supported = /^(?:(?:Create|Destroy|CleanUp)_0|Step_[0-2]|Draw_(?:0|64|7[2-7])|Other_(?:[0-578]|1\d|2[0-5])|Alarm_(?:[0-9]|1[01])|Collision_\w+|(?:KeyPress|KeyRelease|Keyboard)_\d{1,3})$/;
+const supported = /^(?:(?:Create|Destroy|CleanUp)_0|Step_[0-2]|Draw_(?:0|64|7[2-7])|Other_(?:[0-578]|1\d|2[0-5]|[45][0-7]|72)|Mouse_(?:5[0-8]|6[01])|Alarm_(?:[0-9]|1[01])|(?:KeyPress|KeyRelease|Keyboard)_\d{1,3})$/;
 const resources = /^[A-Za-z_][A-Za-z0-9_]{0,95}$/;
 const validName = s => typeof s === "string" && resources.test(s) && !/^(?:__proto__|prototype|constructor|nul|prn|con|aux|com\d|lpt\d)$/i.test(s);
-export function editableEvent(item) {
-  const event=events[item.eventType]+"_"+(item.collisionObjectId?.name ?? item.eventNum);
-  return !item.isDnD && supported.test(event) && (!item.collisionObjectId || validName(item.collisionObjectId.name)) ? event : null;
+export function editableEvent(item, owner) {
+  if (item.isDnD) return null;
+  // A self-collision may omit collisionObjectId. Its suffix is the owning
+  // object name, never the numeric eventNum shared by all collisions.
+  if (item.eventType===4) {
+    const target=item.collisionObjectId==null ? owner : item.collisionObjectId.name;
+    return validName(target) ? "Collision_"+target : null;
+  }
+  const event=events[item.eventType]+"_"+item.eventNum;
+  return supported.test(event) ? event : null;
 }
 const extent = n => Math.max(1, Math.min(4096, Math.round(n)));
 // GameMaker virtual folders come from parent.path, not the asset's physical
@@ -74,24 +81,37 @@ export class LiveCatalog {
     const main = disk.yy("options/main/options_main.yy", true);
     const speed = projectSpeed(main);
     const assets = { native:true, streamed:true, rooms:[], sprites:[], objects:[], scripts:[], shaders:[],
+      audioGroups:yyp.AudioGroups?.map(group=>group.name).filter(validName),soundGroups:[],
       sounds:[], soundLengths:[], musicFiles:[], fonts:[], fontInfo:[], particles:[], curves:[],
       paths:[], sequences:[], tilesets:[] };
     const project = { version:1, room:"", durationSec:7200, objects:[], scripts:[], shaders:[], instances:[], timelines:[] };
     const sources = new Map(), images=[], sounds=new Map(), rooms=new Map(), names=new Set();
-    const models=new Map();
+    const models=new Map(), included=new Map();
     for (const entry of yyp.IncludedFiles??[]) {
-      if (typeof entry?.filePath!=="string" || entry.filePath.replaceAll("\\","/").toLowerCase()!=="datafiles/gma_3d" ||
-          typeof entry.name!=="string" || !/\.gmvb$/i.test(entry.name)) continue;
+      if (typeof entry?.filePath!=="string" || typeof entry.name!=="string") continue;
+      const directory=entry.filePath.replaceAll("\\","/");
+      const key=directory.slice("datafiles/".length)+"/"+entry.name;
+      if (directory.startsWith("datafiles/") && isIncludedModel(key)) {
+        if (included.size>=1024 || included.has(key)) problem("포함된 모델 등록 목록을 확인하세요.");
+        included.set(key,directory+"/"+entry.name);
+        continue;
+      }
+      if (directory.toLowerCase()!=="datafiles/gma_3d" || !/\.gmvb$/i.test(entry.name)) continue;
       let name;
       try { name=modelName(entry.name.slice(0,-5)); } catch { continue; }
       if (models.size>=8192 || models.has(name)) problem("GMVB 등록 목록을 확인하세요.");
       models.set(name,"datafiles/gma_3d/"+entry.name);
     }
     if (models.size) assets.modelNames=[...models.keys()];
+    if (included.size) {
+      assets.includedModels=[...included.keys()];
+      for (const [key,file] of included) models.set(key,file);
+    }
     const tilesets = Object.create(null), resourceFolders = Object.create(null), warnings=[], skipped=new Map();
     let sourceLength=0, totalKeys=0, totalPoints=0, totalMoments=0;
-    const source = (file, kind, name, field) => {
-      const text=disk.text(file);
+    const source = (file, kind, name, field, optional=false) => {
+      const text=disk.text(file,optional);
+      if (text===undefined) return;
       sourceLength+=text.length;
       if (sourceLength>16_000_000 || text.length>1_000_000) problem("미리보기 GML 용량을 초과했습니다. " + file);
       sources.set(canonical(file),{file,kind,name,field});
@@ -128,13 +148,16 @@ export class LiveCatalog {
         case "objects": {
           const bodies=Object.create(null);
           for (const item of yy.eventList ?? []) {
-            const event=events[item.eventType]+"_"+(item.collisionObjectId?.name ?? item.eventNum);
-            if (!editableEvent(item)) {
-              warn(warnings,name+" · "+event+" 이벤트는 아직 실행하지 않습니다.");
+            const event=editableEvent(item,name);
+            if (!event) {
+              warn(warnings,name+" · "+events[item.eventType]+"_"+item.eventNum+" 이벤트는 아직 실행하지 않습니다.");
               continue;
             }
             if (Object.hasOwn(bodies,event)) problem("중복 이벤트가 있습니다. "+name+"."+event);
-            bodies[event]=source(dir+event+".gml","objects",name,event);
+            const implicit=item.eventType===4 && item.collisionObjectId==null;
+            const body=source(dir+event+".gml","objects",name,event,implicit);
+            if (body===undefined) warn(warnings,name+" · 충돌 대상과 자기 충돌 파일이 없어 이벤트를 건너뜁니다.");
+            else bodies[event]=body;
           }
           project.objects.push({ name, events:bodies, sprite:yy.spriteId?.name, mask:yy.spriteMaskId?.name,
             properties:yy.properties?.length ? yy.properties.map(p=>({name:p.name,varType:p.varType,value:p.value})) : undefined,
@@ -162,6 +185,7 @@ export class LiveCatalog {
             ox:seq.xorigin??0,oy:seq.yorigin??0,left:yy.bbox_left??0,top:yy.bbox_top??0,
             right:yy.bbox_right??yy.width-1,bottom:yy.bbox_bottom??yy.height-1,
             kind:yy.collisionKind??1,tolerance:yy.collisionTolerance??0,
+            speedType:seq.playbackSpeedType,playbackSpeed:seq.playbackSpeed??0,
             speed:(seq.playbackSpeed??0)/(seq.playbackSpeedType===0?speed:1)});
           break;
         }
@@ -240,6 +264,7 @@ export class LiveCatalog {
             if (duration<=0) duration=disk.duration(dir+sound);
           } else warn(warnings,name+" · 지원하는 음원 파일을 찾지 못했습니다.");
           assets.sounds.push(name);
+          assets.soundGroups.push(assets.audioGroups?.indexOf(yy.audioGroupId?.name)??-1);
           assets.soundLengths.push(duration);
           assets.musicFiles.push(/^(mus|bgm|song)/i.test(name) || yy.compression===3 || duration>=10 ? name : null);
           break;
@@ -280,10 +305,16 @@ export class LiveCatalog {
         }
       }
     }
+    let creationCodeFile,warning;
     if (doc.creationCodeFile) {
       const key=dir+"RoomCreationCode.gml";
       if (!["RoomCreationCode.gml",key].includes(doc.creationCodeFile.replaceAll("\\","/"))) problem("룸 생성 코드의 경로를 확인하세요. "+file);
-      files[key]=this.disk.text(key);
+      const body=this.disk.text(key,true);
+      if (body===undefined) warning=key+" 파일이 없어 룸 생성 코드 없이 미리봅니다.";
+      else {
+        creationCodeFile="RoomCreationCode.gml";
+        files[key]=body;
+      }
     }
     const viewIndex=doc.viewSettings?.enableViews ? doc.views?.findIndex(v=>v?.visible) ?? -1 : -1;
     const view=viewIndex>=0 ? doc.views[viewIndex] : undefined;
@@ -298,13 +329,21 @@ export class LiveCatalog {
     const scale=Math.min(1,4096/Math.max(displayWidth,displayHeight));
     const output={width:extent(displayWidth*scale),height:extent(displayHeight*scale)};
     const width=extent(worldWidth), height=extent(worldHeight);
-    return { width,height,files, room:{name,layers:items,roomSettings:doc.roomSettings,
+    // A room's Create code may switch to a viewport initially marked hidden.
+    const viewSlots=doc.viewSettings?.enableViews ? doc.views?.slice(0,8).map((v,index)=>{
+      if (!v || ![v.wview,v.hview,v.wport,v.hport].every(n=>Number.isFinite(n) && n>0)) return null;
+      const scale=Math.min(1,4096/Math.max(v.wport,v.hport));
+      return {index,visible:!!v.visible,x:v.xview??0,y:v.yview??0,width:v.wview,height:v.hview,
+        xport:v.xport??0,yport:v.yport??0,wport:extent(v.wport*scale),hport:extent(v.hport*scale),
+        target:v.objectId?.name,hborder:v.hborder??32,vborder:v.vborder??32,hspeed:v.hspeed??-1,vspeed:v.vspeed??-1};
+    }) : undefined;
+    return { width,height,files, room:{name,layers:items,roomSettings:doc.roomSettings,viewSlots,
       output, view:view ? {
         index:viewIndex,x:view.xview??0,y:view.yview??0,width:worldWidth,height:worldHeight,
         xport:view.xport??0,yport:view.yport??0,target:view.objectId?.name,
         hborder:view.hborder??32,vborder:view.vborder??32,hspeed:view.hspeed??-1,vspeed:view.vspeed??-1
       } : undefined,
-      creationCodeFile:doc.creationCodeFile && "RoomCreationCode.gml", instanceCreationOrder:doc.instanceCreationOrder??[]} };
+      creationCodeFile,warning,instanceCreationOrder:doc.instanceCreationOrder??[]} };
   }
   // The Studio edits placements and creation code across rooms. Keep the
   // large tile grids, textures, sounds and models on the live paging path.
@@ -318,6 +357,7 @@ export class LiveCatalog {
     project.roomCodes=Object.create(null);
     const rooms=data.order.map(name=>{
       const {room,files}=data.first.room.name===name ? data.first : this.room(name);
+      if (room.warning && !data.warnings.includes(room.warning)) warn(data.warnings,room.warning);
       const group=resourceFolder(this.disk.yy(this.index.rooms.get(name)).parent?.path);
       if (group!==undefined) this.index.resourceFolders[name]=group;
       const dir="rooms/"+name+"/";
@@ -360,7 +400,8 @@ export class LiveCatalog {
     const entry=this.index.rooms.has(room) ? room : order[0];
     const first=this.room(entry);
     const roomSizes=sizes && order.map(name=>[sizes[name]?.width,sizes[name]?.height]);
-    return {type:"snapshot",assets,code:{...code,project:{...code.project,room:entry}},order,roomSizes,images,tilesets,warnings,
+    return {type:"snapshot",assets,code:{...code,project:{...code.project,room:entry}},order,roomSizes,images,tilesets,
+      warnings:first.room.warning ? [...warnings,first.room.warning] : [...warnings],
       first,config:{...first.room.output,roomViewport:true,fps:speed,mode:"run"}};
   }
   media(ids) {
@@ -403,8 +444,22 @@ export class LiveCatalog {
       case "images": return this.media(query.ids);
       case "model": {
         const file=this.index.models.get(query.name);
-        if (!file) problem("등록된 GMVB 모델이 없습니다.",404);
+        if (!file) problem("등록된 모델이 없습니다.",404);
+        if (/\.obj$/i.test(query.name)) {
+          const obj=disk.read(file,{limit:4*1024**2}).toString("utf8");
+          if (obj.includes("\0") || !/^v[ \t]+[+.\d-]/m.test(obj) || !/^f[ \t]+-?\d/m.test(obj))
+            problem("OBJ 정점과 면을 확인하세요. "+file);
+          // Windows OBJ readers commonly strip CR after splitting on LF.
+          // Convert the preview copy only, never the authored model.
+          return Buffer.from(obj.replace(/\r?\n/g,"\r\n"));
+        }
         const bytes=disk.read(file,{limit:32*1024**2});
+        if (/\.smf$/i.test(query.name)) {
+          const end=bytes.subarray(0,32).indexOf(0);
+          if (bytes.length<36 || end<1 || !/^(?:SMF_v1[012]_by_Snidr_and_Bart|SnidrsModelFormat)$/.test(bytes.toString("latin1",0,end)))
+            problem("SMF 모델 헤더를 확인하세요. "+file);
+          return bytes;
+        }
         // Reject partial saves before replacing the last presented frame.
         if (bytes.length<36 || bytes.readUInt32LE(8)>4096) problem("GMVB 헤더와 서브메시 개수를 확인하세요. "+file);
         try { decodeGmvb(bytes); }

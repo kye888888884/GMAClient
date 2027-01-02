@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { gmSpace } from "../models3d/gmSpace";
-import { isProp, valuesOf } from "./instances";
+import { isCustom3dObject, isProp, valuesOf } from "./instances";
 import { sceneAssets } from "./sceneAssets";
 
 // Orthographic pass composited at the owning room layer's depth.
@@ -13,20 +13,23 @@ export function createPlanRenderer(refresh,report,zUp=false) {
   scene.add(light,new THREE.AmbientLight(0xffffff,1.4));
   const entries=new Map(),loaded=new Set(),rotation=new THREE.Euler(0,0,0,"ZXY");
   const scale=new THREE.Matrix4(),canvas=renderer.domElement;
-  let disposed=false,lastLayer,lastView,lastPlane,lastModels,versions,sprites;
+  let disposed=false,lastLayer,lastView,lastPlane,lastModels,lastObjectMap,versions,sprites;
   function invalidate() { if (!disposed) {lastLayer=null;refresh();} }
+  function handleContextLost(event) { event.preventDefault(); lastLayer=null; }
   const assets=sceneAssets(invalidate,report);
+  canvas.addEventListener("webglcontextlost",handleContextLost,false);
   canvas.addEventListener("webglcontextrestored",invalidate);
   let previousLayers;
-  function retain(layers) {
-    if (previousLayers===layers) return;
+  function retain(layers,objectMap=null) {
+    if (previousLayers===layers && lastObjectMap===objectMap) return;
     previousLayers=layers;
     const live=new Set();
-    for (const layer of layers) for (const i of layer.instances??[]) if (isProp(i)) live.add(i.name);
+    for (const layer of layers) for (const i of layer.instances??[]) if (isProp(i,objectMap)) live.add(i.name);
     for (const [id,root] of entries) if (!live.has(id)) {world.remove(root);entries.delete(id);}
   }
-  function draw(ctx,layer,models,items,plane,view,width,height,dpr) {
-    if (!layer.instances.some(isProp) || renderer.getContext().isContextLost()) return;
+  function draw(ctx,layer,models,items,plane,view,width,height,dpr,objectMap=null) {
+    const drawInPlan = i => isProp(i,objectMap) && !(plane==="XY" && isCustom3dObject(i,objectMap));
+    if (!layer.instances.some(drawInPlan) || renderer.getContext().isContextLost()) return;
     const w=Math.ceil(width*Math.min(dpr,2)),h=Math.ceil(height*Math.min(dpr,2));
     if (w!==canvas.width || h!==canvas.height) {renderer.setSize(w,h,false);lastLayer=null;}
     if (sprites!==items) {
@@ -34,16 +37,16 @@ export function createPlanRenderer(refresh,report,zUp=false) {
       versions=new Map(items.map(s=>[s.name,s.mtime]));
       lastLayer=null;
     }
-    if (lastLayer!==layer || lastView!==view || lastPlane!==plane || lastModels!==models) {
-      lastLayer=layer;lastView=view;lastPlane=plane;lastModels=models;
+    if (lastLayer!==layer || lastView!==view || lastPlane!==plane || lastModels!==models || lastObjectMap!==objectMap) {
+      lastLayer=layer;lastView=view;lastPlane=plane;lastModels=models;lastObjectMap=objectMap;
       assets.retain(models);
       loaded.clear();
       for(const root of entries.values()) root.visible=false;
       let depth=10000;
       const rad=-Math.PI/180;
       for(const instance of layer.instances) {
-        if (!isProp(instance)) continue;
-        const values=valuesOf(instance),model=models.get(values.model);
+        if (!drawInPlan(instance)) continue;
+        const values=valuesOf(instance,zUp,objectMap),model=models.get(values.model);
         if (!model) continue;
         let root=entries.get(instance.name);
         if (!root) {
@@ -57,7 +60,7 @@ export function createPlanRenderer(refresh,report,zUp=false) {
         }
         rotation.set(values.rotX*rad,values.rotY*rad,(instance.rotation??0)*rad,"ZXY");
         scale.makeScale(instance.scaleX??1,instance.scaleY??1,values.scaleZ);
-        root.matrix.makeRotationFromEuler(rotation).premultiply(scale).setPosition(instance.x,instance.y,values.z);
+        root.matrix.makeRotationFromEuler(rotation).multiply(scale).setPosition(instance.x,instance.y,values.z);
         root.matrixWorldNeedsUpdate=true;
         if (root.userData.loaded) loaded.add(instance.name);
         const extent=Math.max(1,...(model.bounds??[]).map(Math.abs))*3;
@@ -87,7 +90,7 @@ export function createPlanRenderer(refresh,report,zUp=false) {
     return loaded;
   }
   return {draw,retain,dispose(){
-    disposed=true;canvas.removeEventListener("webglcontextrestored",invalidate);
+    disposed=true;canvas.removeEventListener("webglcontextlost",handleContextLost,false);canvas.removeEventListener("webglcontextrestored",invalidate);
     assets.dispose();renderer.dispose();renderer.forceContextLoss();
   }};
 }

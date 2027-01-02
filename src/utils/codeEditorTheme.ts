@@ -1,5 +1,4 @@
 import { EditorView } from "@codemirror/view";
-import { buildCodeFontFamily, type CodeEditorSettings } from "./codeEditorSettings";
 
 export const gmCodeEditorTheme = EditorView.theme({
   "&": {
@@ -7,8 +6,8 @@ export const gmCodeEditorTheme = EditorView.theme({
     maxHeight: "100%",
     overflow: "hidden",
     minHeight: "210px",
-    backgroundColor: "#1D1D1D",
-    color: "#DADADA"
+    backgroundColor: "var(--ui-workspace, #1D1D1D)",
+    color: "var(--ui-text, #DADADA)"
   },
   ".cm-content": {
     minHeight: "100%",
@@ -35,10 +34,10 @@ export const gmCodeEditorTheme = EditorView.theme({
     lineHeight: "1.55"
   },
   ".cm-gutters": {
-    backgroundColor: "#1D1D1D",
-    color: "#656565",
+    backgroundColor: "var(--ui-workspace, #1D1D1D)",
+    color: "var(--ui-muted, #656565)",
     border: "none",
-    borderRight: "1px solid #343434",
+    borderRight: "1px solid var(--ui-border, #343434)",
     paddingTop: "0",
     paddingBottom: "0",
     fontFamily: "var(--gm-code-font-family)",
@@ -66,50 +65,50 @@ export const gmCodeEditorTheme = EditorView.theme({
     lineHeight: "1.55"
   },
   ".cm-activeLine": {
-    backgroundColor: "#242424",
+    backgroundColor: "var(--ui-active, #242424)",
     lineHeight: "1.55"
   },
   ".cm-activeLineGutter": {
-    backgroundColor: "#242424",
-    color: "#AFAFAF",
+    backgroundColor: "var(--ui-active, #242424)",
+    color: "var(--ui-muted, #AFAFAF)",
     paddingTop: "0",
     paddingBottom: "0",
     overflow: "visible",
     lineHeight: "1.55"
   },
   "&.cm-focused .cm-selectionBackground, .cm-selectionBackground, ::selection": {
-    backgroundColor: "#3C4C63"
+    backgroundColor: "var(--ui-selection, #3C4C63)"
   },
   ".cm-cursor": {
-    borderLeftColor: "#EFEFEF"
+    borderLeftColor: "var(--ui-text, #EFEFEF)"
   },
   "&.cm-focused": {
     outline: "none"
   },
   ".cm-matchingBracket": {
-    backgroundColor: "#4A4A3A",
-    color: "#FFFFFF",
-    outline: "1px solid #77724A"
+    backgroundColor: "var(--ui-caution, #4A4A3A)",
+    color: "var(--ui-text, #FFFFFF)",
+    outline: "1px solid var(--ui-warning, #77724A)"
   },
   ".cm-lintRange-error": {
     backgroundImage: "none",
-    textDecoration: "underline wavy #FF7777",
+    textDecoration: "underline wavy var(--ui-error, #FF7777)",
     textDecorationThickness: "1px"
   },
   ".cm-lintRange-warning": {
     backgroundImage: "none",
-    textDecoration: "underline wavy #E7C36A",
+    textDecoration: "underline wavy var(--ui-warning, #E7C36A)",
     textDecorationThickness: "1px"
   },
   ".cm-lint-marker-info, .cm-lint-marker-hint": {
     display: "none"
   },
   ".cm-tooltip": {
-    backgroundColor: "#1e2124",
-    border: "1px solid #353b42",
+    backgroundColor: "var(--ui-panel, #1e2124)",
+    border: "1px solid var(--ui-border, #353b42)",
     borderRadius: "6px",
     boxShadow: "0 8px 24px rgba(0,0,0,0.45)",
-    color: "#e6edf3",
+    color: "var(--ui-text, #e6edf3)",
     zIndex: "99999",
     visibility: "visible",
     opacity: "1"
@@ -119,11 +118,11 @@ export const gmCodeEditorTheme = EditorView.theme({
     height: "var(--cm-ac-height, 240px)",
     display: "flex",
     flexDirection: "column",
-    backgroundColor: "#181b1f",
-    border: "1px solid #2e343d",
+    backgroundColor: "var(--ui-panel, #181b1f)",
+    border: "1px solid var(--ui-border, #2e343d)",
     borderRadius: "8px",
     boxShadow: "0 10px 28px rgba(0,0,0,0.55)",
-    color: "#e6edf3",
+    color: "var(--ui-text, #e6edf3)",
     padding: "4px",
     minWidth: "260px",
     minHeight: "120px",
@@ -142,7 +141,7 @@ export const gmCodeEditorTheme = EditorView.theme({
     overflowY: "auto",
     padding: "2px",
     scrollbarWidth: "thin",
-    scrollbarColor: "#3a424d transparent"
+    scrollbarColor: "var(--ui-border, #3a424d) transparent"
   },
   ".cm-tooltip-autocomplete > ul::-webkit-scrollbar": {
     width: "6px",
@@ -155,7 +154,7 @@ export const gmCodeEditorTheme = EditorView.theme({
     background: "transparent"
   },
   ".cm-tooltip-autocomplete > ul::-webkit-scrollbar-thumb": {
-    background: "#363e49",
+    background: "var(--ui-scrollbar, #363e49)",
     borderRadius: "999px"
   },
   ".gm-autocomplete-resize-grip": {
@@ -176,11 +175,11 @@ export const gmCodeEditorTheme = EditorView.theme({
     width: "min(480px, calc(100vw - 32px))",
     maxHeight: "300px",
     overflowY: "auto",
-    backgroundColor: "#181b1f",
-    border: "1px solid #3a424d",
+    backgroundColor: "var(--ui-panel, #181b1f)",
+    border: "1px solid var(--ui-border, #3a424d)",
     borderRadius: "7px",
     boxShadow: "0 12px 32px rgba(0,0,0,0.58)",
-    color: "#e6edf3",
+    color: "var(--ui-text, #e6edf3)",
     fontFamily:
       "Inter, Segoe UI, system-ui, -apple-system, BlinkMacSystemFont, sans-serif",
     fontSize: "12px",
@@ -195,7 +194,7 @@ export const gmCodeEditorTheme = EditorView.theme({
   },
   ".gm-gml-hover-kind": {
     flexShrink: "0",
-    color: "#56d38b",
+    color: "var(--ui-accent, #56d38b)",
     fontSize: "11px",
     fontWeight: "700"
   },
@@ -204,13 +203,13 @@ export const gmCodeEditorTheme = EditorView.theme({
     overflow: "hidden",
     textOverflow: "ellipsis",
     whiteSpace: "nowrap",
-    color: "#dcdcaa",
+    color: "var(--ui-warning, #dcdcaa)",
     fontFamily:
       "var(--gm-code-font-family, Consolas, 'Cascadia Mono', monospace)",
     fontSize: "12px"
   },
   ".gm-gml-hover-description": {
-    color: "#c9d1d9",
+    color: "var(--ui-text, #c9d1d9)",
     whiteSpace: "pre-wrap",
     marginBottom: "6px"
   },
@@ -225,41 +224,41 @@ export const gmCodeEditorTheme = EditorView.theme({
     alignItems: "baseline",
     flexWrap: "wrap",
     gap: "5px",
-    color: "#aeb7c2"
+    color: "var(--ui-muted, #aeb7c2)"
   },
   ".gm-gml-hover-param strong": {
-    color: "#56d38b",
+    color: "var(--ui-accent, #56d38b)",
     fontFamily:
       "var(--gm-code-font-family, Consolas, 'Cascadia Mono', monospace)"
   },
   ".gm-gml-hover-param-optional": {
-    border: "1px solid #4b5563",
+    border: "1px solid var(--ui-border, #4b5563)",
     borderRadius: "999px",
-    color: "#9da7b3",
+    color: "var(--ui-muted, #9da7b3)",
     fontSize: "10px",
     padding: "0 5px"
   },
   ".gm-gml-hover-param-type": {
-    color: "#9cdcfe"
+    color: "var(--ui-info, #9cdcfe)"
   },
   ".gm-gml-hover-param-description": {
-    color: "#c9d1d9"
+    color: "var(--ui-text, #c9d1d9)"
   },
   ".gm-gml-hover-footer": {
     marginTop: "8px",
     paddingTop: "6px",
-    borderTop: "1px solid #30363d",
-    color: "#7d8590",
+    borderTop: "1px solid var(--ui-border, #30363d)",
+    color: "var(--ui-muted, #7d8590)",
     fontSize: "11px"
   },
   ".cm-completionLabel": {
-    color: "#e6edf3",
+    color: "var(--ui-text, #e6edf3)",
     fontWeight: "500",
     whiteSpace: "nowrap"
   },
   ".cm-completionMatchedText": {
     textDecoration: "none",
-    color: "#56d38b",
+    color: "var(--ui-accent, #56d38b)",
     fontWeight: "600"
   },
   ".cm-completionDetail": {
@@ -267,7 +266,7 @@ export const gmCodeEditorTheme = EditorView.theme({
     paddingLeft: "14px",
     fontStyle: "normal",
     fontSize: "11.5px",
-    color: "#7d8590",
+    color: "var(--ui-muted, #7d8590)",
     whiteSpace: "nowrap",
     overflow: "hidden",
     textOverflow: "ellipsis"
@@ -279,13 +278,13 @@ export const gmCodeEditorTheme = EditorView.theme({
     margin: "1px 0",
     padding: "5px 8px",
     borderRadius: "5px",
-    color: "#e6edf3",
+    color: "var(--ui-text, #e6edf3)",
     lineHeight: "1.35"
   },
   ".cm-tooltip-autocomplete ul > li[aria-selected]": {
     background: "rgba(46,160,97,0.24)",
     boxShadow: "inset 0 0 0 1px rgba(63,185,118,0.45)",
-    color: "#ffffff"
+    color: "var(--ui-text, #ffffff)"
   },
   ".cm-completionIcon": {
     display: "inline-flex",
@@ -306,35 +305,35 @@ export const gmCodeEditorTheme = EditorView.theme({
   },
   ".cm-completionIcon-function": {
     background: "rgba(220,220,170,0.14)",
-    color: "#dcdcaa"
+    color: "var(--ui-warning, #dcdcaa)"
   },
   ".cm-completionIcon-function::before": {
     content: "\"f\""
   },
   ".cm-completionIcon-type": {
     background: "rgba(78,201,176,0.14)",
-    color: "#4ec9b0"
+    color: "var(--ui-accent, #4ec9b0)"
   },
   ".cm-completionIcon-type::before": {
     content: "\"T\""
   },
   ".cm-completionIcon-keyword": {
     background: "rgba(197,134,192,0.14)",
-    color: "#c586c0"
+    color: "var(--ui-meta, #c586c0)"
   },
   ".cm-completionIcon-keyword::before": {
     content: "\"K\""
   },
   ".cm-completionIcon-variable, .cm-completionIcon-property": {
     background: "rgba(156,220,254,0.14)",
-    color: "#9cdcfe"
+    color: "var(--ui-info, #9cdcfe)"
   },
   ".cm-completionIcon-variable::before, .cm-completionIcon-property::before": {
     content: "\"v\""
   },
   ".cm-completionIcon-constant": {
     background: "rgba(240,160,90,0.15)",
-    color: "#f0a05a"
+    color: "var(--ui-number, #f0a05a)"
   },
   ".cm-completionIcon-constant::before": {
     content: "\"G\""
@@ -342,11 +341,11 @@ export const gmCodeEditorTheme = EditorView.theme({
   ".cm-completionInfo": {
     marginLeft: "6px",
     marginRight: "6px",
-    backgroundColor: "#181b1f",
-    border: "1px solid #2e343d",
+    backgroundColor: "var(--ui-panel, #181b1f)",
+    border: "1px solid var(--ui-border, #2e343d)",
     borderRadius: "8px",
     boxShadow: "0 10px 28px rgba(0,0,0,0.5)",
-    color: "#c9d1d9",
+    color: "var(--ui-text, #c9d1d9)",
     padding: "8px 12px",
     maxWidth: "260px",
     fontSize: "12px",
@@ -355,16 +354,16 @@ export const gmCodeEditorTheme = EditorView.theme({
     wordBreak: "keep-all"
   },
   ".cm-tooltip-lint": {
-    backgroundColor: "#181b1f",
-    border: "1px solid #2e343d",
+    backgroundColor: "var(--ui-panel, #181b1f)",
+    border: "1px solid var(--ui-border, #2e343d)",
     borderRadius: "6px",
     boxShadow: "0 10px 28px rgba(0,0,0,0.5)",
-    color: "#e6edf3",
+    color: "var(--ui-text, #e6edf3)",
     padding: "4px",
     lineHeight: "1.5"
   },
   ".cm-tooltip-lint .cm-diagnostic": {
-    color: "#e6edf3",
+    color: "var(--ui-text, #e6edf3)",
     padding: "6px 8px",
     whiteSpace: "normal"
   },
@@ -373,112 +372,41 @@ export const gmCodeEditorTheme = EditorView.theme({
     height: "8px"
   },
   ".cm-scroller::-webkit-scrollbar-track": {
-    background: "#1D1D1D"
+    background: "var(--ui-workspace, #1D1D1D)"
   },
   ".cm-scroller::-webkit-scrollbar-thumb": {
-    background: "#4A535C",
+    background: "var(--ui-scrollbar, #4A535C)",
     borderRadius: "4px"
   }
 }, { dark: true });
 
-export function createCodeEditorSettingsTheme(settings: CodeEditorSettings) {
-  const fontFamily = buildCodeFontFamily(settings.fontFamily);
-  const fontSize = `${settings.fontSize}px`;
-  const fontWeight = String(settings.fontWeight);
-  const fontVariantLigatures = settings.ligatures ? "normal" : "none";
-  const fontFeatureSettings = settings.ligatures
-    ? '"liga" 1, "calt" 1'
-    : '"liga" 0, "calt" 0';
-  return EditorView.theme({
-    "&": {
-      "--gm-code-font-family": fontFamily,
-      "--gm-code-font-size": fontSize,
-      "--gm-code-font-weight": fontWeight,
-      "--gm-code-ligatures": fontVariantLigatures,
-      "--gm-code-feature-settings": fontFeatureSettings,
-      fontFamily,
-      fontSize,
-      fontWeight,
-      lineHeight: "1.55"
-    },
-    ".cm-editor": {
-      fontFamily,
-      fontSize,
-      fontWeight,
-      fontVariantLigatures,
-      fontFeatureSettings,
-      lineHeight: "1.55"
-    },
-    ".cm-content": {
-      padding: "8px 0",
-      fontFamily,
-      fontSize,
-      fontWeight,
-      fontVariantLigatures,
-      fontFeatureSettings,
-      lineHeight: "1.55"
-    },
-    ".cm-scroller": {
-      fontFamily,
-      fontSize,
-      fontWeight,
-      fontVariantLigatures,
-      fontFeatureSettings,
-      lineHeight: "1.55"
-    },
-    ".cm-line": {
-      margin: "0",
-      padding: "0 8px",
-      fontFamily,
-      fontSize,
-      fontWeight,
-      fontVariantLigatures,
-      fontFeatureSettings,
-      lineHeight: "1.55"
-    },
-    ".cm-gutters": {
-      paddingTop: "0",
-      paddingBottom: "0",
-      fontFamily,
-      fontSize,
-      fontWeight,
-      fontVariantLigatures: "none",
-      fontFeatureSettings: '"liga" 0, "calt" 0',
-      lineHeight: "1.55"
-    },
-    ".cm-gutter": {
-      paddingTop: "0",
-      paddingBottom: "0",
-      fontFamily,
-      fontSize,
-      fontWeight,
-      lineHeight: "1.55"
-    },
-    ".cm-gutterElement": {
-      boxSizing: "border-box",
-      overflow: "visible",
-      margin: "0",
-      padding: "0 8px 0 4px",
-      fontFamily,
-      fontSize,
-      fontWeight,
-      lineHeight: "1.55"
-    },
-    ".cm-activeLine": {
-      lineHeight: "1.55"
-    },
-    ".cm-activeLineGutter": {
-      paddingTop: "0",
-      paddingBottom: "0",
-      overflow: "visible",
-      fontFamily,
-      fontSize,
-      fontWeight,
-      lineHeight: "1.55"
-    },
-    ".cm-completionLabel": {
-      fontFamily,
-      fontWeight
-    }
-  }, { dark: true });
-}
+// Style-mod retains mounted rules for the lifetime of the document.
+// The preferences extension updates the variables on each live editor.
+const codeFont = {
+  fontFamily: "var(--gm-code-font-family)",
+  fontSize: "var(--gm-code-font-size)",
+  fontWeight: "var(--gm-code-font-weight)",
+  lineHeight: "1.55"
+};
+const codeText = {
+  ...codeFont,
+  fontVariantLigatures: "var(--gm-code-ligatures)",
+  fontFeatureSettings: "var(--gm-code-feature-settings)"
+};
+const gutter = { ...codeFont, paddingTop: "0", paddingBottom: "0" };
+
+export const gmCodeEditorSettingsTheme = EditorView.theme({
+  "&": codeFont,
+  ".cm-editor": codeText,
+  ".cm-content": { ...codeText, padding: "8px 0" },
+  ".cm-scroller": codeText,
+  ".cm-line": { ...codeText, margin: "0", padding: "0 8px" },
+  ".cm-gutters": { ...gutter, fontVariantLigatures: "none", fontFeatureSettings: '"liga" 0, "calt" 0' },
+  ".cm-gutter": gutter,
+  ".cm-gutterElement": {
+    ...codeFont, boxSizing: "border-box", overflow: "visible", margin: "0", padding: "0 8px 0 4px"
+  },
+  ".cm-activeLine": { lineHeight: "1.55" },
+  ".cm-activeLineGutter": { ...gutter, overflow: "visible" },
+  ".cm-completionLabel": { fontFamily: codeFont.fontFamily, fontWeight: codeFont.fontWeight }
+}, { dark: true });

@@ -144,16 +144,16 @@ export function gmGlslLanguageForStage(stage: GmGlslStage) {
 
 export const gmGlslLanguage = gmGlslLanguageForStage("fsh");
 const gmGlslStyles: readonly TagStyle[] = [
-  { tag: tags.comment, color: "#777F8A", fontStyle: "italic" },
-  { tag: tags.meta, color: "#C792EA" },
-  { tag: tags.keyword, color: "#82AAFF" },
-  { tag: tags.typeName, color: "#64D8CB" },
-  { tag: gmFuncTag, color: "#DCDCAA" },
-  { tag: gmBuiltinTag, color: "#4EC9B0" },
-  { tag: tags.number, color: "#F0A878" },
-  { tag: tags.operator, color: "#CFCFCF" },
-  { tag: tags.propertyName, color: "#F78C6C" },
-  { tag: tags.string, color: "#C3E88D" }
+  { tag: tags.comment, color: "var(--ui-muted, #777F8A)", fontStyle: "italic" },
+  { tag: tags.meta, color: "var(--ui-meta, #C792EA)" },
+  { tag: tags.keyword, color: "var(--ui-keyword, #82AAFF)" },
+  { tag: tags.typeName, color: "var(--ui-accent, #64D8CB)" },
+  { tag: gmFuncTag, color: "var(--ui-warning, #DCDCAA)" },
+  { tag: gmBuiltinTag, color: "var(--ui-accent, #4EC9B0)" },
+  { tag: tags.number, color: "var(--ui-number, #F0A878)" },
+  { tag: tags.operator, color: "var(--ui-text, #CFCFCF)" },
+  { tag: tags.propertyName, color: "var(--ui-number, #F78C6C)" },
+  { tag: tags.string, color: "var(--ui-string, #C3E88D)" }
 ];
 
 export const gmGlslHighlightStyle = HighlightStyle.define(gmGlslStyles);

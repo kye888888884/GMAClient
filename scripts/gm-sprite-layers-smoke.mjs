@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { deflateSync } from "node:zlib";
-import { fileURLToPath } from "node:url";
+import { selectedProject } from "./selectedProject.mjs";
 import { parseGmJson } from "../project/gmYySchema.js";
 
 function crc32(buffer) {
@@ -42,11 +42,9 @@ function createTransparentPng(width, height) {
   ]);
 }
 
-const scriptsDirectory = path.dirname(fileURLToPath(import.meta.url));
-const clientRoot = path.resolve(scriptsDirectory, "..");
-const projectRoot = path.resolve(clientRoot, "..");
-const spritesRoot = path.join(projectRoot, "sprites");
 const repair = process.argv.includes("--fix");
+const { rootPath: projectRoot } = selectedProject({ explicit: repair });
+const spritesRoot = path.join(projectRoot, "sprites");
 const missing = [];
 let sprites = 0;
 let combinations = 0;

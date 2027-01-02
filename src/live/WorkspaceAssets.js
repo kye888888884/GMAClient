@@ -222,9 +222,14 @@ export class WorkspaceAssets {
   async readBase(signal) {
     signal.throwIfAborted();
     const {pack} = this.current;
-    if (!this.selected || this.selected === pack.stream.first.room.name) return {pack};
+    const saves = await this.saves?.read();
+    signal.throwIfAborted();
+    if (!this.selected || this.selected === pack.stream.first.room.name) return {pack,saves};
     const first = await this.readRoom(this.selected,signal);
-    return { pack:{...pack,stream:{...pack.stream,first}} };
+    return { pack:{...pack,stream:{...pack.stream,first}},saves };
+  }
+  writeSaves(entries) {
+    this.saves?.write(entries);
   }
   // Compare against the last frame acknowledged by the worker. Several
   // saves (or a failed decode followed by a repair) can share one refresh.

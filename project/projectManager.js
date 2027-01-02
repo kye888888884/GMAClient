@@ -1,3 +1,4 @@
+import { findProjectYyp } from "./projectPath.js";
 import fs from "node:fs";
 import path from "node:path";
 import { parseGmJson } from "./gmYySchema.js";
@@ -18,7 +19,7 @@ export class ProjectManager {
 
   emptyMap() {
     return { projectName: null, resources: emptyResources(),
-      folders: [], naming: {}, roomLayers: {}, roomMeta: {}, yypPath: null };
+      folders: [], prefabReferences: [], naming: {}, roomLayers: {}, roomMeta: {}, yypPath: null };
   }
 
   initialize() {
@@ -45,13 +46,7 @@ export class ProjectManager {
   }
 
   findYyp() {
-    if (this.selectedYyp) return this.selectedYyp;
-    const configured = process.env.GM_PROJECT_PATH?.trim();
-    if (configured && fs.existsSync(configured) && fs.statSync(configured).isFile() && configured.endsWith(".yyp")) {
-      return configured;
-    }
-    const files = fs.readdirSync(this.projectRoot).filter((name) => name.endsWith(".yyp"));
-    return files.length ? path.join(this.projectRoot, files[0]) : null;
+    return this.selectedYyp || findProjectYyp(this.projectRoot);
   }
 
   parseProject() {
@@ -97,6 +92,8 @@ export class ProjectManager {
       path: folder.folderPath,
       resourceType: folder.resourceType
     }));
+    const previousRoomLayers = this.projectMap?.roomLayers || {};
+    const previousRoomMeta = this.projectMap?.roomMeta || {};
     const roomLayers = {};
     const roomMeta = {};
     for (const resource of resources.rooms) {
@@ -115,13 +112,29 @@ export class ProjectManager {
         roomLayers[resource.name] = info ? [...info.instanceLayers] : [];
         if (info) roomMeta[resource.name] = { ...info, instanceLayers: roomLayers[resource.name] };
       } catch {
-        roomLayers[resource.name] = [];
+        // Preserve previous cached metadata if a room .yy is temporarily unreadable mid-write.
+        if (Array.isArray(previousRoomLayers[resource.name])) {
+          roomLayers[resource.name] = [...previousRoomLayers[resource.name]];
+          if (previousRoomMeta[resource.name]) {
+            roomMeta[resource.name] = {
+              ...previousRoomMeta[resource.name],
+              instanceLayers: roomLayers[resource.name]
+            };
+          }
+        } else {
+          roomLayers[resource.name] = [];
+        }
       }
     }
     this.projectIndex = nextIndex;
     const names = Object.values(resources).flat().map((resource) => resource.name);
     const prefixes = ["obj", "spr", "scr", "shd", "snd", "mus", "r"]
       .filter((prefix) => names.some((name) => name.toLowerCase().startsWith(prefix)));
+    const prefabReferences = (Array.isArray(parsed.ForcedPrefabProjectReferences) ? parsed.ForcedPrefabProjectReferences : [])
+      .map((ref) => typeof ref === "string"
+        ? { link: ref, name: ref, path: `${ref}.yyp` }
+        : { link: ref?.link || ref?.name || "", name: ref?.name || ref?.link || "", path: ref?.path || "" })
+      .filter((ref) => ref.name);
     this.projectMap = {
       projectName: parsed.name || parsed["%Name"] || null,
       yypPath: path.relative(this.projectRoot, yypPath).replace(/\\/g, "/"),
@@ -129,6 +142,7 @@ export class ProjectManager {
       roomLayers,
       roomMeta,
       folders,
+      prefabReferences,
       naming: {
         prefixes: prefixes.filter((prefix) => names.some((name) => name.startsWith(prefix))),
         observed: names.slice(0, 300)

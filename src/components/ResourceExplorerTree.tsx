@@ -1,13 +1,14 @@
-import { useContext } from "react";
-import { GmaOpenContext } from "../editor-shell/GmaOpenContext";
 import type { ResourceRef } from "../editor-shell/types";
+import { GmaOpenContext } from "../editor-shell/GmaOpenContext";
+import ResourceShortcuts, { FavoriteAction, useExplorerEditors } from "./ResourceShortcuts";
+import { gmaTabs, registry } from "../editor-shell/registry";
 import { projectSetting } from "../utils/workspace";
 import { beforeChange } from "../utils/useAutoSaveResource";
 import { useTabEffect } from "../utils/tabActivity";
 import { useStableHandlers } from "../utils/useStableHandlers";
-import { memo, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
+import { memo, useContext, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import type { DragEvent, FormEvent, MouseEvent, PointerEvent as ReactPointerEvent, ReactNode, Ref } from "react";
-import { AlertTriangle, ArrowUpDown, ChevronLeft, ChevronRight, Copy, Folder, FolderOpen, Loader2, Plus, Trash2, X } from "lucide-react";
+import { AlertTriangle, ArrowUpDown, ChevronLeft, ChevronRight, Copy, Folder, FolderOpen, Loader2, PanelsTopLeft, Plus, Trash2, X } from "lucide-react";
 import PanelResizeHandle from "./PanelResizeHandle";
 import { loadExplorerOrder, saveExplorerOrder } from "./resourceExplorerApi";
 
@@ -18,22 +19,7 @@ type DropIndicator = { kind: "item"; targetName: string; folderPath: string; pos
   | { kind: "folder"; targetPath: string; position: DropPosition }
   | null;
 
-const RESOURCE_ORDER_DIR: Record<string, string> = {
-  sprite: "sprites",
-  shader: "shaders",
-  script: "scripts",
-  object: "objects",
-  sound: "sounds",
-  font: "fonts",
-  path: "paths",
-  animcurve: "animcurves",
-  tileset: "tilesets",
-  timeline: "timelines",
-  particle: "particles",
-  sequence: "sequences",
-  extension: "extensions",
-  room: "rooms"
-};
+const RESOURCE_ORDER_DIR: Record<string, string> = gmaTabs;
 
 function resourceYyPath(resourceType: string, name: string) {
   const dir = RESOURCE_ORDER_DIR[resourceType];
@@ -296,7 +282,7 @@ function ItemRow<T extends ResourceItem>({ item, depth, selected, primarySelecte
       ? "border-b-2 border-b-[#5CD68D]"
       : "";
   return (
-    <button type="button" draggable
+    <button type="button" draggable data-drop-folder={path}
       onDragStart={(event) => startDrag(event, { itemType: resourceType, sourcePath: item.name, name: item.name, folderPath: path })}
       onDragOver={(event) => dragOverItem(event, item, path)}
       onDrop={(event) => dropOnItem(event, item, path)}
@@ -342,7 +328,7 @@ const FolderRow = memo(function FolderRow({ node, depth, expanded, focused, targ
       ? "border-b-2 border-b-[#5CD68D]"
       : "";
   return (
-      <button type="button" draggable aria-expanded={expanded}
+      <button type="button" draggable aria-expanded={expanded} data-drop-folder={path}
         onDragStart={(event) => startDrag(event, { itemType: "folder", sourcePath: path, name: node.name })}
         onDragOver={(event) => dragOverFolder(event, path)}
         onDrop={(event) => dropOnFolder(event, path)}
@@ -634,7 +620,7 @@ export default function ResourceExplorerTree<T extends ResourceItem>({
     event.stopPropagation();
     setContextMenu({
       x: Math.max(8, Math.min(event.clientX, window.innerWidth - 228)),
-      y: Math.max(8, Math.min(event.clientY, window.innerHeight - 120)),
+      y: Math.max(8, Math.min(event.clientY, window.innerHeight - (item ? 268 : 160))),
       item, path
     });
   }
@@ -1130,6 +1116,9 @@ export default function ResourceExplorerTree<T extends ResourceItem>({
   const openCreate = async (path: string) => { if (await beforeChange()) onOpenCreateModal(path, folderOptions); };
   const menuAction = (action: () => void) => () => { setContextMenu(null); action(); };
   const menuItem = contextMenu?.item;
+  const editors = useExplorerEditors();
+  const target = menuItem && Object.hasOwn(registry, resourceType)
+    ? { type: resourceType as ResourceRef["type"], name: menuItem.name } : null;
   const menuPath = contextMenu?.path;
   const hasRows = Boolean(displayRoot.fullPath || displayRoot.children.length || displayRoot.items.length);
   const title = modal?.kind === "duplicate" ? resourceLabel + " 복제"
@@ -1219,6 +1208,7 @@ export default function ResourceExplorerTree<T extends ResourceItem>({
           }}
           onDrop={(event) => drop(event, "")}
           onDragEnd={resetDrag}>
+          {canCustomSort && <ResourceShortcuts/>}
           {verticalSplitRatio != null && onVerticalSplitRatioChange ? (
             <>
               <div
@@ -1300,6 +1290,11 @@ export default function ResourceExplorerTree<T extends ResourceItem>({
       {contextMenu && (
         <div className="fixed z-[10020] w-[220px] overflow-hidden rounded-[4px] border border-[#4A4A4A] bg-[#292929] py-1 shadow-2xl"
           style={{ left: contextMenu.x, top: contextMenu.y }} onPointerDown={(event) => event.stopPropagation()}>
+          {target && editors && registry[target.type].presentation === "floating" &&
+            <button type="button" className={menuClass} onClick={menuAction(async () => {
+              if (await beforeChange()) editors.openResource(target);
+            })}><PanelsTopLeft size={14}/> 플로팅 창으로 열기</button>}
+          {target && <FavoriteAction target={target} className={menuClass} close={() => setContextMenu(null)}/>}
           {menuItem && onDuplicate && <button type="button" className={menuClass} onClick={menuAction(() => openDuplicate(menuItem))}><Copy size={14} /> 복제</button>}
           {menuItem && onRename && <button type="button" className={menuClass} onClick={menuAction(() => openRename(menuItem))}> 이름 변경</button>}
           <button type="button" className={menuClass} onClick={menuAction(() => openCreate(contextMenu.path ?? ""))}><Plus size={14} /> {contextMenu.path !== undefined ? "이 폴더에" : "루트에"} 새 {resourceLabel}</button>

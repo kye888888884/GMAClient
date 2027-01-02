@@ -485,12 +485,17 @@ export default function SequencesTab({ active }) {
   }, [active, dirty, saveDraft]);
 
   useEffect(() => {
-    const handleBeforeUnload = () => {
+    const handleBeforeUnload = (event) => {
       if (!isDirtyRef.current || !selectedNameRef.current || !draftRef.current) return;
+      const body = JSON.stringify(draftRef.current);
+      if (new Blob([body]).size > 60_000) {
+        event.preventDefault();
+        return;
+      }
       void fetch(`/local/sequences/${encodeURIComponent(selectedNameRef.current)}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(draftRef.current),
+        body,
         keepalive: true
       }).catch(() => {});
     };

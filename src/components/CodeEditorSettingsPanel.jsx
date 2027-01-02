@@ -1,9 +1,12 @@
 import { DeferredInput } from "./DeferredInput";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { RefreshCw, RotateCcw, Search } from "lucide-react";
 import {
-  buildCodeFontFamily,
-  DEFAULT_CODE_EDITOR_SETTINGS,
+  bindCodeFontZoom,
+  codeFontStyle,
+  CODE_EDITOR_MIN_FONT_SIZE,
+  CODE_EDITOR_MAX_FONT_SIZE,
+  escapeCssFontFamily,
   resetCodeEditorSettings,
   saveCodeEditorSettings,
   useCodeEditorSettings
@@ -32,8 +35,9 @@ function fontSort(a, b) {
   return a.localeCompare(b, undefined, { sensitivity: "base" });
 }
 
-export default function CodeEditorSettingsPanel() {
+export default function CodeEditorSettingsPanel({ studio = false }) {
   const settings = useCodeEditorSettings();
+  const preview = useRef(null);
   const [fonts, setFonts] = useState([]);
   const [fontError, setFontError] = useState("");
   const [fontLoading, setFontLoading] = useState(false);
@@ -57,6 +61,7 @@ export default function CodeEditorSettingsPanel() {
 
   useEffect(() => {
     loadFonts(false);
+    return bindCodeFontZoom(preview.current);
   }, []);
 
   const groupedFonts = useMemo(() => {
@@ -82,15 +87,6 @@ export default function CodeEditorSettingsPanel() {
   function updateSetting(patch) {
     saveCodeEditorSettings({ ...settings, ...patch });
   }
-
-  const previewFontFamily = buildCodeFontFamily(settings.fontFamily);
-  const previewStyle = {
-    fontFamily: previewFontFamily,
-    fontSize: `${settings.fontSize}px`,
-    fontWeight: settings.fontWeight,
-    fontVariantLigatures: settings.ligatures ? "normal" : "none",
-    fontFeatureSettings: settings.ligatures ? '"liga" 1, "calt" 1' : '"liga" 0, "calt" 0'
-  };
 
   return (
     <section className="border-t border-[#424242] pt-4">
@@ -127,7 +123,7 @@ export default function CodeEditorSettingsPanel() {
                     key={`recommended-${font}`}
                     type="button"
                     onClick={() => selectFont(font)}
-                    style={{ fontFamily: buildCodeFontFamily(font), fontWeight: settings.fontWeight }}
+                    style={{ fontFamily: `"${escapeCssFontFamily(font)}", monospace`, fontWeight: settings.fontWeight }}
                     className={`flex h-8 w-full items-center rounded-[3px] px-2 text-left text-xs ${settings.fontFamily === font ? "bg-[#244D39] text-[#A6E3B9]" : "text-[#E6EDF3] hover:bg-[#333]"}`}
                   >
                     {font}
@@ -143,7 +139,7 @@ export default function CodeEditorSettingsPanel() {
                     key={`font-${font}`}
                     type="button"
                     onClick={() => selectFont(font)}
-                    style={{ fontFamily: buildCodeFontFamily(font), fontWeight: settings.fontWeight }}
+                    style={{ fontFamily: `"${escapeCssFontFamily(font)}", monospace`, fontWeight: settings.fontWeight }}
                     className={`flex h-8 w-full items-center rounded-[3px] px-2 text-left text-xs ${settings.fontFamily === font ? "bg-[#244D39] text-[#A6E3B9]" : "text-[#E6EDF3] hover:bg-[#333]"}`}
                   >
                     {font}
@@ -158,21 +154,24 @@ export default function CodeEditorSettingsPanel() {
         <div className="min-w-0 space-y-3">
           <div>
             <div className="mb-2 flex items-center justify-between">
-              <span className="text-xs font-bold text-[#9E9E9E]">폰트 크기</span>
+              <span className="text-xs font-bold text-[#9E9E9E]">폰트 크기 <span className="font-normal">· Ctrl + 휠</span></span>
               <span className="font-mono text-xs text-[#75D69C]">{settings.fontSize}px</span>
             </div>
             <div className="flex items-center gap-2">
-              <button type="button" onClick={() => updateSetting({ fontSize: Math.max(10, settings.fontSize - 1) })} className="secondary-button h-8 w-8 !min-h-8 !px-0">-</button>
+              <button type="button" aria-label="폰트 크기 줄이기" disabled={settings.fontSize <= CODE_EDITOR_MIN_FONT_SIZE}
+                onClick={() => updateSetting({ fontSize: settings.fontSize - 1 })} className="secondary-button h-8 w-8 !min-h-8 !px-0">-</button>
               <input
                 type="range"
-                min="10"
-                max="24"
+                aria-label="폰트 크기"
+                min={CODE_EDITOR_MIN_FONT_SIZE}
+                max={CODE_EDITOR_MAX_FONT_SIZE}
                 step="1"
                 value={settings.fontSize}
                 onChange={(event) => updateSetting({ fontSize: Number(event.target.value) })}
                 className="min-w-0 flex-1"
               />
-              <button type="button" onClick={() => updateSetting({ fontSize: Math.min(24, settings.fontSize + 1) })} className="secondary-button h-8 w-8 !min-h-8 !px-0">+</button>
+              <button type="button" aria-label="폰트 크기 늘리기" disabled={settings.fontSize >= CODE_EDITOR_MAX_FONT_SIZE}
+                onClick={() => updateSetting({ fontSize: settings.fontSize + 1 })} className="secondary-button h-8 w-8 !min-h-8 !px-0">+</button>
             </div>
           </div>
 
@@ -182,6 +181,7 @@ export default function CodeEditorSettingsPanel() {
               <span className="font-mono text-xs text-[#75D69C]">{settings.fontWeight}</span>
             </div>
             <select
+              aria-label="폰트 굵기"
               className="field h-8 text-xs"
               value={settings.fontWeight}
               onChange={(event) => updateSetting({ fontWeight: Number(event.target.value) })}
@@ -239,6 +239,16 @@ export default function CodeEditorSettingsPanel() {
             </span>
           </label>
 
+          <label className="flex items-start gap-2 text-xs text-[#DCDCDC]">
+            <input
+              type="checkbox"
+              checked={settings.wordWrap}
+              onChange={(event) => updateSetting({ wordWrap: event.target.checked })}
+              className="mt-0.5"
+            />
+            <span>자동 줄 바꿈 (Alt+Z)</span>
+          </label>
+
           <div className="rounded-[4px] border border-[#424242] bg-[#232323] p-3">
             <label className="flex items-start gap-2 text-xs text-[#DCDCDC]">
               <input
@@ -250,7 +260,8 @@ export default function CodeEditorSettingsPanel() {
               <span>
                 자동 저장 사용
                 <span className="mt-1 block text-[10px] leading-4 text-[#8B949E]">
-                  마지막 편집 후 설정한 시간이 지나면 자동으로 저장합니다. 다른 리소스나 탭으로 이동할 때는 먼저 저장합니다.
+                  {studio ? "GMA와 플로팅 편집기에 적용됩니다. 우측 패널에서 편집한 코드는 프로젝트 저장(Ctrl+S)으로 저장하세요."
+                    : "마지막 편집 후 설정한 시간이 지나면 자동으로 저장합니다. 다른 리소스나 탭으로 이동할 때는 먼저 저장합니다."}
                 </span>
               </span>
             </label>
@@ -289,8 +300,9 @@ export default function CodeEditorSettingsPanel() {
           <div>
             <div className="mb-1 text-[10px] font-bold text-[#8B949E]">실시간 코드 미리보기</div>
             <pre
+              ref={preview}
               className="min-h-[72px] overflow-auto whitespace-pre-wrap rounded-[4px] border border-[#424242] bg-[#1D1D1D] p-3 leading-5 text-[#DCDCDC]"
-              style={previewStyle}
+              style={codeFontStyle(settings)}
             >{`if (a != b && x <= 1.0 && y >= 0.0) { // -> => ===\n${" ".repeat(settings.indentSize)}vec4 col = texture2D(gm_BaseTexture, v_vTexcoord);\n}`}
             </pre>
           </div>

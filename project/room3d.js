@@ -1,8 +1,8 @@
 import { cachePath } from "./projectCache.js";
 import fs from "node:fs";
 import path from "node:path";
-import { randomUUID } from "node:crypto";
 import { createBackup } from "./backupManager.js";
+import { writeTextAtomicSync } from "./atomicFs.js";
 import { projectUpAxis } from "./models3d/axis.js";
 
 function validateTransforms(input) {
@@ -63,12 +63,8 @@ export function registerRoom3d(app, { projectRoot, assertSafeProjectPath, assert
     if (fs.existsSync(file) && fs.readFileSync(file,"utf8") === text) return res.json(meta);
     fs.mkdirSync(directory,{recursive:true});
     assertSafeProjectPath(cachePath(projectRoot, "backup"));
-    const tmp = file + "." + randomUUID() + ".tmp";
-    try {
-      createBackup(projectRoot,file);
-      fs.writeFileSync(tmp,text,{flag:"wx"});
-      fs.renameSync(tmp,file);
-    } finally { fs.rmSync(tmp,{force:true}); }
+    createBackup(projectRoot,file);
+    writeTextAtomicSync(file,text);
     res.json(meta);
   });
   return metaFile;

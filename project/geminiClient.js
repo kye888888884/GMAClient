@@ -1,4 +1,4 @@
-import { GEMINI_CODE_MODEL, normalizeGeminiCodeModel } from "./agentConfig.js";
+import { GEMINI_CODE_MODEL, MAI_CODE_2_FLASH_MODEL, normalizeGeminiCodeModel } from "./agentConfig.js";
 import { publicAssetUrl } from "./localConfig.js";
 import {
   checkAIAgentLimit,
@@ -117,6 +117,14 @@ export async function callGeminiGenerateContent({
   }
 
   const selectedModel = normalizeGeminiCodeModel(model);
+  if (!authorization && selectedModel === MAI_CODE_2_FLASH_MODEL) {
+    throw Object.assign(new Error("mai-code-2-flash는 로그인 상태에서만 사용할 수 있습니다."), {
+      status: 400,
+      code: "FOUNDRY_REQUIRES_LOGIN",
+      reason: "로그인 필요 모델",
+      model: selectedModel
+    });
+  }
   const sanitizedGenerationConfig = sanitizeGeminiGenerationConfig(generationConfig, "medium", feature);
 
   const endpoint = authorization ? publicAssetUrl + "/api/ai/gemini/generate"
@@ -239,7 +247,7 @@ function recordGeminiUsageAndLog({
   env
 }) {
   const usage = extractGeminiUsageMetadata(data);
-  const weightedTokens = weightedAIAgentTokens("gemini", usage.totalTokens, usage);
+  const weightedTokens = weightedAIAgentTokens("gemini", usage.totalTokens, usage, model);
   const effective = getEffectiveWeeklyLimits({ usageStore, userKey, env });
   const weeklyCreditLimit = effective.agent.isUnlimited
     ? -1
@@ -339,6 +347,14 @@ export async function callGeminiStreamGenerateContentWithUsage({
   checkAIAgentLimit({ usageStore, userKey, env });
   const key = String(apiKey || readGeminiApiKey(env)).trim();
   const selectedModel = normalizeGeminiCodeModel(model);
+  if (selectedModel === MAI_CODE_2_FLASH_MODEL) {
+    throw Object.assign(new Error("mai-code-2-flash는 로그인 상태에서만 사용할 수 있습니다."), {
+      status: 400,
+      code: "FOUNDRY_REQUIRES_LOGIN",
+      reason: "로그인 필요 모델",
+      model: selectedModel
+    });
+  }
   const sanitizedGenerationConfig = sanitizeGeminiGenerationConfig(generationConfig, "medium", feature);
   if (!key) {
     throw Object.assign(new Error("GEMINI_API_KEY가 설정되지 않았습니다."), {

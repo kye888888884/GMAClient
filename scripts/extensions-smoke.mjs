@@ -10,7 +10,7 @@ import {
   setExtensionTargetEnabled
 } from "../src/utils/extensionTargets.ts";
 
-const clientRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Z]:)/i, "$1")), "..");
+const clientRoot = path.resolve(import.meta.dirname, "..");
 const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "gm-extension-smoke-"));
 const projectYyp = path.join(tempRoot, "Smoke.yyp");
 const projectOrder = path.join(tempRoot, "Smoke.resource_order");
@@ -121,7 +121,10 @@ function findDuplicateJsonKeys(text) {
 
 const server = spawn(process.execPath, ["localServer.js"], {
   cwd: clientRoot,
-  env: { ...process.env, PORT: String(port), GM_PROJECT_PATH: projectYyp },
+  env: {
+    ...process.env, PORT: String(port),
+    GM_PROJECT_DIR: "", GM_PROJECT_PATH: projectYyp, GMA_DATA_DIR: path.join(tempRoot, ".test-data")
+  },
   stdio: ["ignore", "pipe", "pipe"],
   windowsHide: true
 });

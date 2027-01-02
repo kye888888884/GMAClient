@@ -1,4 +1,4 @@
-import { studioFetch as fetch } from "../../../../avoidance/gemini.js";
+import { studioFetch as fetch } from "/avoidance/gemini.js";
 import { useEffect, useRef, useState } from 'react'
 import { Sparkles } from 'lucide-react'
 import type { GmlStatus } from '../messages'

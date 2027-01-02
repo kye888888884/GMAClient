@@ -54,6 +54,8 @@ export interface RoomLayer {
   }
 }
 export interface RoomYY {
+  viewSlots?: (NonNullable<RoomYY['view']> & {visible:boolean;wport:number;hport:number} | null)[]
+  warning?: string
   output?: {width:number; height:number}
   view?: {
     x:number; y:number; width:number; height:number
@@ -68,6 +70,8 @@ export interface RoomYY {
   creationCodeFile?: string
 }
 export interface GmRoom {
+  viewSlots?: RoomYY['viewSlots']
+  warning?: string
   output?: RoomYY['output']
   view?: RoomYY['view']
   scene?: (RoomLayer & {map?:TileMap})[]
@@ -85,7 +89,7 @@ export interface GmRoom {
   tileDepths: number[]
   tileSource?: { sprite: string; size: number }
   tiles: { x: number; y: number; tile: number; depth: number; source?: TileSource }[]
-  instances: (RoomInstance & { layer: string; code?: string })[]
+  instances: (RoomInstance & { layer: string; code?: string; layerOrder?: number })[]
   code?: string
 }
 export interface SpriteAsset {
@@ -102,6 +106,8 @@ export interface SpriteAsset {
   tolerance: number
   frames: string[]
   speed: number
+  speedType?: number
+  playbackSpeed?: number
   masks?: Uint8Array[]
 }
 export interface CurveAsset {
@@ -129,7 +135,12 @@ export interface GmlAssets {
   bundledTemplate?: true
   /** Workspace rooms carry their own placements, fetched at the transition boundary. */
   streamed?: boolean
+  /** Authored setup rooms to execute before an explicitly selected live room. */
+  startupRooms?: string[]
+  audioGroups?: string[]
+  soundGroups?: number[]
   modelNames?: string[]
+  includedModels?: string[]
   modelFiles?: Map<string,Uint8Array>
   resourceFolders?: Record<string, string>
   gmliveDisabled?: boolean
@@ -260,8 +271,9 @@ function decodeTiles(layer: RoomLayer) {
 export function unpackRoom(room: RoomYY, files: SourceFiles, tilesets?:Record<string,TileSource>): GmRoom {
   const order = new Map(room.instanceCreationOrder.map((item, i) => [item.name, i]))
   const prefix = `rooms/${room.name}/`
-  const instances = room.layers.flatMap(layer => (layer.instances ?? []).filter(i => !i.ignore).map(i => ({
-    ...i, layer: layer.name,
+  // Capture layer order before sorting by the independent Create list.
+  const instances = room.layers.flatMap(layer => (layer.instances ?? []).filter(i => !i.ignore).map((i,layerOrder) => ({
+    ...i, layer: layer.name, layerOrder,
     code: i.hasCreationCode ? textFile(files, prefix + 'InstanceCreationCode_' + i.name + '.gml') : undefined,
   })))
   instances.sort((a, b) => (order.get(a.name) ?? Infinity) - (order.get(b.name) ?? Infinity))
@@ -280,7 +292,7 @@ export function unpackRoom(room: RoomYY, files: SourceFiles, tilesets?:Record<st
     return {...layer,instances:undefined,tiles:undefined,map}
   })
   return {
-    scene, view:room.view, output:room.output,
+    scene, view:room.view, viewSlots:room.viewSlots, output:room.output,
     name: room.name, width: room.roomSettings.Width, height: room.roomSettings.Height,
     layers: room.layers.filter(l => l.instances).map(({ name, depth, visible }) => ({ name, depth, visible })),
     backgrounds: room.layers.filter(l => l.resourceType === 'GMRBackgroundLayer'),
@@ -298,7 +310,7 @@ export function unpackRoom(room: RoomYY, files: SourceFiles, tilesets?:Record<st
     })),
     colour: room.layers.find(l => l.resourceType === 'GMRBackgroundLayer' && l.visible)?.colour ?? 0xff000000,
     tiles, tileDepths: [...new Set(tiles.map(t => t.depth))],
-    instances, code: room.creationCodeFile ? textFile(files, prefix + room.creationCodeFile) : undefined,
+    instances, warning: room.warning, code: room.creationCodeFile ? textFile(files, prefix + room.creationCodeFile) : undefined,
   }
 }
 
@@ -374,6 +386,7 @@ export function unpackBase(bytes: Uint8Array, fps = 50): GmlPack {
         kind: sprite.collisionKind, tolerance: sprite.collisionTolerance,
         frames: sprite.frames.map(f => `sprites/${name}/${f.name}.png`),
         speed: seq.playbackSpeed / (seq.playbackSpeedType === 0 ? fps : 1),
+        speedType:seq.playbackSpeedType, playbackSpeed:seq.playbackSpeed,
       })
     }
     if (folder === 'scripts') assets.scripts.push({ name, code: textFile(files, `scripts/${name}/${name}.gml`) })

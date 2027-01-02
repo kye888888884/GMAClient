@@ -1,0 +1,75 @@
+.theme-picker {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+  font-size: 12px;
+  padding-bottom: 18px;
+  margin-bottom: 16px;
+  border-bottom: 1px solid var(--gm-border);
+}
+.theme-visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.theme-heading, .theme-heading h2 { display: flex; align-items: center; gap: 8px; }
+.theme-heading { justify-content: space-between; margin-bottom: 12px; }
+.theme-heading h2 { font-size: 18px; margin: 0; font-weight: 600; }
+.theme-row {
+  display: grid;
+  grid-template-columns: 48px repeat(5, minmax(0, 1fr));
+  gap: 8px;
+  align-items: center;
+  margin-top: 8px;
+}
+.theme-row strong { color: var(--gm-muted); }
+.theme-option {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 8px;
+  min-width: 120px;
+  border: 1px solid var(--gm-border);
+  border-radius: 4px;
+  background: var(--gm-control);
+  cursor: pointer;
+}
+.theme-option:hover { background: var(--gm-control-hover); }
+.theme-option:has(:checked) {
+  border-color: var(--gm-green-text);
+  color: var(--gm-green-text);
+  background: var(--ui-selected, #23382c);
+  font-weight: 600;
+}
+.theme-option:has(:focus-visible) { outline: 2px solid var(--gm-green-text); outline-offset: 2px; }
+.theme-option svg { margin-left: auto; }
+.theme-sample {
+  box-sizing: border-box;
+  width: 34px;
+  height: 23px;
+  border-left: 8px solid;
+  border-radius: 2px;
+  display: grid;
+  align-content: center;
+  gap: 3px;
+  padding-left: 4px;
+  outline: 1px solid var(--gm-border);
+}
+.theme-sample i { display: block; height: 2px; width: 60%; }
+.theme-sample i:nth-child(2) { margin-left: 3px; width: 70%; }
+.theme-sample i:last-child { width: 35%; }
+.theme-row .theme-option { flex-direction: column; min-width: 0; gap: 4px; padding: 8px 0 6px; }
+.theme-row .theme-sample { width: 55%; border-left-width: 14px; height: 28px; }
+.theme-row svg { position: absolute; top: 5px; right: 4px; }
+@media (max-width: 650px) {
+  .theme-row { grid-template-columns: repeat(auto-fit, minmax(82px, 1fr)); }
+  .theme-row strong { grid-column: 1 / -1; }
+}

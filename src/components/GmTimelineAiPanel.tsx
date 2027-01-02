@@ -43,6 +43,7 @@ type Props = {
   moments: TimelineMoment[];
   activeMoment: number | null;
   width: number;
+  beforeApply?: () => Promise<boolean>;
   onApplied: (data: any, changes: TimelineChange[]) => void;
   onRolledBack: (data: any) => void;
   showNotice?: (message: string) => void;
@@ -82,6 +83,7 @@ export default function GmTimelineAiPanel({
   moments,
   activeMoment,
   width,
+  beforeApply,
   onApplied,
   onRolledBack,
   showNotice
@@ -190,6 +192,7 @@ export default function GmTimelineAiPanel({
       setError("적용할 모멘트 변경을 하나 이상 선택해 주세요.");
       return;
     }
+    if (beforeApply && !await beforeApply()) return;
     setApplying(true);
     setError("");
     try {

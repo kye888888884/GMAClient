@@ -1,4 +1,4 @@
-import { createCodeEditorWordWrap } from "../../../../src/utils/codeEditorWordWrap.ts";
+import { createCodeEditorPreferences } from "/src/utils/codeEditorPreferences.ts";
 import { useLayoutEffect, useRef, useState } from 'react'
 import { Annotation, EditorState } from '@codemirror/state'
 import { EditorView, highlightActiveLine, highlightActiveLineGutter, keymap, lineNumbers,
@@ -56,24 +56,24 @@ function complete(context: CompletionContext, props: EditorProps) {
 }
 
 const theme = EditorView.theme({
-  '&': { height: '100%', background: '#11151f', color: '#dbe5f1', fontSize: '13px' },
+  '&': { height: '100%', background: 'var(--ui-workspace, #11151f)', color: 'var(--ui-text, #dbe5f1)', fontSize: '13px' },
   '&.cm-focused': { outline: 'none' },
   '.cm-scroller': { fontFamily: 'Consolas, "D2Coding", "Malgun Gothic", monospace', lineHeight: '1.65', overflow: 'auto' },
-  '.cm-content': { padding: '14px 0 60px', caretColor: '#71e9ce' },
+  '.cm-content': { padding: '14px 0 60px', caretColor: 'var(--ui-accent, #71e9ce)' },
   '.cm-line': { padding: '0 12px 0 10px' },
-  '.cm-gutters': { background: '#11151f', color: '#606e84', borderRight: '1px solid #252b39' },
+  '.cm-gutters': { background: 'var(--ui-workspace, #11151f)', color: 'var(--ui-muted, #606e84)', borderRight: '1px solid var(--ui-border, #252b39)' },
   '.cm-lineNumbers .cm-gutterElement': { padding: '0 5px', minWidth: '28px' },
-  '.cm-activeLine': { background: '#20293b99' },
-  '.cm-activeLineGutter': { background: '#1e293a', color: '#a5b8d9' },
-  '.cm-cursor, .cm-dropCursor': { borderLeftColor: '#98ffe3' },
-  '&.cm-focused .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection': { background: '#265670 !important' },
-  '.cm-tooltip': { border: '1px solid #404b61', background: '#202736', color: '#dce7f8' },
+  '.cm-activeLine': { background: 'var(--ui-active, #20293b99)' },
+  '.cm-activeLineGutter': { background: 'var(--ui-active, #1e293a)', color: 'var(--ui-muted, #a5b8d9)' },
+  '.cm-cursor, .cm-dropCursor': { borderLeftColor: 'var(--ui-accent, #98ffe3)' },
+  '&.cm-focused .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection': { background: 'var(--ui-selection, #265670) !important' },
+  '.cm-tooltip': { border: '1px solid var(--ui-border, #404b61)', background: 'var(--ui-panel, #202736)', color: 'var(--ui-text, #dce7f8)' },
   '.cm-tooltip-autocomplete > ul > li': { padding: '3px 6px' },
-  '.cm-tooltip-autocomplete > ul > li[aria-selected]': { background: '#274d54', color: '#b5ffeb' },
-  '.cm-completionDetail': { fontSize: '11px', color: '#a6b4c9' },
-  '.cm-panels': { background: '#19212f', color: '#d6e2f1' },
-  '.cm-panel.cm-search input': { color: '#fff', background: '#10141d', border: '1px solid #40516a' },
-  '.cm-matchingBracket': { background: '#31504e', outline: '1px solid #64c9ac' },
+  '.cm-tooltip-autocomplete > ul > li[aria-selected]': { background: 'var(--ui-selected, #274d54)', color: 'var(--ui-accent, #b5ffeb)' },
+  '.cm-completionDetail': { fontSize: '11px', color: 'var(--ui-muted, #a6b4c9)' },
+  '.cm-panels': { background: 'var(--ui-panel, #19212f)', color: 'var(--ui-text, #d6e2f1)' },
+  '.cm-panel.cm-search input': { color: 'var(--ui-text, #fff)', background: 'var(--ui-workspace, #10141d)', border: '1px solid var(--ui-border, #40516a)' },
+  '.cm-matchingBracket': { background: 'var(--ui-selected, #31504e)', outline: '1px solid var(--ui-accent, #64c9ac)' },
 }, { dark: true })
 
 export function CodeEditor(props: EditorProps) {
@@ -93,11 +93,11 @@ export function CodeEditor(props: EditorProps) {
     const state = cached?.doc.toString() === current.current.text ? cached : EditorState.create({
       doc: current.current.text,
       extensions: [
-        createCodeEditorWordWrap(),
+        createCodeEditorPreferences(),
         lineNumbers(), highlightActiveLineGutter(), highlightSpecialChars(), history(), foldGutter(),
-        drawSelection(), rectangularSelection(), bracketMatching(), closeBrackets(), indentUnit.of('    '),
+        drawSelection(), rectangularSelection(), bracketMatching(), closeBrackets(),
         gmGmlLanguage, gmGmlHighlightExtension, highlightActiveLine(), highlightSelectionMatches(),
-        EditorState.tabSize.of(4), EditorState.readOnly.of(!!readOnly), EditorView.editable.of(!readOnly),
+         EditorState.readOnly.of(!!readOnly), EditorView.editable.of(!readOnly),
         EditorView.contentAttributes.of({ 'aria-label': path, spellcheck: 'false', autocorrect: 'off', autocapitalize: 'off' }),
         autocompletion({ override: [ctx => complete(ctx, current.current)], activateOnTypingDelay: 120, maxRenderedOptions: 35 }),
         lintGutter(), theme,

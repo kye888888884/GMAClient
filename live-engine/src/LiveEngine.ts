@@ -17,6 +17,7 @@ export class LiveEngine {
   onResourcesReloaded: () => void = () => {}
   onGmlSounds: (sounds: SoundEvent[]) => void = () => {}
   private frame = 0
+  private readonly firstFrame: number
   private lastClock = 0
   private rafId: number | null = null
   private lastReport = 0
@@ -47,6 +48,9 @@ export class LiveEngine {
 
   constructor(canvas: HTMLCanvasElement, provider: AssetProvider, code: PreviewCode, clock: () => number, options?: Partial<EngineOptions>) {
     this.config = engineOptions({ width:canvas.width, height:canvas.height, ...options })
+    // Live games have no frame-zero Draw. Request the first real frame
+    // before announcing readiness, including when opening a paused panel.
+    this.firstFrame = provider.readRoom && this.config.mode === 'run' && !this.config.studio ? 1 : 0
     if (canvas.width !== this.config.width) canvas.width = this.config.width
     if (canvas.height !== this.config.height) canvas.height = this.config.height
     this.clock = clock
@@ -77,7 +81,7 @@ export class LiveEngine {
 
   setCode(code: PreviewCode, reset = false) {
     if (reset) {
-      this.frame = 0
+      this.frame = this.firstFrame
       this.lastClock = this.clock()
       this.deadReported = false
       this.gml.clearKeys()
@@ -95,6 +99,7 @@ export class LiveEngine {
   getGmlStatus() { return this.gml.state }
   inspectGml(name: string) { this.gml.inspect(name) }
   setGmlMouse(x: number, y: number, buttons: number) { this.gml.setMouse(x, y, buttons) }
+  setGmlWheel(delta:number) { this.gml.setWheel(delta) }
   setKey(code: string, down: boolean) { this.gml.setKey(code, down) }
   clearKeys() { this.gml.clearKeys() }
   setRunning(running: boolean) {

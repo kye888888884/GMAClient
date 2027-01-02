@@ -1,6 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Clock3, ExternalLink, FolderSearch, PanelsTopLeft, Search, Star, X } from "lucide-react";
+import { Clock3, CodeXml, ExternalLink, FolderSearch, PanelsTopLeft, Search, Star, X } from "lucide-react";
 import { resourceIcons } from "./resourceIcons";
 import { registry } from "./registry";
 import { useResourceHistory } from "./resourceHistory";
@@ -10,7 +10,7 @@ import "./resourceQuickOpen.css";
 const rowHeight = 40;
 const shortcut = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘P" : "Ctrl+P";
 
-function Picker({ getEntries, onOpen, dismiss }) {
+function Picker({ getEntries, onOpen, onOpenObject, dismiss }) {
   const dialog = useRef(null);
   const list = useRef(null);
   const id = useId();
@@ -45,7 +45,8 @@ function Picker({ getEntries, onOpen, dismiss }) {
     // Studio opens GMA-only resources in a new window during the user gesture.
     dialog.current.close();
     dismiss();
-    void onOpen(item.ref);
+    if (onOpenObject && item.ref.type === "object") onOpenObject(item.ref.name);
+    else void onOpen(item.ref);
   }
   function navigate(event) {
     if (event.nativeEvent.isComposing || !results.length) return;
@@ -85,8 +86,9 @@ function Picker({ getEntries, onOpen, dismiss }) {
           const position = first + offset;
           const Icon = resourceIcons[item.ref.type];
           const floating = registry[item.ref.type].presentation === "floating";
-          const Target = floating ? PanelsTopLeft : ExternalLink;
-          const action = floating ? "플로팅 창으로 열기" : "GMA에서 열기";
+          const inline = onOpenObject && item.ref.type === "object";
+          const Target = inline ? CodeXml : floating ? PanelsTopLeft : ExternalLink;
+          const action = inline ? "Studio 코드 편집기에서 열기" : floating ? "플로팅 창으로 열기" : "GMA에서 열기";
           return <button type="button" role="option" key={item.id} id={id + "-" + position} tabIndex={-1}
             aria-selected={position === selected} aria-posinset={position + 1} aria-setsize={results.length}
             title={item.path + " · " + action} style={{ height: rowHeight }}
@@ -107,7 +109,7 @@ function Picker({ getEntries, onOpen, dismiss }) {
   </dialog>, document.body);
 }
 
-export default function ResourceQuickOpen({ getEntries, onOpen, disabled = false, className }) {
+export default function ResourceQuickOpen({ getEntries, onOpen, onOpenObject, disabled = false, className }) {
   const [shown, setShown] = useState(false);
   useEffect(() => {
     if (disabled) {
@@ -131,6 +133,6 @@ export default function ResourceQuickOpen({ getEntries, onOpen, disabled = false
       aria-label="리소스 빠른 열기" title={"리소스 빠른 열기 (" + shortcut + ")"} onClick={() => setShown(true)}>
       <FolderSearch size={15}/>
     </button>
-    {shown && !disabled && <Picker getEntries={getEntries} onOpen={onOpen} dismiss={() => setShown(false)}/>}
+    {shown && !disabled && <Picker getEntries={getEntries} onOpen={onOpen} onOpenObject={onOpenObject} dismiss={() => setShown(false)}/>}
   </>;
 }

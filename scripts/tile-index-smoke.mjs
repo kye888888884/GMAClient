@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { PNG } from "pngjs";
 import { parseGmJson as parseDocument } from "../project/gmYySchema.js";
-import { fileURLToPath } from "node:url";
+import { selectedProject } from "./selectedProject.mjs";
 import { decodeTileLayer } from "../project/tileCodec.js";
 import {
   calculateTileGrid,
@@ -12,9 +12,7 @@ import {
   tileCellToIndex
 } from "../src/utils/tileIndex.js";
 
-const scriptDir = path.dirname(fileURLToPath(import.meta.url));
-const clientDir = path.resolve(scriptDir, "..");
-const projectRoot = path.resolve(clientDir, "..");
+const { rootPath: projectRoot } = selectedProject();
 
 function parseGmJson(filePath) {
   return parseDocument(fs.readFileSync(filePath, "utf8"));

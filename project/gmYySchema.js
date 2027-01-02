@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs";
 import { randomUUID } from "node:crypto";
 import { normalizeSequenceTrack } from "./sequenceTracks.js";
+import { writeTextAtomicSync } from "./atomicFs.js";
 
 const TEMPORARY_KEYS = new Set([
   "_uid",
@@ -1145,12 +1146,15 @@ function serializeNormalized(resourceType, normalized) {
 // vport and vview are valid GM room view fields.
 const editorField = /^ *"(_{0,2}uid|expanded|isSelected|selected|folderId|folderPath|spriteName|folder|assetName|resourceName|canvasMeta|hiddenTracks|editableMesh)":/gm;
 function checkEditorFields(yyPath, text) {
+  if (/\.yyp$/i.test(String(yyPath || ""))) return;
   const matches = Array.from(text.matchAll(editorField), match => match[1]);
-  if (!matches.length || !fs.existsSync(yyPath)) return;
-  const source = parseGmJson(fs.readFileSync(yyPath, "utf8"));
+  if (!matches.length) return;
   const previous = new Map();
-  for (const [, key] of JSON.stringify(source, null, 2).matchAll(editorField)) {
-    previous.set(key, (previous.get(key) || 0) + 1);
+  if (fs.existsSync(yyPath)) {
+    const source = parseGmJson(fs.readFileSync(yyPath, "utf8"));
+    for (const [, key] of JSON.stringify(source, null, 2).matchAll(editorField)) {
+      previous.set(key, (previous.get(key) || 0) + 1);
+    }
   }
   for (const key of matches) {
     if (!previous.get(key)) {
@@ -1175,21 +1179,19 @@ export function checkGmYyWrite(yyPath, document) {
 // Preserve the exact text of scalar or array patches and legacy GM templates.
 export function writeGmYyText(yyPath, text) {
   checkGmYyWrite(yyPath, text);
-  fs.writeFileSync(yyPath, text, "utf8");
+  writeTextAtomicSync(yyPath, text);
 }
 
 export function writeGmYy(yyPath, metadata) {
   const resourceType = inferGmResourceType(metadata);
-  const normalized = normalizeGmYy(resourceType, metadata);
+  // Older files may lack %Name or the $Type marker. These editors patch the
+  // parsed original. Creation templates would drop opaque fields on save.
+  const existing = ["GMAnimCurve", "GMPath", "GMFont", "GMSound"].includes(resourceType)
+    && fs.existsSync(yyPath);
+  const normalized = existing ? metadata : normalizeGmYy(resourceType, metadata);
   const text = serializeNormalized(resourceType, normalized);
   checkEditorFields(yyPath, text);
   checkGmYyWrite(yyPath, normalized);
-  const temp = yyPath + "." + randomUUID() + ".tmp";
-  try {
-    fs.writeFileSync(temp, text, { encoding: "utf8", flag: "wx" });
-    fs.renameSync(temp, yyPath);
-  } finally {
-    fs.rmSync(temp, { force: true });
-  }
+  writeTextAtomicSync(yyPath, text);
   return normalized;
 }

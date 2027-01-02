@@ -1,4 +1,5 @@
 import { projectSetting } from "../utils/workspace";
+import CodeTextarea from "./CodeTextarea";
 import { useAgentResource } from "../utils/agentChanges";
 import { beforeChange, useAutoSaveResource } from "../utils/useAutoSaveResource";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -636,7 +637,7 @@ export default function IncludedFilesTab({ active }) {
                 textLoading ? (
                   <div className="flex flex-1 items-center justify-center text-xs text-[#777777]"><Loader2 size={16} className="mr-2 animate-spin" />불러오는 중...</div>
                 ) : (
-                  <textarea
+                  <CodeTextarea
                     value={textContent}
                     onChange={(event) => setTextContent(event.target.value)}
                     onKeyDown={(event) => {

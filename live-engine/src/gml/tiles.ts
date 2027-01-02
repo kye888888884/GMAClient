@@ -60,7 +60,7 @@ export function drawMap(rt:GmlRuntime,layer:Layer,map:TileMap) {
   if (!sprite?.frames.length || !width || !height) return
   const cols=Math.floor((sprite.width-x+hsep)/(w+hsep))
   if (!(cols>0)) return
-  const [left,top,vw,vh]=rt.draw.pipeline.view, cull=rt.draw.pipeline.shader<0
+  const [left,top,vw,vh]=rt.draw.localView, cull=rt.draw.pipeline.shader<0
   const dx=layer.x??0,dy=layer.y??0
   const x0=cull?Math.max(0,Math.floor((left-dx)/w)):0, x1=cull?Math.min(width,Math.ceil((left+vw-dx)/w)):width
   const y0=cull?Math.max(0,Math.floor((top-dy)/h)):0, y1=cull?Math.min(height,Math.ceil((top+vh-dy)/h)):height
@@ -110,6 +110,11 @@ export function tileBuiltins(rt:GmlRuntime):Registry {
   const flag=(mask:number)=>(a:Value[])=>((int(a[0])&~mask)|(truth(a[1])?mask:0))>>>0
   return {
     layer_tilemap_get_id:a=>{const l=rt.layer(a[0]);return l?.map?l.id:-1},
+    draw_tilemap:a=>{
+      const l=layer(a[0])
+      drawMap(rt,{...l,x:num(a[1]),y:num(a[2])},l.map)
+      return undefined
+    },
     tilemap_get_width:a=>layer(a[0]).map.width,
     tilemap_get_height:a=>layer(a[0]).map.height,
     tilemap_get_tile_width:a=>layer(a[0]).map.source.width,

@@ -12,7 +12,10 @@ const rendererLabels = {custom:"자체 GML",mixed:"자체 GML + GMA",gma:"GMA 3D
 const maxWidth = () => Math.min(580, Math.round(window.innerWidth * 0.42));
 
 export default function GamePlanPanel({ project, revision, onPlan, onClose }) {
-  const [width, setWidth] = useState(() => Math.min(580, Math.max(260, Number(localStorage.getItem("gm_plan_width")) || defaultWidth)));
+  const [width, setWidth] = useState(() => {
+    try { return Math.min(580, Math.max(260, Number(localStorage.getItem("gm_plan_width")) || defaultWidth)); }
+    catch { return defaultWidth; }
+  });
   const [plan, setPlan] = useState(null);
   const [progress, setProgress] = useState([]);
   const [renderer, setRenderer] = useState(null);
@@ -20,7 +23,7 @@ export default function GamePlanPanel({ project, revision, onPlan, onClose }) {
   const [retry, setRetry] = useState(0);
   const [search, setSearch] = useState("");
   const [collapsed, setCollapsed] = useState({});
-  useEffect(() => localStorage.setItem("gm_plan_width", String(width)), [width]);
+  useEffect(() => { try { localStorage.setItem("gm_plan_width", String(width)); } catch {} }, [width]);
   useEffect(() => {
     const controller = new AbortController();
     async function load() {

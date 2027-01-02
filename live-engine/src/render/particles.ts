@@ -67,6 +67,7 @@ interface Particle {
   frame: number; colour?: number
 }
 class System {
+  bursts = new Map<number,Emitter[]>()
   particles: Particle[] = []
   updates = 0
   hidden = 0
@@ -545,6 +546,22 @@ export class Particles {
       part_type_colour_rgb: type((t,a) => { t.colourMode = 'rgb'; t.colours = a.slice(1).map(int) }),
       part_type_colour_hsv: type((t,a) => { t.colourMode = 'hsv'; t.colours = a.slice(1).map(int) }),
       part_particles_create: system((s,a) => this.emit(s,int(a[3]),int(a[4]),num(a[1]),num(a[2]))),
+      part_particles_burst:system((s,a)=>{
+        const asset=int(a[3]),x=num(a[1]),y=num(a[2])
+        let emitters=s.bursts.get(asset)
+        if (!emitters) {
+          // Borrow the preset's decoded types, but keep them alive with the
+          // receiving system. A repeated burst must not allocate a new system.
+          const id=this.addSystem(asset),preset=this.system(id)
+          emitters=[...preset.emitters.values()]
+          s.bursts.set(asset,emitters)
+          s.presets.push(...preset.presets)
+          this.state.systems.delete(id)
+        }
+        for (const e of emitters) if (e.enabled) {
+          this.emit(s,e.type,e.rate,0,0,{...e,x1:e.x1+x,x2:e.x2+x,y1:e.y1+y,y2:e.y2+y})
+        }
+      }),
       part_particles_create_colour: system((s,a) => this.emit(s,int(a[3]),int(a[5]),num(a[1]),num(a[2]),undefined,int(a[4]))),
       part_particles_count: a => { const s = this.system(a[0]); return s.particles.length + s.hidden },
       part_particles_clear: system(clearParticles),

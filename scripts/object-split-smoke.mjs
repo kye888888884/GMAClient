@@ -1,0 +1,72 @@
+import assert from "node:assert/strict";
+
+export async function checkObjectSplit(page, read) {
+  const list = page.locator("main .object-inspector");
+  const item = name => list.getByRole("button", { name: new RegExp("^" + name + "(?: |$)") }).first();
+  const workspace = page.locator('main [data-code-drop-zone="object-split"]');
+  const panes = workspace.locator("[data-event-pane-file]");
+  const editor = name => workspace.locator(`[data-event-pane-file="${name}_0.gml"] .cm-content:visible`);
+  const files = () => panes.evaluateAll(nodes => nodes.map(node => node.dataset.eventPaneFile));
+  const waitForFocus = name => page.waitForFunction(file => {
+    const editor = document.activeElement;
+    return editor?.matches(".cm-content") && editor.closest("[data-event-pane-file]")?.dataset.eventPaneFile === file;
+  }, name + "_0.gml");
+  const create = editor("Create");
+  const step = editor("Step");
+  const draw = editor("Draw");
+  const edit = async (target, text) => {
+    await target.click();
+    await page.keyboard.press("Control+a");
+    await page.keyboard.insertText(text);
+  };
+  await create.waitFor();
+  const box = await create.boundingBox();
+  await item("Step").dragTo(create, { targetPosition: { x: box.width - 35, y: box.height / 2 } });
+  await step.waitFor();
+  assert.deepEqual(await files(), ["Create_0.gml", "Step_0.gml"]);
+  assert.equal(await create.innerText(), "created = 1;");
+  assert.equal(await step.innerText(), "stepped = 1;");
+  console.log("Dragging an event over CodeMirror splits without inserting its filename PASS");
+
+  await edit(create, "created = ( ;");
+  await page.getByText("자동 저장 보류", { exact: true }).first().waitFor();
+  await step.click();
+  await item("Draw").click();
+  await waitForFocus("Draw");
+  assert.deepEqual(await files(), ["Create_0.gml", "Draw_0.gml"]);
+  await create.click();
+  await item("Step").click();
+  await waitForFocus("Step");
+  assert.deepEqual(await files(), ["Step_0.gml", "Draw_0.gml"]);
+  assert.equal(await draw.innerText(), "draw_self();");
+  assert.equal(read("objects/objShell/Create_0.gml"), "created = 1;");
+  await page.getByText("자동 저장 보류", { exact: true }).first().waitFor();
+  await item("Create").click();
+  await create.waitFor();
+  assert.equal(await create.innerText(), "created = ( ;");
+  assert.deepEqual(await files(), ["Create_0.gml", "Draw_0.gml"]);
+  await item("Draw").click();
+  await waitForFocus("Draw");
+  assert.deepEqual(await files(), ["Draw_0.gml", "Create_0.gml"]);
+  assert.equal(await create.innerText(), "created = ( ;");
+  console.log("Focused replacement, swap and blocked draft restoration PASS");
+  await edit(create, "created = 23;");
+  await item("Step").click();
+  await step.waitFor();
+  await page.keyboard.press("Control+s");
+  await page.getByText("저장됨", { exact: true }).first().waitFor();
+  assert.equal(read("objects/objShell/Create_0.gml"), "created = 23;");
+  await workspace.getByRole("button", { name: "Step 창 닫기" }).click();
+  await item("Create").click();
+  await create.waitFor();
+  assert.deepEqual(await files(), ["Create_0.gml"]);
+  assert.equal(await create.innerText(), "created = 23;");
+  console.log("Saving hidden draft and switching after closing split PASS");
+  const saved = page.waitForResponse(response => response.url().endsWith("/objShell/event/save"));
+  await edit(create, "created = 42;");
+  await item("Step").click();
+  await waitForFocus("Step");
+  assert.ok((await saved).ok());
+  assert.equal(read("objects/objShell/Create_0.gml"), "created = 42;");
+  console.log("Automatic save after switching away from a dirty event PASS");
+}

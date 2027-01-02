@@ -30,9 +30,15 @@ export function Palette3D({models, runtime, placement, choose, onOpenModel, sear
   </div>;
 }
 
-export function SpatialInspector({zUp,instance,models,update,disabled,room,view,surfaceReady,colliderReady}) {
+export function SpatialInspector({zUp,instance,models,objectMap,update,disabled,room,view,surfaceReady,colliderReady}) {
   const camera = isCamera(instance);
-  const values = {...instance,...valuesOf(instance,zUp)};
+  const values = {...instance,...valuesOf(instance,zUp,objectMap)};
+  const objMeta = instance?.objectId?.name && objectMap
+    ? (typeof objectMap.get === "function" ? objectMap.get(instance.objectId.name) : objectMap[instance.objectId.name])
+    : null;
+  const isCustom3d = !camera && instance.objectId?.name !== PROP;
+  const hasCollider = instance.objectId?.name === PROP || Boolean(objMeta?.model3dDefaults?.propertyOwners?.collider);
+  const effectiveColliderReady = isCustom3d ? hasCollider : colliderReady;
   const fields = camera ? ["x","y","z","yaw","pitch","fov","znear","zfar"] :
     ["x","y","z","rotX","rotY","rotation","scaleX","scaleY","scaleZ"];
   const names = {x:"X",y:"Y",z:"Z",rotX:"Rot X",rotY:"Rot Y",rotation:"Rot Z",scaleX:"Scale X",scaleY:"Scale Y",scaleZ:"Scale Z"};
@@ -45,24 +51,26 @@ export function SpatialInspector({zUp,instance,models,update,disabled,room,view,
     update({x:w/2,y:h/2,z:zUp?distance:-distance,yaw:zUp?0:180,pitch:zUp?-89.99:0,zfar:Math.max(values.zfar,distance+1)});
   }
   return <fieldset className="space-y-1.5" disabled={disabled}>
-    <legend className="text-[11px] font-bold text-[#a5dfcd]">{camera?"3D Camera":"3D Transform & Model"}</legend>
-    {camera && <button type="button" className="secondary-button w-full !text-[11px]"
+    <legend className="text-[11px] font-bold text-[#a5dfcd]">{camera?"3D Camera":(isCustom3d?"3D 오브젝트 인스턴스":"3D Transform & Model")}</legend>
+    {camera && <button type="button" className="secondary-button !h-7 !min-h-7 w-full justify-center !px-2 !text-[11px]"
       title={zUp?"카메라를 룸 중앙 위쪽(+Z)으로 이동해 전체 룸을 봅니다":"카메라를 룸 중앙 앞쪽(-Z)으로 이동해 전체 룸을 봅니다"} onClick={frameRoom}>{zUp?"룸 위에서 맞춤":"룸 정면 맞춤"}</button>}
-    {!camera && <label className="flex items-center gap-2">Model
-      <select className="field !h-7 min-w-0 flex-1" value={values.model} onChange={e=>update({model:e.target.value})}>
-        <option value="">없음</option>
+    {!camera && <label className="flex items-center gap-2 text-[10px] text-[#bbb]">
+      <span className="shrink-0">Model</span>
+      <select className="field !h-7 min-w-0 flex-1 !px-1.5 !text-[11px]" value={values.model} onChange={e=>update({model:e.target.value})}>
+        <option value="">없음 (w×h×32 블럭)</option>
         {values.model && !models.has(values.model) && <option value={values.model}>{values.model} (미빌드)</option>}
         {[...models.keys()].map(name=><option key={name}>{name}</option>)}
       </select></label>}
-    {instance.objectId?.name===PROP && <div className="space-y-1">
-      <label className="flex items-center gap-1.5 text-[10px] text-[#ddd]">
-        <input type="checkbox" disabled={!colliderReady}
+    {hasCollider && <div className="space-y-1.5">
+      <label className="flex cursor-pointer items-center gap-1.5 text-[10px] text-[#ddd]">
+        <input className="accent-[#479e71]" type="checkbox" disabled={!effectiveColliderReady}
           checked={values.collider !== "none"}
           onChange={e=>update({collider: e.target.checked ? (models.get(values.model)?.collision?.mode === "mesh" ? "mesh" : "aabb") : "none"})}/>
         충돌 사용
       </label>
-      <label className="flex items-center gap-2 text-[10px]">Collider
-        <select className="field !h-7 min-w-0 flex-1" disabled={!colliderReady || values.collider === "none"}
+      <label className="flex items-center gap-2 text-[10px] text-[#bbb]">
+        <span className="shrink-0">Collider</span>
+        <select className="field !h-7 min-w-0 flex-1 !px-1.5 !text-[11px]" disabled={!effectiveColliderReady || values.collider === "none"}
           value={values.collider === "none" ? (models.get(values.model)?.collision?.mode === "mesh" ? "mesh" : "aabb") : values.collider}
           onChange={e=>update({collider:e.target.value})}>
           <option value="aabb">AABB</option>
@@ -73,14 +81,14 @@ export function SpatialInspector({zUp,instance,models,update,disabled,room,view,
       <p className="text-[10px] text-amber-300">3D Models에서 런타임을 최신 버전으로 업데이트하세요.</p>}
     <div className="grid grid-cols-3 gap-1.5">
       {fields.map(key=><label key={key} className="min-w-0 text-[10px] text-[#bbb]">{names[key]??key}
-        <DeferredNumberInput className="field mt-0.5 !h-7 !w-full !px-1" aria-label={names[key]??key}
+        <DeferredNumberInput className="field mt-0.5 !h-7 !w-full !px-1.5 !text-[11px]" aria-label={names[key]??key}
           value={values[key]} min={ranges[key]?.[0]} max={ranges[key]?.[1]} onCommit={v=>update({[key]:v})}/>
       </label>)}
     </div>
-    {camera && <div className="flex flex-wrap gap-x-3 gap-y-1 text-[10px]">
-      <label className="flex items-center gap-1"><input type="checkbox" checked={values.autoApply} disabled={values.useSurface}
+    {camera && <div className="flex flex-wrap gap-x-3 gap-y-1 text-[10px] text-[#ddd]">
+      <label className="flex cursor-pointer items-center gap-1"><input className="accent-[#479e71]" type="checkbox" checked={values.autoApply} disabled={values.useSurface}
         onChange={e=>update({autoApply:e.target.checked})}/>autoApply</label>
-      <label className="flex items-center gap-1"><input type="checkbox" checked={values.useSurface} disabled={!surfaceReady}
+      <label className="flex cursor-pointer items-center gap-1"><input className="accent-[#479e71]" type="checkbox" checked={values.useSurface} disabled={!surfaceReady}
         onChange={e=>update({useSurface:e.target.checked})}/>useSurface</label>
       {!surfaceReady ? <span className="text-amber-300">서피스는 3D Models에서 카메라 포함 v3 업데이트 후 사용할 수 있습니다.</span>
         : values.useSurface && <span className="text-[#a5dfcd]">2D 뷰를 유지하고 별도 서피스에 렌더링합니다.</span>}
@@ -135,7 +143,7 @@ export function ObjectModelMappingInspector({ objectName, mapping, models, onSav
       <code>{objectName}</code>의 자체 충돌·<code>.yy</code>/<code>.gml</code>은 보존하고 룸 3D 뷰포트에만 모델을 연결합니다.
     </p>
     <div className="flex items-center gap-1">
-      <select aria-label="매핑할 3D 모델" className="field !h-7 min-w-0 flex-1 text-[10px]"
+      <select aria-label="매핑할 3D 모델" className="field !h-7 min-w-0 flex-1 !px-1.5 !text-[10px]"
         value={active?.model ?? ""} onChange={e => update({ model: e.target.value })}>
         <option value="">매핑 없음</option>
         {active?.model && !models.has(active.model) && <option value={active.model}>{active.model} (미빌드)</option>}
@@ -148,13 +156,13 @@ export function ObjectModelMappingInspector({ objectName, mapping, models, onSav
       </button>}
     </div>
     {active && <>
-      <label className="flex items-center gap-1.5 text-[9px] text-[#cfcfcf]">
-        <input type="checkbox" checked={active.showBounds !== false} onChange={e => update({ showBounds: e.target.checked })} />
+      <label className="flex cursor-pointer items-center gap-1.5 text-[9px] text-[#cfcfcf]">
+        <input className="accent-[#479e71]" type="checkbox" checked={active.showBounds !== false} onChange={e => update({ showBounds: e.target.checked })} />
         원본 박스 와이어프레임 함께 보기
       </label>
       <div className="flex items-center gap-2 text-[9px] text-[#cfcfcf]">
         <label className="flex cursor-pointer items-center gap-1.5">
-          <input type="checkbox" checked={active.tileRepeat === true} onChange={e => update({ tileRepeat: e.target.checked })} />
+          <input className="accent-[#479e71]" type="checkbox" checked={active.tileRepeat === true} onChange={e => update({ tileRepeat: e.target.checked })} />
           텍스처 타일 반복 (World UV)
         </label>
         {active.tileRepeat === true && (

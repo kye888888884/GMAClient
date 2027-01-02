@@ -19,12 +19,19 @@ function notify(name, url) {
 }
 
 function getRenderer() {
-  if (sharedRenderer) return sharedRenderer;
+  if (sharedRenderer) {
+    if (!sharedRenderer.getContext().isContextLost()) return sharedRenderer;
+    try { sharedRenderer.dispose(); } catch {}
+    sharedRenderer = null;
+  }
   const renderer = new THREE.WebGLRenderer({
     antialias: true,
     alpha: true,
     preserveDrawingBuffer: true
   });
+  renderer.domElement.addEventListener("webglcontextlost", (event) => {
+    event.preventDefault();
+  }, false);
   renderer.setPixelRatio(1);
   renderer.setSize(PREVIEW_SIZE, PREVIEW_SIZE, false);
   renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -38,7 +45,10 @@ function loadTextureAsync(spriteName, subimg, repeat, cacheKeySuffix) {
     const url = `/local/sprites/${encodeURIComponent(spriteName)}/frame/${subimg}${cacheKeySuffix ? `?v=${encodeURIComponent(cacheKeySuffix)}` : ""}`;
     let settled = false;
     const finish = tex => {
-      if (settled) return;
+      if (settled) {
+        tex?.dispose();
+        return;
+      }
       settled = true;
       resolve(tex);
     };
@@ -48,6 +58,10 @@ function loadTextureAsync(spriteName, subimg, repeat, cacheKeySuffix) {
       url,
       tex => {
         clearTimeout(timer);
+        if (settled) {
+          tex.dispose();
+          return;
+        }
         tex.flipY = false;
         tex.colorSpace = THREE.SRGBColorSpace;
         tex.magFilter = THREE.NearestFilter;
@@ -154,8 +168,14 @@ async function renderGmvbToBlob(name, buildVersion, zUp) {
     fillLight.position.copy(camera.position).addScaledVector(right, -dist * 0.8).addScaledVector(up, -dist * 0.2);
     scene.add(new THREE.AmbientLight(0xffffff, 1.1), keyLight, fillLight);
 
+    if (renderer.getContext().isContextLost()) {
+      throw new Error("webgl context lost");
+    }
     renderer.clear();
     renderer.render(scene, camera);
+    if (renderer.getContext().isContextLost()) {
+      throw new Error("webgl context lost during render");
+    }
 
     return await new Promise((resolve, reject) => {
       renderer.domElement.toBlob(blob => {
@@ -242,6 +262,8 @@ export function requestModelPreview(name, model, upAxis = "+Z", force = false) {
     if (failedKeys.has(key)) return;
   } else {
     failedKeys.delete(key);
+    const prev = memoryUrls.get(name);
+    if (prev?.url?.startsWith("blob:")) URL.revokeObjectURL(prev.url);
     memoryUrls.delete(name);
   }
   if (inFlight.has(key)) return;

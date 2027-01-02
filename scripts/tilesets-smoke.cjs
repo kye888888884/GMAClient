@@ -12,6 +12,7 @@ const baseUrl = "http://127.0.0.1:4999";
 fs.writeFileSync(yypPath, JSON.stringify({
   "$GMProject": "v1",
   "%Name": "TilesetSmoke",
+  "resourceType": "GMProject",
   "name": "TilesetSmoke",
   "resourceVersion": "2.0",
   "Folders": [
@@ -58,7 +59,7 @@ const child = spawn(process.execPath, ["localServer.js"], {
   cwd: clientDir,
   env: {
     ...process.env,
-    GM_PROJECT_PATH: yypPath,
+    GM_PROJECT_DIR: "", GMA_DATA_DIR: path.join(tempRoot, ".test-data"), GM_PROJECT_PATH: yypPath,
     PORT: "4999"
   },
   stdio: ["ignore", "pipe", "pipe"]

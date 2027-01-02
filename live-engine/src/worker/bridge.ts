@@ -64,6 +64,7 @@ export class GmlBridge {
   private released = new Set<number>()
   private mouse?: GmlInput['mouse']
   private mousePressed = 0
+  private wheel = 0
   private mouseReleased = 0
   private teleport = false
   private revive = false
@@ -138,7 +139,9 @@ export class GmlBridge {
     const code = change.code ?? this.requestedCode ?? this.code
     if (!code) return
     if (change.kind === 'code' && !this.retryAssets) {
-      this.setCode(code, this.target, this.running)
+      const pausedEdit = !!this.config.studio && !this.running && !!this.committed && !this.fallback &&
+        this.startup==='running' && this.state.phase!=='seeking'
+      this.setCode(code, this.target, pausedEdit ? 'paused' : this.running)
       return
     }
     this.retryAssets = false
@@ -318,6 +321,10 @@ export class GmlBridge {
     }
     if (reply.kind === 'progress') {
       this.watchdog()
+      // A slow live tick (e.g. streaming a new room) is not a scrub. Do
+      // not stop and re-anchor the playback clock behind a queued frame.
+      if (this.config.mode==='run' && this.provider?.readRoom && this.state.phase==='ready' &&
+          !this.request?.seek && !this.request?.load) return
       this.state = { ...this.state, phase: 'seeking', progress: reply.progress }
       this.onState(this.state)
       return
@@ -325,6 +332,7 @@ export class GmlBridge {
     clearTimeout(this.timeout)
     this.request = undefined
     this.busy = false
+    if (reply.saves) this.provider?.writeSaves?.(reply.saves)
     if (reply.bitmap) {
       try {
         if (this.config.roomViewport) {
@@ -383,13 +391,14 @@ export class GmlBridge {
     this.send(code,false,true,undefined,{...edit,paused:!this.running})
     return true
   }
-  private send(load?: PreviewCode, seek = false, hot = false, refreshImages?:string[],liveEdit?:LiveEdit) {
+  private send(load?: PreviewCode, seek = false, patch: boolean | 'paused' = false, refreshImages?:string[],liveEdit?:LiveEdit) {
     if (this.disposed) return
     this.queued = false
     const keys = Array.from(new Set(Array.from(this.held).flatMap(codeToKeys)))
+    const pausedEdit = patch==='paused'
     const message: PreviewRequest = {
-      refreshImages,liveEdit,
-      id: ++this.seq, frame: this.target, load, engine: load ? this.config : undefined, revision: this.revision, hot, seek, watch: this.watch,
+      refreshImages,liveEdit,pausedEdit,
+      id: ++this.seq, frame: this.target, load, engine: load ? this.config : undefined, revision: this.revision, hot:patch===true, seek, watch: this.watch,
       input: { ...this.input, keys, pressed: Array.from(this.pressed), released: Array.from(this.released),
         mouse: this.mouse, teleport: this.teleport },
       stopOnDeath: this.stopOnDeath, grace: this.grace,
@@ -398,6 +407,8 @@ export class GmlBridge {
     // edge-triggered input intended for the next tick.
     if (!seek && ((!load && message.frame > this.state.frame) || (liveEdit && !liveEdit.paused))) {
       message.input.mousePressed = this.mousePressed
+      if (this.wheel) message.input.wheel=this.wheel
+      this.wheel=0
       message.input.mouseReleased = this.mouseReleased
       this.mousePressed = this.mouseReleased = 0
       message.input.revive = this.revive
@@ -413,7 +424,7 @@ export class GmlBridge {
     this.busy = true
     this.request = message
     if (load || seek || refreshImages) {
-      this.state = { ...this.state, music: load ? undefined : this.state.music, phase: load || refreshImages ? 'starting' : 'seeking', progress: 0, problem: undefined }
+      this.state = { ...this.state, music: load && !pausedEdit ? undefined : this.state.music, phase: load || refreshImages ? 'starting' : 'seeking', progress: 0, problem: undefined }
       this.onState(this.state)
     }
     try {
@@ -445,13 +456,13 @@ export class GmlBridge {
       this.replayInputs.push({frame:start,input})
       this.lastRecorded=key
     }
-    if (input.pressed?.length || input.released?.length || input.mousePressed || input.mouseReleased || input.teleport || input.revive) {
-      const held={...input,pressed:[],released:[],mousePressed:0,mouseReleased:0,teleport:false,revive:false}
+    if (input.pressed?.length || input.released?.length || input.mousePressed || input.mouseReleased || input.wheel || input.teleport || input.revive) {
+      const held={...input,pressed:[],released:[],mousePressed:0,mouseReleased:0,wheel:0,teleport:false,revive:false}
       this.replayInputs.push({frame:start+1,input:held})
       this.lastRecorded=JSON.stringify(held)
     }
   }
-  setCode(code: PreviewCode, frame: number, hot: boolean) {
+  setCode(code: PreviewCode, frame: number, patch: boolean | 'paused') {
     if (this.disposed) return
     if (this.retryAssets || this.pendingChange) {
       this.target = frame
@@ -460,9 +471,9 @@ export class GmlBridge {
     }
     this.requestedCode = this.code = code
     this.revision++
-    if (!hot) this.revive = false
+    if (patch!==true) this.revive = false
     this.target = frame
-    this.send(code, false, hot && this.state.phase === 'ready')
+    this.send(code, false, patch==='paused' ? patch : patch && this.state.phase === 'ready')
   }
   seek(frame: number) {
     this.revive = false
@@ -496,6 +507,7 @@ export class GmlBridge {
     }
   }
   clearKeys() {
+    this.wheel=0
     this.held.clear()
     this.pressed.clear()
     this.released.clear()
@@ -503,6 +515,7 @@ export class GmlBridge {
     this.mousePressed = this.mouseReleased = 0
     this.teleport = false
   }
+  setWheel(delta:number) { this.wheel=Math.sign(delta) }
   setMouse(x: number, y: number, buttons: number, teleport = false) {
     const before = this.mouse?.buttons ?? 0
     this.mousePressed |= buttons & ~before

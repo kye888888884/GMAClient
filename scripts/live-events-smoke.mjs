@@ -6,6 +6,7 @@ import { EventEmitter } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
 import { withSmokeBridge } from "./local-bridge-smoke.mjs";
 import { ProjectFiles } from "../project/live/files.js";
+import { LiveCatalog } from "../project/live/catalog.js";
 import { startProjectWatcher } from "../project/syncManager.js";
 
 const cwd=path.resolve(import.meta.dirname,"..");
@@ -22,7 +23,7 @@ const gmLive="scripts/GMLive/GMLive.gml";
 const resources=[id("rooms","rmMain"),id("objects","objOne"),id("scripts","scrTest"),id("shaders","shTest"),id("sounds","sfxTest"),
   id("scripts","GMLive"),
   id("extensions","extTest"),id("sequences","seqTest"),id("timelines","tlTest"),id("paths","pthTest")];
-const code=[script,"objects/objOne/Step_0.gml","shaders/shTest/shTest.fsh","shaders/shTest/shTest.vsh","timelines/tlTest/moment_10.gml"];
+const code=[script,"objects/objOne/Step_0.gml","objects/objOne/Collision_objOne.gml","shaders/shTest/shTest.fsh","shaders/shTest/shTest.vsh","timelines/tlTest/moment_10.gml"];
 const assets=["animcurves/variable/variable.yy","paths/pthTest/pthTest.yy","sounds/sfxTest/sfxTest.wav","fonts/fntText/fntText.png",
   "sprites/sprTest/frame.png","sprites/sprTest/layers/f1/layer.png","tilesets/tSet/tSet.yy","particles/ptTest/ptTest.yy",
   "notes/ntTest/ntTest.yy","timelines/tlTest/tlTest.yy","sequences/seqTest/seqTest.yy","extensions/extTest/extTest.js",
@@ -33,14 +34,26 @@ const metadata=file=>({name:path.basename(file,".yy"),
   ...(file.startsWith("sequences/")&&{length:60,tracks:[]}),
   ...(file.startsWith("paths/")&&{points:[]})});
 function fixture() {
-  put("Tiny.yyp",{name:"Tiny",resourceType:"GMProject",resources});
+  const IncludedFiles=["Mesh.smf","Triangle.obj","Empty.smf","Empty.obj","notes.txt"].map(name=>({name,filePath:"datafiles/Models"}));
+  put("Tiny.yyp",{name:"Tiny",resourceType:"GMProject",resources,IncludedFiles,AudioGroups:[{name:"audiogroup_default"},{name:"sfx"}]});
+  put("datafiles/Models/Mesh.smf","SMF_v12_by_Snidr_and_Bart\0"+"\0".repeat(20));
+  put("datafiles/Models/Triangle.obj","v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n");
+  put("datafiles/Models/Extra.obj","v 0 0 0\nf 1 1 1\n");
+  put("datafiles/Models/Empty.smf","not a binary mesh");
+  put("datafiles/Models/Empty.obj","not a mesh");
   put("options/main/options_main.yy",{option_game_speed:60});
   put("Tiny.resource_order",{});
   for (const {id} of resources) put(id.path,{name:id.name});
   put("rooms/rmMain/rmMain.yy",{name:"rmMain",roomSettings:{Width:321,Height:198},layers:[]});
   put("sounds/sfxTest/sfxTest.yy",{name:"sfxTest",duration:1,soundFile:"sfxTest.wav"});
-  put("objects/objOne/objOne.yy",{name:"objOne",eventList:[{eventType:3,eventNum:0}],
+  put("objects/objOne/objOne.yy",{name:"objOne",eventList:[{eventType:3,eventNum:0},
+    {eventType:4,eventNum:0},{eventType:4,eventNum:0,collisionObjectId:{name:"objBase"}},
+    {eventType:6,eventNum:53},{eventType:7,eventNum:40}],
     parent:{path:"folders/탄막/Objects/패턴.yy"},parentObjectId:{name:"objBase"}});
+  put("objects/objOne/Collision_objBase.gml","// explicit");
+  put("objects/objOne/Mouse_53.gml","// pressed");
+  put("objects/objOne/Other_40.gml","// outside");
+  put("objects/objOne/Collision_orphan.gml","// never run");
   put("scripts/scrTest/scrTest.yy",{name:"scrTest",parent:{path:"folders\\탄막\\Scripts\\Math.yy"}});
   put("shaders/shTest/shTest.yy",{name:"shTest",parent:{path:"Tiny.yyp"}});
   for (const file of code) put(file,"// original");
@@ -138,6 +151,11 @@ async function verify(port) {
     assert.deepEqual(studio.assets.resourceFolders,{objOne:"탄막/Objects/패턴",scrTest:"탄막/Scripts/Math",shTest:""});
     assert.equal(initial.assets.resourceFolders,undefined);
     for (const data of [initial,studio]) {
+      assert.deepEqual(data.assets.audioGroups,["audiogroup_default","sfx"]);
+      assert.deepEqual(data.assets.includedModels,["Models/Mesh.smf","Models/Triangle.obj","Models/Empty.smf","Models/Empty.obj"]);
+      assert.deepEqual(data.code.project.objects[0].events,{
+        Step_0:"// original",Collision_objOne:"// original",Collision_objBase:"// explicit",Mouse_53:"// pressed",Other_40:"// outside"
+      });
       assert.equal(data.assets.gmliveDisabled,true);
       assert.deepEqual(data.code.project.scripts.map(s=>s.name),["scrTest"]);
     }
@@ -149,6 +167,16 @@ async function verify(port) {
     assert.equal((await api("room?revision="+initial.revision+"&name=unknown")).status,404);
     assert.equal((await api("images?revision="+initial.revision+"&ids=0")).status,404);
     assert.equal((await api("sound?revision="+initial.revision+"&name=unknown")).status,404);
+    const model=name=>api("model?revision="+initial.revision+"&name="+encodeURIComponent(name));
+    const file=name=>fs.readFileSync(path.join(root,"datafiles","Models",name));
+    assert.deepEqual(Buffer.from(await (await model("Models/Mesh.smf")).arrayBuffer()),file("Mesh.smf"));
+    const source=file("Triangle.obj").toString();
+    assert.equal(await (await model("Models/Triangle.obj")).text(),source.replaceAll("\n","\r\n"));
+    assert.equal(file("Triangle.obj").toString(),source);
+    assert.equal((await model("Models/Extra.obj")).status,404);
+    for (const name of ["Models/Empty.smf","Models/Empty.obj","Models/notes.txt","../Mesh.smf"]) {
+      assert.equal((await model(name)).ok,false,name);
+    }
     assert.equal((await api("sound?revision="+initial.revision+"&name=..%2Fx")).status,400);
     assert.equal((await api("images?revision="+initial.revision+"&ids="+Array(49).fill(0).join(","))).status,400);
     async function changeGroup(list,kind,content) {
@@ -161,8 +189,8 @@ async function verify(port) {
     await changeGroup(code,"code",file=>"// new "+file);
     const patch=await snapshot(initial.revision);
     assert.equal(patch.type,"code");
-    assert.equal(patch.stats.reads,5);
-    assert.deepEqual(patch.patch.map(e=>e.field).sort(),["10","Step_0","code","fragment","vertex"]);
+    assert.equal(patch.stats.reads,code.length);
+    assert.deepEqual(patch.patch.map(e=>e.field).sort(),["10","Collision_objOne","Step_0","code","fragment","vertex"]);
     assert.equal((await api("room?revision="+initial.revision+"&name=rmMain")).status,409);
     await changeGroup(assets,"resources",file=>file.endsWith(".yy")?{...metadata(file),changed:true}:"updated media");
     const mixed=await snapshot(patch.revision);
@@ -218,6 +246,15 @@ async function verify(port) {
 try {
   await testWatchRecovery();
   fixture();
+  const snapshot=()=>new LiveCatalog({rootPath:root,yypPath:path.join(root,"Tiny.yyp")}).snapshot({});
+  fs.unlinkSync(path.join(root,"objects/objOne/Collision_objOne.gml"));
+  const missing=snapshot();
+  assert.match(missing.warnings.join("\n"),/objOne .*충돌/);
+  assert.deepEqual(Object.keys(missing.code.project.objects[0].events),["Step_0","Collision_objBase","Mouse_53","Other_40"]);
+  put("objects/objOne/Collision_objOne.gml","// original");
+  fs.unlinkSync(path.join(root,"objects/objOne/Collision_objBase.gml"));
+  assert.throws(snapshot,/Collision_objBase\.gml/);
+  put("objects/objOne/Collision_objBase.gml","// explicit");
   const disk=new ProjectFiles(root);
   const early=new ProjectFiles(root,true);
   early.text(script);
@@ -229,7 +266,7 @@ try {
   assert.deepEqual(early.verifyEarly(),[]);
   for(const name of ["../Tiny.yyp","/Tiny.yyp","..\\Tiny.yyp","C:/app/file","datafiles/../Tiny.yyp"])
     assert.throws(()=>disk.read(name),/경로/);
-  await withSmokeBridge({cwd,env:{GM_PROJECT_PATH:root}},verify);
+  await withSmokeBridge({cwd,env:{GM_PROJECT_DIR:root}},verify);
 } finally {
   if (path.dirname(root)===path.resolve(tmpdir())&&path.basename(root).startsWith("gma-live-events-"))
     fs.rmSync(root,{recursive:true,force:true,maxRetries:3});

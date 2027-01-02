@@ -104,10 +104,16 @@ export function subscribeProject(onState, onDisconnect) {
 export function monitorGame(onStatus, onLogs) {
   let needsFinalLogs = false;
   let lastExit;
+  let lastStatusJson = "";
+  let lastLogsKey = "";
   return pollVisible(async signal => {
     const state = await backgroundJson("/api/local/game/status", signal);
     signal.throwIfAborted();
-    onStatus(state);
+    const statusJson = JSON.stringify(state);
+    if (statusJson !== lastStatusJson) {
+      lastStatusJson = statusJson;
+      onStatus(state);
+    }
     const active = state.running || state.status === "building" || state.status === "running";
     // Include the last output on exit, even if a short run ended between polls.
     const exit = JSON.stringify([state.lastExitCode, state.lastError?.timestamp]);
@@ -115,7 +121,12 @@ export function monitorGame(onStatus, onLogs) {
     if (!needsFinalLogs) return;
     const data = await backgroundJson("/api/local/game/logs", signal);
     signal.throwIfAborted();
-    onLogs(data.logs ?? []);
+    const logs = data.logs ?? [];
+    const logsKey = `${logs.length}:${logs[0] ?? ""}:${logs[logs.length - 1] ?? ""}`;
+    if (logsKey !== lastLogsKey) {
+      lastLogsKey = logsKey;
+      onLogs(logs);
+    }
     lastExit = exit;
     needsFinalLogs = active;
   }, 500);

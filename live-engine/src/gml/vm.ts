@@ -1,5 +1,5 @@
 import { walk } from '@bscotch/gml-syntax'
-import { parseSource } from './syntax.ts'
+import { branchAliases, parseSource } from './syntax.ts'
 import type { Expression, Literal, Statement, Argument } from '@bscotch/gml-syntax'
 import {
   checkedText, GLOBAL, GmlFault, MissingSymbol, mapKey, int, lengthOfArray, MAX_ARRAY, Method, NOONE, num, Source,
@@ -8,6 +8,8 @@ import {
 import type { Value, Vars } from './values.ts'
 
 export interface VmHost {
+  placementId?(name: string): number | undefined
+  persistentObject?(id: number): string | undefined
   targets(target: Value): readonly Struct[]
   readField(target: Struct, name: string): Value
   writeField(target: Struct, name: string, value: Value): void
@@ -17,12 +19,20 @@ export interface VmHost {
 export class ParseCache {
   private cache = new Map<string, Source>()
   private bytes = 0
-  load(path: string, text: string): Source {
+  private aliases?: ReadonlySet<string>
+  load(path: string, text: string, aliases?: ReadonlySet<string>): Source {
+    if (aliases !== this.aliases) {
+      if (aliases?.size !== this.aliases?.size || [...aliases??[]].some(name=>!this.aliases?.has(name))) {
+        this.cache.clear()
+        this.bytes = 0
+      }
+      this.aliases = aliases
+    }
     const prev = this.cache.get(path)
     if (prev && prev.text === text) return prev
     let source
     try {
-      source = parseSource(path, text)
+      source = parseSource(path, text, aliases)
     } catch (error) {
       if (error instanceof GmlFault) throw error
       throw new GmlFault({ path, text }, 0, String(error))
@@ -82,6 +92,13 @@ function literal(e: Literal): Value {
   }
 }
 function operate(op: string, a: Value, b: Value): Value {
+  // Resource loaders often return a struct on success and a negative
+  // sentinel on failure. A reference sorts above a non-positive sentinel.
+  if ((a instanceof Struct && typeof b==='number' && b<=0) ||
+      (b instanceof Struct && typeof a==='number' && a<=0)) {
+    if (op==='<' || op==='<=') return Number(b instanceof Struct)
+    if (op==='>' || op==='>=') return Number(a instanceof Struct)
+  }
   // Treat accumulated floating-point drift as equality in GML comparisons.
   // Otherwise a 360-degree loop can produce an extra point after the last turn.
   if (typeof a === 'number' && typeof b === 'number' && Math.abs(a - b) < 1e-5) {
@@ -133,6 +150,8 @@ export class GmlVM {
   private depth = 0
   private expanding = new Set<string>()
   private literals = new WeakMap<Literal, Value>()
+  private globalInitializers: Source[] = []
+  private declarations = new WeakMap<Statement[], Extract<Statement,{kind:'FunctionDeclaration'|'VariableDeclaration'}>[]>()
   constructor(host: VmHost, cache = new ParseCache()) {
     this.host = host
     this.cache = cache
@@ -141,10 +160,15 @@ export class GmlVM {
   }
   get global() { return this.state.global.fields }
   private enums = new Map<string, { source: Source; declaration: Extract<Statement, { kind: 'EnumDeclaration' }> }>()
-  resetBudget() {
-    this.remaining = 1_500_000
+  private aliases?: ReadonlySet<string>
+  collectAliases(scripts: {code:string}[]) {
+    this.aliases = branchAliases(scripts)
+  }
+  resetBudget(initializing = false, credit = 0) {
+    this.remaining = initializing ? 10_000_000 : 1_500_000 + credit
     this.memory = 1_000_000
   }
+  carryBudget(limit:number) { return Math.min(limit,this.remaining) }
   reserve(count: number) {
     if ((this.memory -= count) < 0) throw new Error('한 프레임의 배열 및 문자열 생성 한도를 넘었습니다.')
   }
@@ -155,12 +179,12 @@ export class GmlVM {
   // Pure script declarations can keep their Method identities (including
   // references held by instances). Top-level side effects need a new VM.
   replaceEventSources(edits: {path: string; text: string}[], scripts: {path:string;text:string}[] = [],beforeCommit?:()=>void) {
-    const ready = edits.map(({path,text}) => this.cache.load(path,text))
+    const ready = edits.map(({path,text}) => this.cache.load(path,text,this.aliases))
     const commit: Array<()=>void> = []
     for (const {path,text} of scripts) {
       const old = this.sources.get(path)
-      if (!old || /#macro|\b(?:enum|static|constructor)\b/.test(old.text+'\n'+text)) return
-      const next = this.cache.load(path,text)
+      if (!old || /#macro|\b(?:enum|static|constructor|gml_pragma)\b/.test(old.text+'\n'+text)) return
+      const next = this.cache.load(path,text,this.aliases)
       const index = this.scripts.indexOf(old)
       if (index < 0 || old.ast.body.length !== next.ast.body.length) return
       for (const [i,node] of next.ast.body.entries()) {
@@ -168,7 +192,10 @@ export class GmlVM {
         if (prior.kind !== 'FunctionDeclaration' || node.kind !== 'FunctionDeclaration' ||
           prior.name.name !== node.name.name) return
         const method: Value = this.names[node.name.name]
-        if (!(method instanceof Method) || method.node !== prior || method.source !== old) return
+        // A restored checkpoint may own an earlier parse of the same source.
+        // Still require the original declaration, never a reassigned function.
+        if (!(method instanceof Method) || method.source.path !== old.path ||
+            method.source.text !== old.text || method.node !== method.source.ast.body[i]) return
         commit.push(()=>{ method.node = node; method.source = next })
       }
       commit.push(()=>{ this.sources.set(path,next); this.scripts[index] = next })
@@ -179,7 +206,7 @@ export class GmlVM {
     return ready
   }
   register(path: string, text: string, script = false) {
-    const source = this.cache.load(path, text)
+    const source = this.cache.load(path, text, this.aliases)
     this.sources.set(path, source)
     if (script) this.scripts.push(source)
     source.macros?.forEach((body,name) => {
@@ -188,6 +215,15 @@ export class GmlVM {
       } else this.blocks.set(name, {source,body})
     })
     walk(source.ast, (node, parent) => {
+      // A global pragma is a compile-time directive, even inside a function
+      // that is never called. Compile its literal in the same bounded VM.
+      if (script && node.kind==='CallExpression' && node.callee.kind==='Identifier' && node.callee.name==='gml_pragma') {
+        const [directive,body]=node.args
+        if (directive?.kind==='Literal' && literal(directive)==='global' && body?.kind==='Literal') {
+          const code=literal(body)
+          if (typeof code==='string') this.globalInitializers.push(this.cache.load(path+'#global_'+node.start,code,this.aliases))
+        }
+      }
       if (node.kind === 'EnumDeclaration') this.enums.set(node.name.name, {source, declaration:node})
       if (node.kind === 'MacroDeclaration' && !node.config && node.body) {
         this.macros.set(node.name.name, { source, expression: node.body })
@@ -202,6 +238,7 @@ export class GmlVM {
   }
   initialize(self: Struct) {
     for (const source of this.scripts) this.execute(source, self)
+    for (const source of this.globalInitializers) this.execute(source,self)
   }
   execute(source: Source, self: Struct, other?: Struct, args: Value[] = []) {
     return this.run({ source, self, other, locals: vars(), args, scope: source.path, offset: 0 })
@@ -238,6 +275,10 @@ export class GmlVM {
         // Bind each one to this instance, never to the first constructed object.
         if (constructing) {
           f.constructing = true
+          // Static constructor data belongs to the constructor, but methods
+          // and member access see it through the instance (derived first).
+          if (!f.statics) this.state.statics.set(f.scope,f.statics=vars())
+          ;(f.self.staticFields??=[]).unshift(f.statics)
           for (const s of method.node.body.body) {
             if (s.kind !== 'VariableDeclaration' || s.keyword !== 'static') continue
             for (const d of s.declarators) {
@@ -259,6 +300,7 @@ export class GmlVM {
 
   private get(target: Struct, key: string): Value {
     if (Object.hasOwn(target.fields, key)) return target.fields[key]
+    if (target.staticFields) for (const fields of target.staticFields) if (Object.hasOwn(fields,key)) return fields[key]
     if (target.id !== undefined && target.id >= 0) return this.host.readField(target, key)
     return undefined
   }
@@ -282,6 +324,7 @@ export class GmlVM {
     }
     if (Object.hasOwn(this.names, name)) return this.names[name]
     if (Object.hasOwn(f.self.fields, name)) return f.self.fields[name]
+    if (f.self.staticFields) for (const fields of f.self.staticFields) if (Object.hasOwn(fields,name)) return fields[name]
     const macro = this.macros.get(name)
     if (macro) {
       if (this.expanding.has(name) || this.expanding.size >= 32) throw new Error(`매크로 순환 참조입니다. ${name}`)
@@ -290,7 +333,7 @@ export class GmlVM {
     }
     // Scripts, constructors and room code can read dynamic globals too.
     // Keep explicit struct.member lookups isolated from world variables.
-    const value = this.host.readField(f.self, name)
+    const value = this.host.placementId?.(name) ?? this.host.readField(f.self, name)
     if (value === undefined && !optional) throw new MissingSymbol(`초기화되지 않은 변수 또는 알 수 없는 리소스입니다. ${name}`)
     return value
   }
@@ -316,7 +359,13 @@ export class GmlVM {
       }
     }
     if (e.kind === 'MemberExpression') {
-      return this.member(this.expression(f, e.object), e.property.name)
+      // Destruction removes an instance from searches immediately, but an
+      // active event still owns its self/other until it returns.
+      if (e.object.kind==='Identifier') {
+        if (e.object.name==='self') return this.member(f.self,e.property.name)
+        if (e.object.name==='other' && f.other) return this.member(f.other,e.property.name)
+      }
+      return this.member(this.expression(f, e.object), e.property.name, f)
     }
     if (e.kind === 'IndexExpression') {
       const obj = e.object
@@ -327,6 +376,18 @@ export class GmlVM {
       if (e.accessor === 'map' || e.accessor === 'list' || e.accessor === 'grid') {
         value = this.host.accessor(value, e.accessor)
         if (e.accessor === 'map') return this.member(value, mapKey(this.expression(f, e.indices[0])))
+        if (e.accessor==='list') {
+          if (!Array.isArray(value)) throw new Error('유효한 DS 목록이 필요합니다.')
+          const list=value, index=int(this.expression(f,e.indices[0]))
+          return {get:()=>list[index],set:item=>{
+            const i=lengthOfArray(index,MAX_ARRAY-1)
+            if (i>=list.length) {
+              this.reserve(i+1-list.length)
+              while (list.length<i) list.push(0)
+            }
+            list[i]=item
+          }}
+        }
       }
       if (value === undefined && ref) {
         value = []
@@ -350,9 +411,17 @@ export class GmlVM {
     }
     throw new Error('대입할 수 없는 식입니다.')
   }
-  private member(value: Value, key: string): Reference {
+  private member(value: Value, key: string, frame?: Frame): Reference {
     const targets = this.targets(value)
-    if (!targets.length) throw new Error(`${str(value)}에서 ${key}을(를) 찾을 수 없습니다.`)
+    if (!targets.length) {
+      const missing = typeof value === 'number' && this.host.persistentObject?.(value)
+      if (missing && frame) {
+        const fault = new GmlFault(frame.source,frame.offset,`이전 룸의 지속 인스턴스가 필요합니다. ${missing}.${key}`)
+        fault.missingPersistent = missing
+        throw fault
+      }
+      throw new Error(`${str(value)}에서 ${key}을(를) 찾을 수 없습니다.`)
+    }
     return {
       get: () => this.get(targets[0], key),
       set: item => {
@@ -445,7 +514,21 @@ export class GmlVM {
   }
 
   private block(f: Frame, body: Statement[]): Flow {
+    // Event methods are visible before their declaration, including in an
+    // inherited Create event. Cache the syntax, never the bound instance.
+    let declarations=this.declarations.get(body)
+    if (!declarations) {
+      declarations=body.filter((s):s is Extract<Statement,{kind:'FunctionDeclaration'|'VariableDeclaration'}>=>
+        s.kind==='FunctionDeclaration' || s.kind==='VariableDeclaration' && s.keyword==='globalvar')
+      this.declarations.set(body,declarations)
+    }
+    for (const s of declarations) {
+      if (s.kind==='VariableDeclaration') {
+        for (const d of s.declarators) this.state.globals.add(d.name.name)
+      } else this.statement(f,s)
+    }
     for (const s of body) {
+      if (s.kind==='FunctionDeclaration') continue
       const flow = this.statement(f, s)
       if (flow) return flow
     }

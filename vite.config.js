@@ -5,7 +5,10 @@ import tailwindcss from "@tailwindcss/vite";
 import { proxyTarget, publicAssetUrl } from "./project/localConfig.js";
 import { stagedClientBuild } from "./scripts/publishClient.js";
 
+import { themeColors } from "./scripts/themeColors.js";
+
 export default defineConfig({
+  css: { postcss: { plugins: [themeColors] } },
   plugins: [react(), tailwindcss(), stagedClientBuild()],
   worker: { format: "es" },
   build: { rollupOptions: { input: { main: "index.html", avoidance: "avoidance/index.html" } } },

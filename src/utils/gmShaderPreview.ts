@@ -424,7 +424,14 @@ export class GmShaderPreviewEngine {
     if (this.texcoordBuffer) this.gl.deleteBuffer(this.texcoordBuffer);
     if (this.texture) this.gl.deleteTexture(this.texture);
     if (this.fallbackTexture) this.gl.deleteTexture(this.fallbackTexture);
+    try { this.gl.getExtension("WEBGL_lose_context")?.loseContext(); } catch {}
   }
+}
+
+export function shaderSaveIssue(result: ShaderCompileResult) {
+  if (result.success) return null;
+  const error = result.error;
+  return error ? `.${error.stage} ${error.line ?? ""} · ${error.message}` : "셰이더 컴파일 실패";
 }
 
 export function createBuiltInTestTexture(gl: WebGLRenderingContext) {

@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { selectedProject } from "./selectedProject.mjs";
 import {
   parseGmJson,
   writeGmYy
@@ -130,15 +130,13 @@ function assertCriticalKeyOrder(value, location = "$") {
 function walkFiles(directory) {
   if (!fs.existsSync(directory)) return [];
   return fs.readdirSync(directory, { withFileTypes: true }).flatMap((entry) =>
-    entry.isDirectory()
+    entry.isDirectory() && !/^(?:node_modules|_gm_client|\.git|\.gm_.*)$/i.test(entry.name)
       ? walkFiles(path.join(directory, entry.name))
-      : entry.name.endsWith(".yy") ? [path.join(directory, entry.name)] : []
+      : entry.isFile() && entry.name.endsWith(".yy") ? [path.join(directory, entry.name)] : []
   );
 }
 
-const scriptsDirectory = path.dirname(fileURLToPath(import.meta.url));
-const clientRoot = path.resolve(scriptsDirectory, "..");
-const projectRoot = path.resolve(clientRoot, "..");
+const { rootPath: projectRoot } = selectedProject();
 const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "gm-yy-schema-"));
 
 try {
@@ -288,7 +286,6 @@ try {
 
   let projectYyFiles = 0;
   for (const yyPath of walkFiles(projectRoot)) {
-    if (/[/\\\\](?:node_modules|\.git|\.gm_cache|\.gm_backup)[/\\\\]/i.test(yyPath)) continue;
     if (/[/\\\\]options[/\\\\]/i.test(yyPath)) continue;
     const metadata = parseGmJson(fs.readFileSync(yyPath, "utf8"));
     const relative = path.relative(projectRoot, yyPath);

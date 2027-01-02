@@ -1,7 +1,7 @@
-import { hasEditingFocus } from "../utils/editorKeys";
+import { usePaneKeys } from "../editor-shell/usePaneKeys";
+import { usePaneSize } from "../editor-shell/usePaneSize";
 import { useAutoSaveResource } from "../utils/useAutoSaveResource";
-import { TabActivity, useTabEffect } from "../utils/tabActivity";
-import { useContext, forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
+import { useLayoutEffect, forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import {
   Copy,
@@ -43,21 +43,18 @@ import { SoundAudioEngine } from "../utils/SoundAudioEngine";
 
 type Selection = { start: number; end: number };
 
-type UploadMetadata = {
-  duration?: number;
-  sampleRate?: number;
-  bitDepth?: number;
-};
-
 type Props = {
   name: string;
   audioBuffer: AudioBuffer | null;
   volume: number;
   hasAudioFile: boolean;
-  onUploadFile: (file: File, metadata?: UploadMetadata) => Promise<void>;
   onSaveBuffer: (targetName: string, buffer: AudioBuffer) => Promise<void>;
   onSaveCopy: (newName: string, buffer: AudioBuffer) => Promise<void>;
   onDirtyChange?: (dirty: boolean) => void;
+  onStatusChange?: (status: string) => void;
+  hostMode: "embedded" | "floating";
+  isFocused: boolean;
+  isActive: boolean;
   onOpenAi?: () => void;
   onPlaybackStart?: () => void;
 };
@@ -65,6 +62,7 @@ type Props = {
 export type GmSoundWaveformPlayerHandle = {
   loadAudioBuffer: (buffer: AudioBuffer, loop?: boolean) => void;
   loadAndSaveAudioBuffer: (buffer: AudioBuffer, loop?: boolean) => Promise<void>;
+  save: () => Promise<boolean>;
   stopPlayback: () => void;
 };
 
@@ -80,15 +78,15 @@ const GmSoundWaveformPlayer = forwardRef<GmSoundWaveformPlayerHandle, Props>(fun
   audioBuffer,
   volume,
   hasAudioFile,
-  onUploadFile,
   onSaveBuffer,
   onSaveCopy,
-  onDirtyChange,
+  hostMode, isFocused, isActive: tabActive,
+  onDirtyChange, onStatusChange,
   onOpenAi,
   onPlaybackStart
 }, ref) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const canvasViewportRef = useRef<HTMLDivElement | null>(null);
+  const { node: viewport, setNode, size, sizeRef } = usePaneSize(tabActive);
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<SoundAudioEngine | null>(null);
   if (!engineRef.current) engineRef.current = new SoundAudioEngine();
@@ -131,12 +129,11 @@ const GmSoundWaveformPlayer = forwardRef<GmSoundWaveformPlayerHandle, Props>(fun
     engineRef.current?.setVolume(clampedVolume);
   }, [volume]);
 
-  useEffect(() => {
-    onDirtyChange?.(dirty);
-  }, [dirty, onDirtyChange]);
 
   const stopSource = useCallback((reset = false) => {
     engineRef.current?.stop();
+    if (animationRef.current !== null) cancelAnimationFrame(animationRef.current);
+    animationRef.current = null;
     if (reset) {
       offsetRef.current = 0;
       playheadRef.current = 0;
@@ -152,7 +149,7 @@ const GmSoundWaveformPlayer = forwardRef<GmSoundWaveformPlayerHandle, Props>(fun
 
   const startPlayback = useCallback(async (offset?: number, rate = playbackRateRef.current, ignoreSelection = false) => {
     const buffer = bufferRef.current;
-    if (!buffer) return;
+    if (!buffer || !tabActive) return;
     onPlaybackStart?.();
     stopSource(false);
     const region = !ignoreSelection && selection && selection.end > selection.start ? selection : null;
@@ -173,11 +170,12 @@ const GmSoundWaveformPlayer = forwardRef<GmSoundWaveformPlayerHandle, Props>(fun
       playbackRate: rate,
       volume: volumeRef.current
     });
+    if (!engineRef.current?.isPlaying()) return;
     if (loop && region) {
       engineRef.current?.setLoop(true, region.start, region.end);
     }
     setPlaying(true);
-  }, [loop, onPlaybackStart, selection, stopSource]);
+  }, [tabActive, loop, onPlaybackStart, selection, stopSource]);
 
   const pausePlayback = useCallback(() => {
     offsetRef.current = getCurrentTime();
@@ -186,10 +184,17 @@ const GmSoundWaveformPlayer = forwardRef<GmSoundWaveformPlayerHandle, Props>(fun
     stopSource(false);
   }, [getCurrentTime, stopSource]);
 
-  const tabActive = useContext(TabActivity);
-  useEffect(() => {
-    if (!tabActive && playing) pausePlayback();
-  }, [tabActive, playing, pausePlayback]);
+  useLayoutEffect(() => {
+    if (!tabActive) {
+      dragRef.current = null;
+      stopSource(true);
+      return;
+    }
+    // The initiating player also receives this event. Keep its scrub offset.
+    const stop = () => stopSource(false);
+    window.addEventListener("gma:stop-sound-previews", stop);
+    return () => window.removeEventListener("gma:stop-sound-previews", stop);
+  }, [tabActive, stopSource]);
 
   const stopPlayback = useCallback(() => stopSource(true), [stopSource]);
 
@@ -247,18 +252,18 @@ const GmSoundWaveformPlayer = forwardRef<GmSoundWaveformPlayerHandle, Props>(fun
     });
   }, []);
 
-  useEffect(() => () => {
+  useLayoutEffect(() => () => {
     engineRef.current?.dispose();
   }, []);
 
-  useTabEffect(() => {
-    if (!playing) return;
+  useLayoutEffect(() => {
+    if (!tabActive || !playing) return;
     let lastUiUpdate = 0;
     const tick = (timestamp: number) => {
       const next = getCurrentTime();
       playheadRef.current = next;
       drawRef.current?.();
-      if (timestamp - lastUiUpdate >= 33) {
+      if (timestamp - lastUiUpdate >= 100) {
         lastUiUpdate = timestamp;
         setCurrentTime(next);
       }
@@ -273,7 +278,7 @@ const GmSoundWaveformPlayer = forwardRef<GmSoundWaveformPlayerHandle, Props>(fun
     return () => {
       if (animationRef.current !== null) window.cancelAnimationFrame(animationRef.current);
     };
-  }, [playing, loop, getCurrentTime, selection]);
+  }, [tabActive, playing, loop, getCurrentTime, selection]);
 
   const commitBuffer = useCallback((next: AudioBuffer, clearSelection = false) => {
     const current = bufferRef.current;
@@ -306,7 +311,7 @@ const GmSoundWaveformPlayer = forwardRef<GmSoundWaveformPlayerHandle, Props>(fun
     setUndoStack(nextUndo);
     setRedoStack(nextRedo);
     setSelection(null);
-    setDirty(previous !== savedSelfRef.current && previous !== originalRef.current);
+    setDirty(previous !== savedSelfRef.current);
     setStatus("실행 취소했습니다.");
     setBufferRevision((value) => value + 1);
   }, [stopSource]);
@@ -325,7 +330,7 @@ const GmSoundWaveformPlayer = forwardRef<GmSoundWaveformPlayerHandle, Props>(fun
     setRedoStack(nextRedo);
     setUndoStack(nextUndo);
     setSelection(null);
-    setDirty(next !== savedSelfRef.current && next !== originalRef.current);
+    setDirty(next !== savedSelfRef.current);
     setStatus("다시 실행했습니다.");
     setBufferRevision((value) => value + 1);
   }, [stopSource]);
@@ -404,10 +409,14 @@ const GmSoundWaveformPlayer = forwardRef<GmSoundWaveformPlayerHandle, Props>(fun
       setBusy(false);
     }
   }, [busy, name, onSaveBuffer]);
-  const { flush: flushAudio } = useAutoSaveResource({
+  const { flush: flushAudio, status: saveStatus } = useAutoSaveResource({
     active: tabActive, enabled: !busy, resourceKey: name,
     revision: bufferRevision, isDirty: dirty, save: saveBuffer
   });
+  useLayoutEffect(() => {
+    onDirtyChange?.(dirty);
+    onStatusChange?.(busy ? "saving" : saveStatus);
+  }, [dirty, busy, saveStatus, onDirtyChange, onStatusChange]);
 
   useImperativeHandle(ref, () => ({
     loadAudioBuffer: (next: AudioBuffer, candidateLoop = false) => {
@@ -482,51 +491,52 @@ const GmSoundWaveformPlayer = forwardRef<GmSoundWaveformPlayerHandle, Props>(fun
         setBusy(false);
       }
     },
+    save: flushAudio,
     stopPlayback
-  }), [name, onSaveBuffer, stopPlayback, stopSource]);
+  }), [name, onSaveBuffer, stopPlayback, stopSource, flushAudio]);
 
   useEffect(() => {
     setCopyName(`${name}_edit`);
   }, [name]);
 
-  useTabEffect(() => {
-    const handleKey = (event: KeyboardEvent) => {
-      if (hasEditingFocus(event)) return;
-      const target = event.target as HTMLElement | null;
-      if (target?.closest("input, textarea, select, [contenteditable='true']")) return;
-      if (event.code === "Space") {
-        event.preventDefault();
-        if (playing) pausePlayback();
-        else void startPlayback();
-        return;
-      }
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z") {
-        event.preventDefault();
-        if (event.shiftKey) redo();
-        else undo();
-        return;
-      }
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "y") {
-        event.preventDefault();
-        redo();
-        return;
-      }
-    };
-    window.addEventListener("keydown", handleKey);
-    return () => window.removeEventListener("keydown", handleKey);
-  }, [pausePlayback, playing, redo, startPlayback, undo]);
+  usePaneKeys({ isActive: tabActive, isFocused, hostMode }, event => {
+    if (event.code === "Space") {
+      event.preventDefault();
+      if (event.repeat) return;
+      if (playing) pausePlayback();
+      else void startPlayback();
+      return;
+    }
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z") {
+      event.preventDefault();
+      if (event.shiftKey) redo();
+      else undo();
+      return;
+    }
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "y") {
+      event.preventDefault();
+      redo();
+      return;
+    }
+  });
+
+  const waveformCacheRef = useRef<{
+    canvas: HTMLCanvasElement;
+    buffer: AudioBuffer;
+    bufferRevision: number;
+    pixelWidth: number;
+    pixelHeight: number;
+    dpr: number;
+    selectionKey: string;
+  } | null>(null);
 
   const drawWaveform = useCallback(() => {
     const canvas = canvasRef.current;
-    const viewport = canvasViewportRef.current;
     const buffer = bufferRef.current;
-    if (!canvas || !viewport || !buffer) return;
-
-    const rect = viewport.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return;
-    const cssWidth = Math.max(1, rect.width * zoom);
-    const cssHeight = Math.max(1, rect.height);
-    const dpr = window.devicePixelRatio || 1;
+    const { width, height, dpr } = sizeRef.current;
+    if (!canvas || !buffer || !width || !height) return;
+    const cssWidth = Math.max(1, width * zoom);
+    const cssHeight = Math.max(1, height);
     const pixelWidth = Math.max(1, Math.round(cssWidth * dpr));
     const pixelHeight = Math.max(1, Math.round(cssHeight * dpr));
     if (canvas.width !== pixelWidth) canvas.width = pixelWidth;
@@ -536,68 +546,94 @@ const GmSoundWaveformPlayer = forwardRef<GmSoundWaveformPlayerHandle, Props>(fun
 
     const context = canvas.getContext("2d");
     if (!context) return;
+
+    const selectionKey = selection ? `${selection.start}:${selection.end}` : "";
+    let cached = waveformCacheRef.current;
+    if (
+      !cached ||
+      cached.buffer !== buffer ||
+      cached.bufferRevision !== bufferRevision ||
+      cached.pixelWidth !== pixelWidth ||
+      cached.pixelHeight !== pixelHeight ||
+      cached.dpr !== dpr ||
+      cached.selectionKey !== selectionKey
+    ) {
+      const offscreen = cached?.canvas ?? document.createElement("canvas");
+      if (offscreen.width !== pixelWidth) offscreen.width = pixelWidth;
+      if (offscreen.height !== pixelHeight) offscreen.height = pixelHeight;
+      const offCtx = offscreen.getContext("2d");
+      if (offCtx) {
+        offCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        offCtx.clearRect(0, 0, cssWidth, cssHeight);
+        offCtx.fillStyle = "#161616";
+        offCtx.fillRect(0, 0, cssWidth, cssHeight);
+
+        offCtx.strokeStyle = "#303030";
+        offCtx.lineWidth = 1;
+        for (let index = 1; index < 8; index += 1) {
+          const y = (cssHeight / 8) * index;
+          offCtx.beginPath();
+          offCtx.moveTo(0, y);
+          offCtx.lineTo(cssWidth, y);
+          offCtx.stroke();
+        }
+
+        if (selection) {
+          const duration = buffer.duration || 1;
+          const startX = (selection.start / duration) * cssWidth;
+          const endX = (selection.end / duration) * cssWidth;
+          offCtx.fillStyle = "rgba(92, 214, 141, 0.22)";
+          offCtx.fillRect(startX, 0, Math.max(1, endX - startX), cssHeight);
+          offCtx.strokeStyle = "rgba(92, 214, 141, 0.85)";
+          offCtx.beginPath();
+          offCtx.moveTo(startX, 0);
+          offCtx.lineTo(startX, cssHeight);
+          offCtx.moveTo(endX, 0);
+          offCtx.lineTo(endX, cssHeight);
+          offCtx.stroke();
+        }
+
+        const channelCount = buffer.numberOfChannels;
+        const channelHeight = cssHeight / Math.max(1, channelCount);
+        const cols = Math.max(1, Math.ceil(cssWidth));
+        const peaks = new Float32Array(cols);
+        const channels = getCachedChannelData(buffer);
+        for (let channel = 0; channel < channelCount; channel += 1) {
+          const data = channels[channel];
+          const baseY = channelHeight * channel + channelHeight / 2;
+          for (let x = 0; x < cols; x += 1) {
+            const start = Math.floor((x / cssWidth) * buffer.length);
+            const end = Math.min(data.length, Math.max(start + 1, Math.floor(((x + 1) / cssWidth) * buffer.length)));
+            let peak = 0;
+            // Sample stride keeps multi-minute audio rendering smooth without altering peak envelope perceptibly.
+            const step = Math.max(1, Math.floor((end - start) / 256));
+            for (let index = start; index < end; index += step) {
+              const abs = Math.abs(data[index]);
+              if (abs > peak) peak = abs;
+            }
+            peaks[x] = peak;
+          }
+          offCtx.beginPath();
+          for (let x = 0; x < cols; x += 1) {
+            const y = baseY - peaks[x] * channelHeight * 0.48;
+            if (x === 0) offCtx.moveTo(x, y);
+            else offCtx.lineTo(x, y);
+          }
+          for (let x = cols - 1; x >= 0; x -= 1) {
+            offCtx.lineTo(x, baseY + peaks[x] * channelHeight * 0.48);
+          }
+          offCtx.closePath();
+          offCtx.fillStyle = "rgba(105,201,138,0.82)";
+          offCtx.fill();
+        }
+        cached = { canvas: offscreen, buffer, bufferRevision, pixelWidth, pixelHeight, dpr, selectionKey };
+        waveformCacheRef.current = cached;
+      }
+    }
+
     context.setTransform(dpr, 0, 0, dpr, 0, 0);
-    context.clearRect(0, 0, cssWidth, cssHeight);
-    context.fillStyle = "#161616";
-    context.fillRect(0, 0, cssWidth, cssHeight);
-
-    context.strokeStyle = "#303030";
-    context.lineWidth = 1;
-    for (let index = 1; index < 8; index += 1) {
-      const y = (cssHeight / 8) * index;
-      context.beginPath();
-      context.moveTo(0, y);
-      context.lineTo(cssWidth, y);
-      context.stroke();
-    }
-
-    if (selection) {
-      const duration = buffer.duration || 1;
-      const startX = (selection.start / duration) * cssWidth;
-      const endX = (selection.end / duration) * cssWidth;
-      context.fillStyle = "rgba(92, 214, 141, 0.22)";
-      context.fillRect(startX, 0, Math.max(1, endX - startX), cssHeight);
-      context.strokeStyle = "rgba(92, 214, 141, 0.85)";
-      context.beginPath();
-      context.moveTo(startX, 0);
-      context.lineTo(startX, cssHeight);
-      context.moveTo(endX, 0);
-      context.lineTo(endX, cssHeight);
-      context.stroke();
-    }
-
-    const channelCount = buffer.numberOfChannels;
-    const channelHeight = cssHeight / Math.max(1, channelCount);
-    context.strokeStyle = "#69C98A";
-    context.lineWidth = 1;
-    const channels = getCachedChannelData(buffer);
-    for (let channel = 0; channel < channelCount; channel += 1) {
-      const data = channels[channel];
-      const baseY = channelHeight * channel + channelHeight / 2;
-      context.beginPath();
-      for (let x = 0; x < cssWidth; x += 1) {
-        const start = Math.floor((x / cssWidth) * buffer.length);
-        const end = Math.max(start + 1, Math.floor(((x + 1) / cssWidth) * buffer.length));
-        let peak = 0;
-        for (let index = start; index < Math.min(end, data.length); index += 1) {
-          peak = Math.max(peak, Math.abs(data[index]));
-        }
-        const y = baseY - peak * channelHeight * 0.48;
-        if (x === 0) context.moveTo(x, y);
-        else context.lineTo(x, y);
-      }
-      for (let x = Math.ceil(cssWidth) - 1; x >= 0; x -= 1) {
-        const start = Math.floor((x / cssWidth) * buffer.length);
-        const end = Math.max(start + 1, Math.floor(((x + 1) / cssWidth) * buffer.length));
-        let peak = 0;
-        for (let index = start; index < Math.min(end, data.length); index += 1) {
-          peak = Math.max(peak, Math.abs(data[index]));
-        }
-        context.lineTo(x, baseY + peak * channelHeight * 0.48);
-      }
-      context.closePath();
-      context.fillStyle = "rgba(105,201,138,0.82)";
-      context.fill();
+    if (cached) {
+      context.drawImage(cached.canvas, 0, 0, cssWidth, cssHeight);
     }
 
     const duration = buffer.duration || 1;
@@ -615,40 +651,15 @@ const GmSoundWaveformPlayer = forwardRef<GmSoundWaveformPlayerHandle, Props>(fun
     context.lineTo(headX, 7);
     context.closePath();
     context.fill();
-  }, [zoom, selection, audioBuffer, bufferRevision]);
+  }, [zoom, selection, audioBuffer, bufferRevision, sizeRef]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     drawRef.current = drawWaveform;
-  }, [drawWaveform]);
+    if (tabActive && viewport) drawWaveform();
+  }, [drawWaveform, viewport, size, tabActive, currentTime]);
 
-  useTabEffect(() => {
-    const canvas = canvasRef.current;
-    const viewport = canvasViewportRef.current;
-    if (!canvas || !viewport) return;
-
-    const observer = new ResizeObserver(() => {
-      const rect = viewport.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) return;
-      const cssWidth = Math.max(1, rect.width * zoom);
-      const cssHeight = Math.max(1, rect.height);
-      const dpr = window.devicePixelRatio || 1;
-      const pixelWidth = Math.max(1, Math.round(cssWidth * dpr));
-      const pixelHeight = Math.max(1, Math.round(cssHeight * dpr));
-      if (canvas.width !== pixelWidth) canvas.width = pixelWidth;
-      if (canvas.height !== pixelHeight) canvas.height = pixelHeight;
-      if (canvas.style.width !== `${cssWidth}px`) canvas.style.width = `${cssWidth}px`;
-      if (canvas.style.height !== `${cssHeight}px`) canvas.style.height = `${cssHeight}px`;
-      drawWaveform();
-    });
-
-    observer.observe(viewport);
-    drawWaveform();
-    return () => observer.disconnect();
-  }, [drawWaveform, zoom]);
-
-  useTabEffect(() => {
-    const viewport = canvasViewportRef.current;
-    if (!viewport) return;
+  useLayoutEffect(() => {
+    if (!tabActive || !(viewport instanceof HTMLElement)) return;
     const handleWheel = (event: WheelEvent) => {
       if (!event.ctrlKey) return;
       event.preventDefault();
@@ -656,7 +667,7 @@ const GmSoundWaveformPlayer = forwardRef<GmSoundWaveformPlayerHandle, Props>(fun
     };
     viewport.addEventListener("wheel", handleWheel, { passive: false });
     return () => viewport.removeEventListener("wheel", handleWheel);
-  }, []);
+  }, [tabActive, viewport]);
 
   const timeAtClientX = useCallback((clientX: number) => {
     const canvas = canvasRef.current;
@@ -692,7 +703,7 @@ const GmSoundWaveformPlayer = forwardRef<GmSoundWaveformPlayerHandle, Props>(fun
     <div className="flex h-full w-full min-h-0 min-w-0 flex-col overflow-hidden">
       <div
         ref={wrapRef}
-        className={`relative w-full min-w-0 min-h-[220px] flex-1 overflow-hidden border-b border-[#141414] ${draggingFile ? "ring-1 ring-inset ring-[#5CD68D]" : ""}`}
+        className={`relative w-full min-w-0 min-h-0 flex-1 overflow-hidden border-b border-[#141414] ${draggingFile ? "ring-1 ring-inset ring-[#5CD68D]" : ""}`}
         onDragEnter={(event) => { event.preventDefault(); setDraggingFile(true); }}
         onDragOver={(event) => { event.preventDefault(); event.dataTransfer.dropEffect = "copy"; setDraggingFile(true); }}
         onDragLeave={(event) => {
@@ -702,8 +713,6 @@ const GmSoundWaveformPlayer = forwardRef<GmSoundWaveformPlayerHandle, Props>(fun
         onDrop={(event) => {
           event.preventDefault();
           setDraggingFile(false);
-          const file = event.dataTransfer.files?.[0];
-          if (file) void onUploadFile(file).catch((caught) => setError(caught instanceof Error ? caught.message : "오디오를 교체하지 못했습니다."));
         }}
       >
         {!isAudioAvailable ? (
@@ -725,12 +734,12 @@ const GmSoundWaveformPlayer = forwardRef<GmSoundWaveformPlayerHandle, Props>(fun
           <div className="absolute inset-0 grid place-items-center text-xs text-[#FF9C9C]">{error}</div>
         ) : (
           <div
-            ref={canvasViewportRef}
+            ref={setNode}
             className="absolute inset-0 w-full min-w-0 overflow-x-auto overflow-y-hidden"
           >
             <canvas
               ref={canvasRef}
-              className="h-full cursor-crosshair"
+              className="block h-full cursor-crosshair touch-none"
               onPointerDown={(event) => {
                 event.currentTarget.setPointerCapture(event.pointerId);
                 const time = timeAtClientX(event.clientX);
@@ -768,7 +777,7 @@ const GmSoundWaveformPlayer = forwardRef<GmSoundWaveformPlayerHandle, Props>(fun
         )}
       </div>
 
-      <div className="flex h-12 shrink-0 items-center gap-2 border-t border-[#141414] bg-[#252525] px-3">
+      <div className="sound-transport flex h-12 shrink-0 items-center gap-2 border-t border-[#141414] bg-[#252525] px-3">
         <button type="button" disabled={!isAudioAvailable || loading || busy} onClick={() => playing ? pausePlayback() : void startPlayback()} className="grid h-8 w-8 place-items-center rounded-[3px] border border-[#424242] bg-[#333333] hover:bg-[#3D3D3D] disabled:opacity-50" title={playing ? "일시정지" : "재생"}>
           {playing ? <Pause size={14} /> : <Play size={14} />}
         </button>
@@ -796,7 +805,7 @@ const GmSoundWaveformPlayer = forwardRef<GmSoundWaveformPlayerHandle, Props>(fun
         </div>
       </div>
 
-      <div className="relative flex min-h-[74px] shrink-0 flex-wrap items-center gap-1 border-t border-[#141414] bg-[#222222] px-3 py-2">
+      <div className="sound-tools relative flex min-h-[74px] shrink-0 flex-wrap items-center gap-1 border-t border-[#141414] bg-[#222222] px-3 py-2">
         {busy && <span className="absolute right-3 top-2 text-[9px] text-[#A9DDBC]">처리 중...</span>}
         <div className="flex items-center gap-1">
           <button type="button" disabled={!isAudioAvailable || busy} onClick={() => applySyncEdit((buffer) => autoTrimSilence(buffer), true)} className="edit-tool" title="앞뒤 무음을 제거합니다."><Eraser size={12} />Auto-Trim</button>

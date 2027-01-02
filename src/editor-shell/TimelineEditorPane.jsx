@@ -3,7 +3,8 @@ import { useAutoSaveResource } from "../utils/useAutoSaveResource";
 import { checkGmlAutoSave } from "../utils/gmlAutoSave";
 import { useStableHandlers } from "../utils/useStableHandlers";
 import { memo, useMemo, useCallback, useEffect, useRef, useState } from "react";
-import { AlertTriangle, Clock3, Copy, FileCode2, GripVertical, PictureInPicture2, Plus, Trash2, WandSparkles } from "lucide-react";
+import { AlertTriangle, Clock3, Copy, FileCode2, GripVertical, Plus, Trash2, WandSparkles } from "lucide-react";
+import OpenFloatingButton from "./OpenFloatingButton";
 import CodeSaveControl from "../components/CodeSaveControl";
 import PanelResizeHandle from "../components/PanelResizeHandle";
 import GmTimelineAiPanel from "../components/GmTimelineAiPanel";
@@ -853,8 +854,8 @@ export default function TimelineEditorPane(props) {
                 <h2 className="truncate text-[13px] font-bold text-[#EFEFEF]">{selectedName || "타임라인"}</h2>
                 <p className="truncate text-[10px] text-[#9E9E9E]">{selected?.folderPath || "(루트)"}</p>
               </div>
+              <OpenPaneButton pane={props} type="timeline" subTarget={selectedMoment?.toString()} flush={flushTimeline}/>
             </header>
-            <OpenPaneButton pane={props} type="timeline" subTarget={selectedMoment?.toString()} flush={flushTimeline}/>
             <div className="min-h-0 flex-1 overflow-y-auto">
               {detailLoading ? (
                 <div className="grid h-32 place-items-center text-[11px] text-[#9E9E9E]">타임라인 불러오는 중...</div>
@@ -942,15 +943,8 @@ export default function TimelineEditorPane(props) {
                       </span>
                     )}
                   </div>
-                  <button
-                    type="button"
-                    disabled={selectedMoment === null}
-                    onClick={() => { void floatMoment(selectedMoment); }}
-                    className="secondary-button ml-auto !h-8 !min-h-8 !px-2 text-[10px]"
-                    title="타임라인 모멘트 코드를 플로팅 창으로 띄우기"
-                  >
-                    <PictureInPicture2 size={13} /> 플로팅
-                  </button>
+                  <OpenFloatingButton codeOnly className="ml-auto" disabled={selectedMoment === null}
+                    title="타임라인 모멘트 코드를 플로팅 창으로 띄우기" onClick={() => floatMoment(selectedMoment)}/>
                   <CodeSaveControl
                     autoSave={codeEditorSettings.autoSave}
                     autoSaveIntervalSec={codeEditorSettings.autoSaveIntervalSec}

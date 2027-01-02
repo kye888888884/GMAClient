@@ -1,0 +1,148 @@
+import assert from "node:assert/strict";
+
+export async function checkEditorTabs({ gma, studio, origin, open, edit, read }) {
+  const source = read();
+  const shell = studio.locator(".resource-shell");
+  const tab = name => shell.getByRole("tab").filter({ hasText: name });
+  const selected = name => shell.getByRole("tab", { selected: true }).filter({ hasText: name }).waitFor();
+  const order = () => shell.getByRole("tab").evaluateAll(nodes =>
+    nodes.map(node => node.querySelector("span").textContent));
+  const active = shell.getByRole("tabpanel");
+  const script = active.locator(".cm-content");
+  const menuItem = name => shell.getByRole("menuitem", { name, exact: true });
+  const choose = async (name, action) => {
+    await tab(name).click({ button: "right" });
+    await menuItem(action).click();
+  };
+  const guard = shell.getByRole("dialog", { name: "변경사항 저장" });
+  const picker = shell.getByRole("button", { name: "열린 탭 검색" });
+  const input = shell.getByRole("combobox", { name: "열린 탭 검색" });
+  const focus = locator => locator.evaluate(node => node === document.activeElement);
+
+  await gma.getByRole("button", { name: "플로팅 창으로 열기", exact: true }).click();
+  const local = gma.locator(".resource-shell");
+  await local.locator(".cm-content").waitFor();
+  await local.getByRole("tab").press("Shift+F10");
+  assert.ok(await local.getByRole("menuitem", { name: "다른 탭 닫기" }).isDisabled());
+  await gma.keyboard.press("Escape");
+  await local.getByRole("menu").waitFor({ state: "detached" });
+  assert.ok(await focus(local.getByRole("tab")));
+  await local.getByRole("button", { name: "열린 탭 검색" }).click();
+  await local.getByRole("combobox", { name: "열린 탭 검색" }).fill("스크립트");
+  await local.getByRole("option", { name: /scrShell/ }).click();
+  await local.getByTitle("전체 닫기", { exact: true }).click();
+  await local.waitFor({ state: "detached" });
+  console.log("GMA single-tab menu, Escape focus return and Korean picker PASS");
+
+  await studio.addInitScript(() => localStorage.setItem("gm_code_editor_settings", JSON.stringify({ autoSave: false })));
+  await studio.goto(origin + "/avoidance/");
+  await studio.locator(".shared-toolbar").waitFor();
+  await open("font", "fntShell");
+  await active.locator("textarea").first().waitFor();
+  await open("path", "pthShell");
+  await active.locator(".path-pane").waitFor();
+  await open("script", "scrShell");
+  await script.filter({ hasText: "return 1" }).waitFor();
+  await edit(studio, "draft before reorder");
+  const original = await script.elementHandle();
+  await tab("scrShell").dragTo(tab("fntShell"), { targetPosition: { x: 24, y: 12 } });
+  assert.deepEqual(await order(), ["scrShell", "fntShell", "pthShell"]);
+  assert.ok(await script.evaluate((node, original) => node === original, original));
+  await tab("scrShell").press("Shift+ArrowRight");
+  assert.deepEqual(await order(), ["fntShell", "scrShell", "pthShell"]);
+  assert.ok(await focus(tab("scrShell")));
+  assert.equal(await script.textContent(), "draft before reorder");
+  assert.equal(read(), source);
+  await script.click();
+  await studio.keyboard.press("Control+z");
+  await script.filter({ hasText: "return 1" }).waitFor();
+  await tab("scrShell").press("Home");
+  assert.ok(await focus(tab("fntShell")));
+  await studio.keyboard.press("End");
+  assert.ok(await focus(tab("pthShell")));
+  await studio.keyboard.press("Space");
+  await selected("pthShell");
+  await tab("pthShell").press("Shift+F10");
+  await menuItem("왼쪽으로 이동").click();
+  assert.deepEqual(await order(), ["fntShell", "pthShell", "scrShell"]);
+  await studio.reload();
+  await selected("pthShell");
+  assert.deepEqual(await order(), ["fntShell", "pthShell", "scrShell"]);
+  assert.equal(await shell.locator('[role="tabpanel"]').count(), 1);
+  console.log("Studio drag reorder, keyboard move, Undo, manual activation, context move and lazy restoration PASS");
+
+  await picker.click();
+  await input.fill("없는탭");
+  await shell.getByText("일치하는 탭이 없습니다.").waitFor();
+  await input.fill("SHELL");
+  await input.press("ArrowUp");
+  await input.press("Enter");
+  await selected("scrShell");
+  await script.filter({ hasText: "return 1" }).waitFor();
+  const draft = source.replace("return 1", "return 901");
+  await edit(studio, draft);
+  await choose("fntShell", "오른쪽 탭 닫기");
+  await guard.getByText("scrShell", { exact: true }).waitFor();
+  await guard.getByText("취소", { exact: true }).click();
+  assert.equal(await script.textContent(), draft);
+  assert.equal((await order()).length, 3);
+
+  const endpoint = "**/local/scripts/save";
+  await studio.route(endpoint, route => route.fulfill({ status: 409, json: { error: "save rejected" } }));
+  await picker.click();
+  await input.fill("font");
+  await input.press("Enter");
+  await shell.getByRole("alert").waitFor();
+  await selected("scrShell");
+  await choose("pthShell", "다른 탭 닫기");
+  await guard.getByText("저장 후 닫기").click();
+  await guard.waitFor({ state: "detached" });
+  assert.equal(await script.textContent(), draft);
+  assert.equal(read(), source);
+  assert.equal((await order()).length, 3);
+  await studio.unroute(endpoint);
+  await choose("pthShell", "오른쪽 탭 닫기");
+  await guard.getByText("저장 후 닫기").click();
+  await selected("pthShell");
+  assert.equal(read(), draft);
+  assert.deepEqual(await order(), ["fntShell", "pthShell"]);
+  await open("script", "scrShell");
+  await script.filter({ hasText: "return 901" }).waitFor();
+  await edit(studio, "discard this edit");
+  await choose("fntShell", "다른 탭 닫기");
+  await guard.getByText("저장 안 함").click();
+  await selected("fntShell");
+  assert.deepEqual(await order(), ["fntShell"]);
+  assert.equal(read(), draft);
+  console.log("Search, rejected navigation, scoped close, cancel, failed save, retry and discard PASS");
+
+  await studio.setViewportSize({ width: 640, height: 520 });
+  for (const [type, name] of [["animcurve", "acShell"], ["path", "pthShell"], ["sound", "sndShell"],
+    ["timeline", "tlShell"], ["script", "scrShell"]]) {
+    await open(type, name);
+    await selected(name);
+  }
+  await script.filter({ hasText: "return 901" }).waitFor();
+  const bar = shell.getByRole("tablist");
+  assert.ok(await bar.evaluate(node => node.scrollWidth > node.clientWidth));
+  await picker.click();
+  const bounds = await shell.getByRole("dialog", { name: "열린 탭 검색" }).boundingBox();
+  assert.ok(bounds.x >= 0 && bounds.y >= 0 && bounds.x + bounds.width <= 640 && bounds.y + bounds.height <= 520);
+  await input.fill("폰트");
+  await input.press("Enter");
+  await selected("fntShell");
+  await studio.waitForFunction(() => document.querySelector('.resource-shell [role="tablist"]').scrollLeft === 0);
+  await tab("fntShell").press("End");
+  await studio.keyboard.press("Space");
+  await selected("scrShell");
+  await edit(studio, "keep this tab");
+  await choose("scrShell", "다른 탭 닫기");
+  assert.deepEqual(await order(), ["scrShell"]);
+  assert.equal(await guard.count(), 0);
+  assert.equal(await script.textContent(), "keep this tab");
+  assert.equal(read(), draft);
+  await shell.getByTitle("전체 닫기", { exact: true }).click();
+  await guard.getByText("저장 안 함").click();
+  await shell.waitFor({ state: "detached" });
+  console.log("Narrow overflow picker, active tab reveal and preservation of an excluded draft PASS");
+}

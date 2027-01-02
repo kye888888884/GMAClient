@@ -123,7 +123,7 @@ const server = spawn(process.execPath, ["localServer.js"], {
   env: {
     ...process.env,
     PORT: String(port),
-    GM_PROJECT_PATH: tempRoot
+    GM_PROJECT_DIR: "", GMA_DATA_DIR: path.join(tempRoot, ".test-data"), GM_PROJECT_PATH: tempRoot
   },
   stdio: ["ignore", "pipe", "pipe"]
 });

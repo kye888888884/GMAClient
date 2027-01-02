@@ -1,10 +1,8 @@
-import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { selectedProject } from "./selectedProject.mjs";
 import { GmCliBridge } from "../project/gmCliBridge.js";
 
-const scriptsDirectory = path.dirname(fileURLToPath(import.meta.url));
-const projectRoot = path.resolve(scriptsDirectory, "../..");
-const bridge = new GmCliBridge(projectRoot);
+const { rootPath, yypPath } = selectedProject();
+const bridge = new GmCliBridge(rootPath, yypPath);
 const status = await bridge.status();
 
 console.log(JSON.stringify({

@@ -2,11 +2,15 @@ import type { MusicClip } from '../gml/audio.ts'
 import type { GmlProject } from '../types/gml.ts'
 import type { GmlInput, SoundEvent } from '../gml/runtime.ts'
 import type { Diagnostic } from '../gml/values.ts'
+import type { SaveEntry } from '../gml/virtualData.ts'
 
 export interface RoomTempo { room: string; bpm: number; beatOffsetSec: number }
-export interface PreviewCode { roomTempos?: RoomTempo[]; project: GmlProject; seed: number; bpm: number; offset?: number; musicDuration?: number }
+export interface PreviewCode {
+  studioTimelines?: {room:string;durationSec:number}[]
+  roomTempos?: RoomTempo[]; project: GmlProject; seed: number; bpm: number; offset?: number; musicDuration?: number
+}
 /** A normalized project bypasses the template archive and ZIP decoding entirely. */
-export type PreviewBase = ArrayBuffer | { bytes: ArrayBuffer; soundLengths: number[] } | { pack: import('../gml/resources.ts').GmlPack }
+export type PreviewBase = ArrayBuffer | { bytes: ArrayBuffer; soundLengths: number[] } | { pack: import('../gml/resources.ts').GmlPack; saves?: SaveEntry[] }
 export interface LiveEdit {
   // A full workspace revision can change the active and cached room pages.
   rooms?: { first: import('../gml/resources.ts').RoomPage; tilesets: Record<string,import('../gml/resources.ts').TileSource> }
@@ -25,6 +29,8 @@ export interface PreviewRequest {
   load?: PreviewCode
   revision?: number
   hot?: boolean
+  /** Re-evaluate the displayed Studio tick, without advancing the clock. */
+  pausedEdit?: boolean
   seek?: boolean
   input: GmlInput
   stopOnDeath: boolean
@@ -36,6 +42,7 @@ export interface GmlStatus {
   output?: { width:number; height:number }
   music?: MusicClip[]
   roomStartFrame?: number
+  gameSpeed?: number
   phase: 'starting' | 'seeking' | 'ready' | 'error'
   frame: number
   room: string
@@ -63,6 +70,6 @@ export type WorkerReply = PreviewReply | { kind: 'contextLost' } | { kind: 'disp
   | { kind:'requestAsset'; ticket:number; query:AssetQuery }
 export type PreviewReply =
   | { id: number; kind: 'music'; clip: MusicClip }
-  | { id: number; kind: 'frame'; state: GmlStatus; bitmap?: ImageBitmap; sounds: SoundEvent[] }
+  | { id: number; kind: 'frame'; state: GmlStatus; bitmap?: ImageBitmap; sounds: SoundEvent[]; saves?: SaveEntry[] }
   | { id: number; kind: 'progress'; frame: number; progress: number }
   | { id: number; kind: 'error'; problem: Diagnostic }

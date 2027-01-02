@@ -19,18 +19,18 @@ const eventIconMap: Record<number, {
   color: string;
   label: string;
 }> = {
-  0: { Icon: Lightbulb, color: "#75D69C", label: "Create" },
-  1: { Icon: Bomb, color: "#F28B82", label: "Destroy" },
-  2: { Icon: AlarmClock, color: "#EBCB6A", label: "Alarm" },
-  3: { Icon: Footprints, color: "#75B7E8", label: "Step" },
-  4: { Icon: Crosshair, color: "#F2A36B", label: "Collision" },
-  5: { Icon: Keyboard, color: "#B89AF0", label: "Key Down" },
-  6: { Icon: MousePointer2, color: "#63CFC1", label: "Mouse" },
-  7: { Icon: Puzzle, color: "#AEB9C7", label: "Other" },
-  8: { Icon: Paintbrush, color: "#E58CC7", label: "Draw" },
-  9: { Icon: Keyboard, color: "#B89AF0", label: "Key Press" },
-  10: { Icon: Keyboard, color: "#B89AF0", label: "Key Release" },
-  12: { Icon: Broom, color: "#72D6C3", label: "Clean Up" }
+  0: { Icon: Lightbulb, color: "var(--ui-accent, #75D69C)", label: "Create" },
+  1: { Icon: Bomb, color: "var(--ui-error, #F28B82)", label: "Destroy" },
+  2: { Icon: AlarmClock, color: "var(--ui-warning, #EBCB6A)", label: "Alarm" },
+  3: { Icon: Footprints, color: "var(--ui-info, #75B7E8)", label: "Step" },
+  4: { Icon: Crosshair, color: "var(--ui-number, #F2A36B)", label: "Collision" },
+  5: { Icon: Keyboard, color: "var(--ui-meta, #B89AF0)", label: "Key Down" },
+  6: { Icon: MousePointer2, color: "var(--ui-accent, #63CFC1)", label: "Mouse" },
+  7: { Icon: Puzzle, color: "var(--ui-muted, #AEB9C7)", label: "Other" },
+  8: { Icon: Paintbrush, color: "var(--ui-meta, #E58CC7)", label: "Draw" },
+  9: { Icon: Keyboard, color: "var(--ui-meta, #B89AF0)", label: "Key Press" },
+  10: { Icon: Keyboard, color: "var(--ui-meta, #B89AF0)", label: "Key Release" },
+  12: { Icon: Broom, color: "var(--ui-accent, #72D6C3)", label: "Clean Up" }
 };
 
 export function getGmObjectEventMeta(eventType: number) {

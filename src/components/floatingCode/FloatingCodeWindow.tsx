@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
 import {
   Braces,
@@ -8,18 +8,22 @@ import {
   Minimize2,
   Minus,
   Puzzle,
-  Save,
   Square,
   X
 } from "lucide-react";
+import CodeSaveControl from "../CodeSaveControl";
 import GmObjectEventIcon from "../GmObjectEventIcon";
-import { GmGmlEditor } from "../GmGmlEditor";
-import { GmGlslEditor } from "../GmGlslEditor";
 import { useCodeEditorSettings } from "../../utils/codeEditorSettings";
 import { useAutoSaveResource } from "../../utils/useAutoSaveResource";
+import { checkGmlAutoSave } from "../../utils/gmlAutoSave";
+import { checkExtensionAutoSave } from "../../utils/extensionAutoSave";
+import { analyzeTimelineOrder } from "../../utils/timelineAnalyzer";
+import { GmShaderPreviewEngine, shaderSaveIssue } from "../../utils/gmShaderPreview";
+import { useAgentChanges } from "../../utils/agentChanges";
 import { loadProjectSymbols } from "../../utils/gmlProjectSymbolsStore";
 import {
   closeFloatingCodeWindow,
+  WINDOW_RESIZE_HANDLES,
   fitFloatingCodeWindow,
   focusFloatingCodeWindow,
   getFloatingCodeTitle,
@@ -31,16 +35,8 @@ import {
   type FloatingWindowRect
 } from "./floatingCodeStore";
 
-const WINDOW_RESIZE_HANDLES: Array<[string, string]> = [
-  ["n", "inset-x-3 top-0 h-1.5 cursor-ns-resize"],
-  ["s", "inset-x-3 bottom-0 h-1.5 cursor-ns-resize"],
-  ["w", "inset-y-3 left-0 w-1.5 cursor-ew-resize"],
-  ["e", "inset-y-3 right-0 w-1.5 cursor-ew-resize"],
-  ["nw", "left-0 top-0 h-3 w-3 cursor-nwse-resize"],
-  ["ne", "right-0 top-0 h-3 w-3 cursor-nesw-resize"],
-  ["sw", "bottom-0 left-0 h-3 w-3 cursor-nesw-resize"],
-  ["se", "bottom-0 right-0 grid h-4 w-4 place-items-center cursor-nwse-resize"]
-];
+const GmGmlEditor = lazy(() => import("../GmGmlEditor").then(module => ({ default: module.GmGmlEditor })));
+const GmGlslEditor = lazy(() => import("../GmGlslEditor").then(module => ({ default: module.GmGlslEditor })));
 
 function targetFileInfo(target: FloatingCodeTarget): { fileName: string; relativePath: string; scriptName?: string } {
   switch (target.kind) {
@@ -135,6 +131,13 @@ export default function FloatingCodeWindow({ state }: FloatingCodeWindowProps) {
   const [code, setCode] = useState("");
   const [originalCode, setOriginalCode] = useState("");
   const [vsh, setVsh] = useState("");
+  const glsl = useRef(true);
+  const compiler = useRef<GmShaderPreviewEngine | null>(null);
+  const timeline = useRef<{ moment: number; code: string }[]>([]);
+  useEffect(() => () => {
+    compiler.current?.destroy();
+    compiler.current = null;
+  }, []);
   const [originalVsh, setOriginalVsh] = useState("");
   const [fsh, setFsh] = useState("");
   const [originalFsh, setOriginalFsh] = useState("");
@@ -206,6 +209,7 @@ export default function FloatingCodeWindow({ state }: FloatingCodeWindowProps) {
         if (!res.ok) throw new Error(data.error || "셰이더 코드를 불러오지 못했습니다.");
         if (!signal.aborted) {
           const nextVsh = data.vsh || "";
+          glsl.current = data.shaderType == null || Number(data.shaderType) === 1;
           const nextFsh = data.fsh || "";
           setVsh(nextVsh);
           setOriginalVsh(nextVsh);
@@ -223,6 +227,7 @@ export default function FloatingCodeWindow({ state }: FloatingCodeWindowProps) {
         if (!match) throw new Error(`모멘트 ${currentTarget.moment}번을 찾을 수 없습니다.`);
         if (!signal.aborted) {
           const text = typeof match.code === "string" ? match.code : "";
+          timeline.current = data.moments;
           setCode(text);
           setOriginalCode(text);
         }
@@ -260,11 +265,27 @@ export default function FloatingCodeWindow({ state }: FloatingCodeWindowProps) {
     }
   }, []);
 
+  const [externalRevision, refresh] = useState(0);
+  useAgentChanges(({ paths }: { paths: string[] }) => {
+    const matches = (file:string) => {
+      switch (target.kind) {
+        case "object-event": return file === `objects/${target.objectName}/${target.fileName}`;
+        case "script": return file === `scripts/${target.scriptName}/${target.scriptName}.gml`;
+        case "shader": return file.startsWith(`shaders/${target.shaderName}/`);
+        case "room-creation": return file === `rooms/${target.roomName}/` +
+          (target.roomKind === "room" ? "RoomCreationCode.gml" : `InstanceCreationCode_${target.instanceName}.gml`);
+        default: return false;
+      }
+    };
+    if (!paths.some(matches)) return;
+    if (dirty || saving) setSaveError("다른 편집기가 이 파일을 변경했습니다. 초안을 유지합니다.");
+    else refresh(n=>n+1);
+  });
   useEffect(() => {
     const controller = new AbortController();
     void loadSource(controller.signal);
     return () => controller.abort();
-  }, [id, revision, loadSource]);
+  }, [id, revision, externalRevision, loadSource]);
 
   const saveSource = useCallback(async () => {
     const currentTarget = targetRef.current;
@@ -316,17 +337,18 @@ export default function FloatingCodeWindow({ state }: FloatingCodeWindowProps) {
         let found = false;
         const nextMoments = existingMoments.map((entry: { moment: number; code?: string }) => {
           if (Number(entry.moment) === currentTarget.moment) {
+            if ((entry.code ?? "") !== originalCode) throw new Error("다른 편집기에서 모멘트를 변경했습니다.");
             found = true;
             return { moment: Number(entry.moment), code: snapshot };
           }
           return { moment: Number(entry.moment), code: typeof entry.code === "string" ? entry.code : "" };
         });
-        if (!found) nextMoments.push({ moment: currentTarget.moment, code: snapshot });
+        if (!found) throw new Error("다른 편집기에서 모멘트를 삭제하거나 번호를 변경했습니다.");
         nextMoments.sort((a: { moment: number }, b: { moment: number }) => a.moment - b.moment);
         const putRes = await fetch(`/local/timelines/${encodeURIComponent(currentTarget.timelineName)}`, {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ moments: nextMoments })
+          body: JSON.stringify({ moments: nextMoments, expectedMoments: existingMoments })
         });
         const putData = await putRes.json();
         if (!putRes.ok) throw new Error(putData.error || "타임라인을 저장하지 못했습니다.");
@@ -373,35 +395,30 @@ export default function FloatingCodeWindow({ state }: FloatingCodeWindowProps) {
   }, [originalCode, originalVsh, originalFsh]);
 
   const revisionKey = isShader ? `${vsh}\0${fsh}` : code;
-  const { flush } = useAutoSaveResource({
+  const { status: saveStatus, flush, blocked } = useAutoSaveResource({
     enabled: codeEditorSettings.autoSave,
     intervalSec: codeEditorSettings.autoSaveIntervalSec,
     active: true,
     resourceKey: `floating:${id}`,
     isDirty: dirty,
     revision: revisionKey,
-    onError: (msg) => setSaveError(msg),
-    save: saveSource,
-    keepaliveSave: () => {
-      const currentTarget = targetRef.current;
-      if (currentTarget.kind === "object-event") {
-        const payload = JSON.stringify({ fileName: currentTarget.fileName, code: latestCodeRef.current, expected: originalCode });
-        navigator.sendBeacon?.(
-          `/local/objects/${encodeURIComponent(currentTarget.objectName)}/event/save`,
-          new Blob([payload], { type: "application/json" })
-        );
-      } else if (currentTarget.kind === "script") {
-        const payload = JSON.stringify({ name: currentTarget.scriptName, code: latestCodeRef.current, expected: originalCode });
-        navigator.sendBeacon?.("/local/scripts/save", new Blob([payload], { type: "application/json" }));
-      } else if (currentTarget.kind === "shader") {
-        const payload = JSON.stringify({
-          name: currentTarget.shaderName,
-          vsh: latestVshRef.current,
-          fsh: latestFshRef.current, expectedVsh: originalVsh, expectedFsh: originalFsh
-        });
-        navigator.sendBeacon?.("/local/shaders/save", new Blob([payload], { type: "application/json" }));
+    checkAutoSave: signal => {
+      if (isShader) {
+        if (!glsl.current) return null;
+        if (!vsh.trim() || !fsh.trim()) return "셰이더 코드가 비어 있습니다.";
+        compiler.current ??= new GmShaderPreviewEngine(document.createElement("canvas"));
+        return shaderSaveIssue(compiler.current.recompile(vsh, fsh));
       }
-    }
+      if (target.kind === "timeline-moment") {
+        const [warning] = analyzeTimelineOrder(timeline.current.map(entry =>
+          Number(entry.moment) === target.moment ? { ...entry, code } : entry));
+        if (warning) return warning.message;
+      }
+      if (target.kind === "extension-file") return checkExtensionAutoSave(fileInfo.relativePath, code, signal);
+      return checkGmlAutoSave(fileInfo.relativePath, code, signal);
+    },
+    onError: (msg) => setSaveError(msg),
+    save: saveSource
   });
 
   const handleClose = async () => {
@@ -497,9 +514,12 @@ export default function FloatingCodeWindow({ state }: FloatingCodeWindowProps) {
   return (
     <section
       data-floating-code-window={id}
+      aria-hidden={state.minimized || undefined}
       onPointerDownCapture={() => focusFloatingCodeWindow(id)}
       style={windowStyle}
-      className={`gm-floating-code-window fixed flex flex-col overflow-hidden rounded-[6px] border bg-[#232323] shadow-2xl ${
+      className={`gm-floating-code-window fixed flex-col overflow-hidden rounded-[6px] border bg-[#232323] shadow-2xl ${
+        state.minimized ? "hidden" : "flex"
+      } ${
         pulsing ? "border-[#5CD68D] ring-2 ring-[#36A364]/60" : "border-[#4E4E4E]"
       }`}
     >
@@ -542,21 +562,19 @@ export default function FloatingCodeWindow({ state }: FloatingCodeWindowProps) {
         )}
 
         <div className="ml-auto flex shrink-0 items-center gap-1">
-          {saveError && (
-            <span className="max-w-[140px] truncate text-[10px] text-[#FF9C9C]" title={saveError}>
-              저장 실패
-            </span>
-          )}
-          <button
-            type="button"
-            disabled={saving || !dirty || loading}
-            onClick={() => { void flush(); }}
-            className="grid h-7 w-7 place-items-center rounded-[3px] text-[#CFCFCF] hover:bg-[#355A44] hover:text-[#DCF7E6] disabled:opacity-35"
-            title="저장 (Ctrl+S)"
-            aria-label="저장"
-          >
-            <Save size={13} />
-          </button>
+          <CodeSaveControl
+            blocked={blocked}
+            compact
+            autoSave={codeEditorSettings.autoSave}
+            autoSaveIntervalSec={codeEditorSettings.autoSaveIntervalSec}
+            dirty={dirty}
+            saving={saving}
+            status={saveStatus}
+            errorMessage={saveError}
+            loading={loading}
+            saveLabel="저장"
+            onSave={() => { void flush("manual"); }}
+          />
           <button
             type="button"
             onClick={() => updateFloatingCodeWindow(id, { minimized: true })}
@@ -605,40 +623,44 @@ export default function FloatingCodeWindow({ state }: FloatingCodeWindowProps) {
             </div>
           </div>
         ) : isShader ? (
-          <GmGlslEditor
-            value={target.stage === "fsh" ? fsh : vsh}
-            stage={target.stage}
-            fileName={target.shaderName}
-            onChange={(nextValue) => {
-              if (target.stage === "fsh") setFsh(nextValue);
-              else setVsh(nextValue);
-            }}
-            onSave={() => { void flush(); }}
-          />
+          <Suspense fallback={null}>
+            <GmGlslEditor
+              value={target.stage === "fsh" ? fsh : vsh}
+              stage={target.stage}
+              fileName={target.shaderName}
+              onChange={(nextValue) => {
+                if (target.stage === "fsh") setFsh(nextValue);
+                else setVsh(nextValue);
+              }}
+              onSave={() => { void flush("manual"); }}
+            />
+          </Suspense>
         ) : (
-          <GmGmlEditor
-            minHeightClassName="min-h-0"
-            loading={loading}
-            value={code}
-            fileName={fileInfo.fileName}
-            relativePath={fileInfo.relativePath}
-            scriptName={fileInfo.scriptName}
-            lintRefreshKey={lintRefreshKey}
-            objectAiContext={
-              target.kind === "object-event"
-                ? {
-                    objectName: target.objectName,
-                    eventFileName: target.fileName,
-                    eventLabel: target.label,
-                    eventType: target.eventType,
-                    eventNum: target.eventNum,
-                    collisionObjectName: target.collisionObjectName || undefined
-                  }
-                : null
-            }
-            onChange={setCode}
-            onSave={() => { void flush(); }}
-          />
+          <Suspense fallback={null}>
+            <GmGmlEditor
+              minHeightClassName="min-h-0"
+              loading={loading}
+              value={code}
+              fileName={fileInfo.fileName}
+              relativePath={fileInfo.relativePath}
+              scriptName={fileInfo.scriptName}
+              lintRefreshKey={lintRefreshKey}
+              objectAiContext={
+                target.kind === "object-event"
+                  ? {
+                      objectName: target.objectName,
+                      eventFileName: target.fileName,
+                      eventLabel: target.label,
+                      eventType: target.eventType,
+                      eventNum: target.eventNum,
+                      collisionObjectName: target.collisionObjectName || undefined
+                    }
+                  : null
+              }
+              onChange={setCode}
+              onSave={() => { void flush("manual"); }}
+            />
+          </Suspense>
         )}
       </div>
 

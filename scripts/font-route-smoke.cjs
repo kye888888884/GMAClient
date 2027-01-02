@@ -5,14 +5,13 @@ const { spawn } = require("node:child_process");
 
 async function main() {
   const clientRoot = path.resolve(__dirname, "..");
-  const projectRoot = path.resolve(clientRoot, "..");
-  const sourceYyp = fs.readdirSync(projectRoot).find((name) => name.endsWith(".yyp"));
-  if (!sourceYyp) throw new Error("Source .yyp project not found");
+  const { selectedProject } = await import("./selectedProject.mjs");
+  const { yypPath: sourceYyp } = selectedProject();
 
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "gm-font-route-smoke-"));
   const tempYyp = path.join(tempRoot, "FontSmoke.yyp");
-  fs.copyFileSync(path.join(projectRoot, sourceYyp), tempYyp);
-  const sourceOrder = path.join(projectRoot, sourceYyp.replace(/\.yyp$/i, ".resource_order"));
+  fs.copyFileSync(sourceYyp, tempYyp);
+  const sourceOrder = sourceYyp.replace(/\.yyp$/i, ".resource_order");
   if (fs.existsSync(sourceOrder)) {
     fs.copyFileSync(sourceOrder, path.join(tempRoot, "FontSmoke.resource_order"));
   }
@@ -21,7 +20,7 @@ async function main() {
     cwd: clientRoot,
     env: {
       ...process.env,
-      GM_PROJECT_PATH: tempYyp,
+      GM_PROJECT_DIR: "", GMA_DATA_DIR: path.join(tempRoot, ".test-data"), GM_PROJECT_PATH: tempYyp,
       PORT: "4999"
     },
     stdio: ["ignore", "pipe", "pipe"]

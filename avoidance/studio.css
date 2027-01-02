@@ -1,5 +1,18 @@
+:root[data-theme] { color-scheme: var(--ui-scheme); }
+:root[data-theme] .death-shortcuts, :root[data-theme] .waveform-loading { background: var(--ui-panel); }
+:root[data-theme] .marker-lane { background: var(--ui-toolbar); }
+:root[data-theme] .overview-window {
+  background: color-mix(in srgb, var(--ui-accent) 12%, transparent);
+  border-color: var(--ui-accent);
+}
+:root[data-theme] ::selection { color: var(--ui-text); background: var(--ui-selection); }
 @media (min-width: 1051px) {
   .gml-mode .topbar .brand small { display: block; color: #aab6cb; }
+}
+
+/* Studio's unlayered font: inherit masks the editor's Tailwind utilities. */
+@scope (.resource-shell, .studio-editor-settings, .studio-event-picker) {
+  button, select, textarea { font: revert-layer; }
 }
 
 /* Central Gemini accepts text, tool calls and images. Keep local BGM private. */
@@ -12,32 +25,37 @@
 .shared-toolbar { gap: 4px; }
 .gm-tree-branch .studio-resource-row { display: flex; align-items: center; min-width: 0; }
 .studio-resource-row .gm-resource { flex: 1; min-width: 0; }
-.studio-resource-row .studio-destination { display: flex; color: #97acc6; }
-.studio-resource-row .gm-resource:hover .studio-destination,
-.studio-resource-row .gm-resource:focus-visible .studio-destination { color: #a2f5d6; }
+.gm-resource-list .gm-folder.selected { background: var(--ui-selection); color: var(--ui-text); }
+.gm-resource-list .studio-name-input { box-sizing: border-box; width: 100%; min-width: 0; padding: 4px 6px; }
+.studio-removal { margin: auto; width: min(360px, 85vw); padding: 20px; border: 1px solid var(--ui-border); border-radius: 9px;
+  background: var(--ui-panel); color: var(--ui-text); box-shadow: 0 16px 64px #0006; font-size: 13px; overflow-wrap: anywhere; }
+.studio-removal::backdrop { background: var(--ui-backdrop); }
+.studio-removal h3, .studio-removal footer, .studio-removal label { display: flex; align-items: center; gap: 8px; }
+.studio-removal h3 { margin: 0 0 16px; }
+.studio-removal p { line-height: 1.6; }
+.studio-removal footer { justify-content: flex-end; margin-top: 20px; }
+.studio-removal button { color: inherit; background: var(--ui-control); border: 1px solid var(--ui-border);
+  padding: 6px 16px; border-radius: 5px; cursor: pointer; }
+.studio-removal button:last-child { background: #b83140; color: white; }
 .studio-resource-row .gm-icon { margin-left: 2px; color: #a5b9ce; }
 .studio-explorer-views { display: flex; gap: 2px; margin: 0 8px 4px; }
 .studio-explorer-views button { display: flex; align-items: center; background: transparent; cursor: pointer; border: 0; flex: 1 1 auto; justify-content: center; gap: 3px; padding: 5px 2px;
   white-space: nowrap; color: #a5b9ce; font-size: 11px; border-radius: 4px; }
 .studio-explorer-views button[aria-pressed=true] { color: #99edcf; background: #23453f; }
 .studio-explorer-menu { position: fixed; z-index: 10030; display: grid; padding: 4px; min-width: 190px;
-  max-height: calc(100dvh - 12px); overflow: auto; background: #182231; border: 1px solid #42516a;
+  max-height: calc(100dvh - 12px); overflow: auto; background: var(--ui-panel); border: 1px solid var(--ui-border);
   border-radius: 6px; box-shadow: 0 8px 22px #0008; }
-.studio-explorer-menu button { display: flex; align-items: center; gap: 8px; font-size: 12px; color: #e2ebf6;
+.studio-explorer-menu button { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--ui-text);
   border: 0; background: transparent; border-radius: 3px; padding: 8px 10px; cursor: pointer; }
-.studio-explorer-menu button:is(:focus, :hover) { background: #30445e; outline: none; }
+.studio-explorer-menu button:is(:focus, :hover) { background: var(--ui-hover); outline: none; }
 .shared-toolbar .project-select { width: auto; flex: 1; justify-content: flex-start; gap: 6px; padding: 0 4px; }
 .shared-toolbar .project-select svg { flex-shrink: 0; }
 .shared-toolbar .project-select span { overflow: hidden; text-overflow: ellipsis; }
 .shared-toolbar [data-state="변경 있음"] { color: #ffce7b; }
 .shared-toolbar [data-state="저장됨"] { color: #73dfbb; opacity: 1; }
-.shared-toolbar summary { list-style: none; cursor: pointer; }
-.shared-menu { position: fixed; top: 42px; left: 10px; z-index: 40; display: grid; padding: 6px;
-  min-width: 165px; gap: 2px; background: #192331; border: 1px solid #36445c; border-radius: 6px; box-shadow: 0 6px 30px #0008; }
-.shared-menu :is(button, a, span), .shared-loading button { display: flex; align-items: center; gap: 8px; text-decoration: none;
+.shared-loading button { display: flex; align-items: center; gap: 8px; text-decoration: none;
   color: #dae1ee; padding: 8px 12px; font-size: 13px; border: 0; border-radius: 3px; background: #212d40; }
-.shared-menu :is(button, a):hover, .shared-loading button:hover { background: #374760; }
-.shared-menu span { color: #84d8c4; background: none; }
+.shared-loading button:hover { background: #374760; }
 .project-hub { --gm-text: #e7eaf0; --gm-panel: #22252c; --gm-toolbar: #191c22; --gm-control: #313741;
   --gm-workspace: #16191f; --gm-control-hover: #404758; --gm-green: #379864; --gm-green-text: #7cdba7;
   --gm-border: #424855; padding: 0; }
@@ -52,7 +70,33 @@
 .project-hub .hub-recent strong { flex: 1; }
 .project-hub .hub-library { color: var(--gm-green-text); margin-inline: 8px; }
 
-.gml-mode .preview-heading .studio-config { margin-right: 6px; flex: none; }
+.gml-mode .preview-heading .studio-gear { padding: 4px 6px; margin-right: 6px; flex: none; }
+.gml-mode .preview-heading .studio-config { margin: 0 6px 0 0; flex: none; }
+.studio-appearance {
+  --gm-border: var(--ui-border);
+  --gm-control: var(--ui-control);
+  --gm-control-hover: var(--ui-hover);
+  --gm-green-text: var(--ui-accent);
+  width: min(760px, 94vw); max-height: 92dvh; overflow: auto; margin: auto; padding: 0;
+  color: var(--ui-text); background: var(--ui-panel); border: 1px solid var(--ui-border);
+  border-radius: 8px; box-shadow: 0 16px 56px #0006; line-height: 1.5;
+}
+.studio-appearance::backdrop { background: var(--ui-backdrop); }
+.studio-appearance form { padding: 20px; }
+.studio-appearance .theme-picker { border-bottom: none; margin-bottom: 0; }
+.studio-appearance footer {
+  position: sticky; bottom: 0; z-index: 1; margin: 16px -20px -20px; padding: 12px 20px;
+  display: flex; align-items: center; gap: 8px; font-size: 12px;
+  background: var(--ui-panel); border-top: 1px solid var(--ui-border);
+}
+.studio-appearance footer span { flex: 1; color: var(--ui-muted); }
+.studio-appearance footer button {
+  border: 1px solid var(--ui-border); background: var(--ui-control); color: inherit;
+  padding: 7px 16px; font-weight: 600; white-space: nowrap; border-radius: 4px;
+}
+.studio-appearance footer button:hover { background: var(--ui-hover); }
+.studio-appearance footer button[type=submit] { background: var(--ui-button); border-color: transparent; color: var(--ui-button-text); }
+.studio-appearance footer button[type=submit]:hover { background: var(--ui-pressed); }
 .gml-mode .canvas-frame .gma-live-screen { width: 100%; height: 100%; min-height: 0; }
 .gml-mode .preview-heading .studio-config + .gm-input-toggle { margin-left: 0; flex: none; }
 .gml-mode .preview-heading > div:first-child { min-width: 0; }

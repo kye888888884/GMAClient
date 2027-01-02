@@ -1,5 +1,6 @@
 import type { GmlPack, GmRoom, RoomPage, SourceFiles, SpriteAsset } from '../gml/resources.ts'
 import { isGmliveScript, unpackRoom } from '../gml/resources.ts'
+import { GmlFault } from '../gml/values.ts'
 import type { GmlRuntime } from '../gml/runtime.ts'
 import type { GmlProject, GmlShader } from '../types/gml.ts'
 import type { PreviewRenderer } from '../render/renderer.ts'
@@ -10,6 +11,10 @@ import type { LiveEdit } from './messages.ts'
 type Read = (query:AssetQuery) => Promise<AssetResult>
 type Picture = ImageBitmap | OffscreenCanvas
 const MiB = 1024 * 1024
+function* createdObjects(text:string) {
+  if (!text.includes('instance_create')) return
+  for (const match of text.matchAll(/\binstance_create_(?:layer|depth)\s*\((?:[^,();\n]*,){3}\s*(\w+)\s*[,)]/g)) yield match[1]
+}
 
 // Only used by streamed workspaces. Ordinary Studio draws bypass the wrapper.
 // On a cache miss retain the remaining draw commands, not the GML events.
@@ -29,6 +34,7 @@ export class ProjectStream implements PreviewRenderer {
   private readonly pages = new Map<string,number>()
   private readonly rooms = new Map<string,number>()
   private readonly models = new Set<string>()
+  private readonly included = new Map<string,string>()
   private readonly dynamicModels = new Set<string>()
   private readonly masks = new Map<string,SpriteAsset>()
   private readonly precise = new Map<string,SpriteAsset>()
@@ -49,6 +55,10 @@ export class ProjectStream implements PreviewRenderer {
     this.supportsShaders = renderer.supportsShaders
     pack.assets.rooms.forEach((room,i)=>this.rooms.set(room.name,i))
     for (const name of pack.assets.modelNames??[]) this.models.add(name)
+    for (const file of pack.assets.includedModels??[]) {
+      this.models.add(file)
+      this.included.set(file.toLowerCase(),file)
+    }
     if (this.models.size) pack.assets.modelFiles=new Map()
     for (const seq of pack.assets.sequences??[]) this.sequences.set(seq.name,seq)
     for (const sprite of pack.assets.sprites) {
@@ -88,7 +98,7 @@ export class ProjectStream implements PreviewRenderer {
         const old=rooms[i]
         if (name===next.name) rooms[i]=next
         else if (name===entry.name) rooms[i]=entry
-        else if (!old.deferred) {
+        else if (!old.deferred && !this.pack.assets.startupRooms?.includes(name)) {
           rt.releaseRoomSources(old)
           rooms[i]={name,width:old.width,height:old.height,colour:old.colour,
             deferred:true,instances:[],layers:[],tiles:[],tileDepths:[]}
@@ -100,7 +110,7 @@ export class ProjectStream implements PreviewRenderer {
     }}
   }
   private touchRoom(room:GmRoom,rt:GmlRuntime) {
-    if (room.name===this.pack.stream!.first.room.name) return
+    if (room.name===this.pack.stream!.first.room.name || this.pack.assets.startupRooms?.includes(room.name)) return
     this.pages.delete(room.name)
     const codeSize = (room.code?.length ?? 0) + room.instances.reduce((n,i)=>n+(i.code?.length ?? 0),0)
     const layers = room.scene?.reduce((n,l)=>n+256+(l.map?.data.byteLength??0)+(l.assets?.length??0)*384,0)??0
@@ -119,17 +129,72 @@ export class ProjectStream implements PreviewRenderer {
         deferred:true,instances:[],layers:rt.project.roomCodes ? old.layers : [],tiles:[],tileDepths:[]}
     }
   }
+  // Some games dedicate the first room to persistent controllers and leave
+  // it immediately in Game Start. Direct room selection still needs that
+  // initialization. Never guess based on a room, object or script name.
+  private async prepareInitializer(project:GmlProject) {
+    const assets=this.pack.assets, first=assets.rooms[0]
+    if (assets.startupRooms || project.roomCodes || !first || first.name===project.room) return
+    const controllers=new Set(project.objects.filter(obj=>obj.persistent &&
+      /\broom_goto(?:_next)?\s*\(/.test(obj.events.Other_2??'')).map(o=>o.name))
+    if (!controllers.size) return
+    const page=(await this.disk({room:first.name})).room
+    if (!page || page.room.name!==first.name) return
+    const setup=this.unpack(page)
+    const placed=setup.instances.filter(i=>!i.ignore)
+    if (!placed.some(i=>controllers.has(i.objectId.name))) return
+    const persistent=new Set(project.objects.filter(o=>o.persistent).map(o=>o.name))
+    if (!placed.every(i=>persistent.has(i.objectId.name))) return
+    assets.rooms[0]=setup
+    assets.startupRooms=[first.name]
+  }
+  // A late room may read a persistent actor before placing one of its own.
+  // Retry a failed direct launch only if an earlier room explicitly creates
+  // the missing object at Room Start. Use its actual events and coordinates.
+  async recoverStart(project:GmlProject, error:unknown, start:()=>void, current:()=>boolean) {
+    const assets=this.pack.assets, setup=assets.startupRooms
+    if (!(error instanceof GmlFault) || !error.missingPersistent || setup?.length!==1) throw error
+    const name=error.missingPersistent
+    const creators=new Set(project.objects.filter(o=>{
+      const body=o.events.Other_4?.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g,'')
+      return body && Array.from(createdObjects(body)).includes(name)
+    }).map(o=>o.name))
+    if (!creators.size) throw error
+    const entry=this.rooms.get(project.room)!
+    let attempts=0
+    for (let j=entry-1;j>=Math.max(1,entry-24) && current();j--) {
+      const old=assets.rooms[j]
+      const page=(await this.disk({room:old.name})).room
+      if (!page || page.room.name!==old.name) break
+      const room=this.unpack(page)
+      if (!room.instances.some(i=>!i.ignore && creators.has(i.objectId.name))) continue
+      if (!current()) return
+      await this.prime(project,room)
+      if (!current()) return
+      assets.rooms[j]=room
+      setup.push(room.name)
+      try {
+        start()
+        return
+      } catch (retry) {
+        setup.pop()
+        assets.rooms[j]=old
+        if (!(retry instanceof GmlFault) || retry.missingPersistent!==name || ++attempts>=2) throw error
+      }
+    }
+    throw error
+  }
   // Collision tests are synchronous. Precompute precise masks for placements,
   // their parents and sprite / object references reachable from scripts.
   async prepareStart(project:GmlProject,rt?:GmlRuntime,hot=false) {
     const room=this.pack.assets.rooms[this.rooms.get(project.room)!]
     if (!room || room.deferred) throw new Error('시작 룸이 준비되지 않았습니다.')
-    if (!this.precise.size && !this.models.size) return
+    if (!hot) await this.prepareInitializer(project)
     // A live edit can target a later room. Retain that room's active
     // sequence and runtime-created instance masks while checking the entry.
     const active=new Set<string>()
     if (hot && rt) {
-      for (const file of this.pack.assets.modelFiles?.keys()??[]) active.add(file.slice(7,-5))
+      for (const file of this.pack.assets.modelFiles?.keys()??[]) active.add(this.models.has(file)?file:file.slice(7,-5))
       for (const i of rt.state.instances.values()) {
         for (const id of [i.fields.object_index,i.fields.sprite_index,i.fields.mask_index]) {
           const name=rt.assetNames.get(id)
@@ -144,16 +209,54 @@ export class ProjectStream implements PreviewRenderer {
   }
   async prime(project:GmlProject, room:GmRoom, persist:string[] = []) {
     const sprites=this.precise, sequences=this.sequences
-    if (!sprites.size && !this.models.size) return
+    const readback=new Set<string>()
     const objects = new Map(project.objects.map(o=>[o.name,o]))
     const refs = new Set<string>(persist)
+    // A mere reference (e.g. instance_exists in a macro) should not load
+    // the entirety of an unrelated controller's model collection.
+    const active = new Set<string>()
+    const activate = (name:string) => {
+      let obj = objects.get(name)
+      while (obj && !active.has(obj.name)) {
+        active.add(obj.name)
+        obj = obj.parent ? objects.get(obj.parent) : undefined
+      }
+    }
+    for (const name of persist) activate(name)
     const models = new Set(this.dynamicModels)
+    const collections = new Map<string,Set<string>>()
     const include=(value:string)=>{
       if (this.models.has(value)) models.add(value)
     }
-    const scan = (text?:string) => {
+    const scan = (text?:string, owner?:string) => {
       if (!text) return
+      // A synchronous palette read cannot wait for the frame-end draw queue.
+      // Prime sprite arguments in those events before executing Create.
+      if (/\bsurface_getpixel(?:_ext)?\s*\(/.test(text)) {
+        for (const m of text.matchAll(/\bdraw_sprite\w*\s*\(\s*(\w+)/g)) readback.add(m[1])
+      }
       if (this.models.size) for (const m of text.matchAll(/["'](?:gma_3d\/)?([\p{L}\d_ -]{1,80})(?:\.gmvb)?["']/giu)) include(m[1])
+      if (this.included.size) for (const name of createdObjects(text)) activate(name)
+      if (this.included.size && /\.(?:smf|obj)\b/i.test(text)) {
+        text=text.replace(/^[ \t]*\/\/[^\r\n]*/gm,'')
+        // Direct paths and the common folder + list of stems + extension
+        // pattern are both knowable before the room's synchronous Create.
+        const folders=[...new Set(Array.from(text.matchAll(/["']([\p{L}\d_-]{1,64})[\\/]+["']/gu),m=>m[1].toLowerCase()))]
+        const exts=[...new Set(Array.from(text.matchAll(/["'](\.(?:smf|obj))["']/gi),m=>m[1].toLowerCase()))]
+        for (const m of text.matchAll(/["']([\p{L}\d_-]{1,64})[\\/]+([\p{L}\d_ -]{1,80}\.(?:smf|obj))["']/giu)) {
+          const file=this.included.get((m[1]+'/'+m[2]).toLowerCase())
+          if (file) models.add(file)
+        }
+        if (folders.length===1 && exts.length===1) {
+          for (const m of text.matchAll(/["']([\p{L}\d_ -]{1,80})["']/gu)) {
+            const file=this.included.get(folders[0]+'/'+m[1].toLowerCase()+exts[0])
+            if (file && owner) {
+              if (!collections.has(owner)) collections.set(owner,new Set())
+              collections.get(owner)!.add(file)
+            } else if (file) models.add(file)
+          }
+        }
+      }
       for (const name of text.match(/[A-Za-z_]\w*/g)??[]) {
         if (objects.has(name)||sprites.has(name)||sequences.has(name)) refs.add(name)
       }
@@ -161,15 +264,22 @@ export class ProjectStream implements PreviewRenderer {
     const placements=(items:GmRoom['instances'])=>{
       for (const item of items) {
         refs.add(item.objectId.name)
+        activate(item.objectId.name)
         scan(item.code)
         if (this.models.size) for (const prop of item.properties??[]) include(prop.value)
       }
     }
     placements(room.instances)
+    if (room.name===project.room) for (const name of this.pack.assets.startupRooms??[]) {
+      const setup=this.pack.assets.rooms[this.rooms.get(name)!]
+      placements(setup.instances)
+      scan(setup.code)
+    }
     if (project.roomCodes) {
       scan(project.roomCodes[room.name])
       for (const item of project.instances) if (item.room===room.name) {
         refs.add(item.object)
+        activate(item.object)
         scan(item.code)
       }
     }
@@ -190,7 +300,10 @@ export class ProjectStream implements PreviewRenderer {
           if (track.type!=='GMInstanceTrack' && track.type!=='GMSequenceTrack') continue
           for (const key of track.keys) {
             const channel=key.channels[0]
-            if (typeof channel==='object' && channel?.Id) refs.add(channel.Id.name)
+            if (typeof channel==='object' && channel?.Id) {
+              refs.add(channel.Id.name)
+              activate(channel.Id.name)
+            }
           }
         }
       }
@@ -203,9 +316,20 @@ export class ProjectStream implements PreviewRenderer {
         for (const prop of obj.properties??[]) if (prop.varType===2) include(prop.value)
         for (const prop of obj.overriddenProperties??[]) include(prop.value)
       }
-      for (const text of Object.values(obj.events)) scan(text)
+      for (const text of Object.values(obj.events)) scan(text,obj.name)
     }
+    for (const [name,files] of collections) if (active.has(name)) for (const file of files) models.add(file)
     if (this.models.size) await this.primeModels(models)
+    if (readback.size) {
+      const paths=this.pack.assets.sprites.filter(sp=>readback.has(sp.name)).flatMap(sp=>sp.frames)
+      let pixels=0
+      for (const file of paths) {
+        const size=this.sizes.get(file)!
+        pixels+=size.w*size.h
+      }
+      if (pixels>16*MiB) throw new Error('동기 픽셀 읽기용 이미지 용량을 초과했습니다.')
+      await this.load(paths)
+    }
     for (const [name,sprite] of this.masks) if (!refs.has(name)) {
       this.maskBytes-=sprite.width*sprite.height*sprite.masks!.length
       delete sprite.masks
@@ -256,7 +380,7 @@ export class ProjectStream implements PreviewRenderer {
   private async primeModels(names:Set<string>) {
     const files=this.pack.assets.modelFiles!
     const next=new Map<string,Uint8Array>()
-    if (names.size>1024) throw new Error('현재 룸의 GMVB 모델 개수를 초과했습니다.')
+    if (names.size>1024) throw new Error('현재 룸의 모델 개수를 초과했습니다.')
     let size=0,stopped=false
     const pending=names.values()
     const load=async()=>{
@@ -264,15 +388,15 @@ export class ProjectStream implements PreviewRenderer {
         while (!stopped) {
           const name=pending.next().value
           if (name===undefined) return
-          const path='gma_3d/'+name+'.gmvb'
+          const path=name.includes('/')?name:'gma_3d/'+name+'.gmvb'
           let bytes=files.get(path)
           if (!bytes) {
             const data=(await this.disk({model:name})).model
-            if (this.disposed || !data) throw new Error('GMVB 모델 요청이 취소되었습니다. '+name)
+            if (this.disposed || !data) throw new Error('모델 요청이 취소되었습니다. '+name)
             bytes=new Uint8Array(data)
           }
           size+=bytes.byteLength
-          if (size>64*MiB) throw new Error('현재 룸의 GMVB 모델 용량을 초과했습니다.')
+          if (size>(this.included.size?128:64)*MiB) throw new Error('현재 룸의 모델 용량을 초과했습니다.')
           next.set(path,bytes)
         }
       } catch (error) { stopped=true; throw error }
@@ -459,9 +583,16 @@ export class ProjectStream implements PreviewRenderer {
     if (this.waiting) this.queued.push(()=>this.renderer.clear(target,colour,alpha))
     else this.renderer.clear(target,colour,alpha)
   }
-  surface(id:number,w:number,h:number) {
-    if (this.waiting) this.queued.push(()=>this.renderer.surface(id,w,h))
-    else this.renderer.surface(id,w,h)
+  supportsFormat(format:number) { return format===0 || !!this.renderer.supportsFormat?.(format) }
+  surface(id:number,w:number,h:number,format=0) {
+    if (this.waiting) this.queued.push(()=>this.renderer.surface(id,w,h,format))
+    else this.renderer.surface(id,w,h,format)
+  }
+  writePixels(id:number,bytes:Uint8Array) {
+    if (!this.waiting) return this.renderer.writePixels?.(id,bytes)
+    // The GML loader can resize or release the source before the draw queue drains.
+    const pixels=bytes.slice()
+    this.queued.push(()=>this.renderer.writePixels?.(id,pixels))
   }
   copy(dst:number,x:number,y:number,src:number,sx:number,sy:number,w:number,h:number) {
     if (this.waiting) this.queued.push(()=>this.renderer.copy(dst,x,y,src,sx,sy,w,h))
@@ -470,6 +601,10 @@ export class ProjectStream implements PreviewRenderer {
   release(id:number) {
     if (this.waiting) this.queued.push(()=>this.renderer.release(id))
     else this.renderer.release(id)
+  }
+  readPixels(id:number,x:number,y:number,w:number,h:number) {
+    if (this.waiting || !this.renderer.readPixels) throw new Error('이미지가 준비되기 전에 서피스를 읽을 수 없습니다.')
+    return this.renderer.readPixels(id,x,y,w,h)
   }
   triangles(texture:Texture,v:number[],p:Pipeline) {
     if (!this.wait(texture,p)) return this.renderer.triangles(texture,v,p)

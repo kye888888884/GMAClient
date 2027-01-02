@@ -41,7 +41,7 @@ function Resize({side,width,change}) {
   const initial = side === "left" ? 236 : 286;
   return <PanelResizeHandle direction={side} width={width} defaultWidth={initial}
     label={side === "left" ? "모델 목록 너비" : "인스펙터 너비"} minWidth={side === "left"?200:245}
-    maxWidth={520} onWidthChange={n=>{change(n);localStorage.setItem("gm3d."+side,String(n));}}/>;
+    maxWidth={520} onWidthChange={n=>{change(n);try { localStorage.setItem("gm3d."+side,String(n)); } catch {}}}/>;
 }
 
 export default function Models3DTab({active,flushRef,openRequest}) {
@@ -54,8 +54,8 @@ export default function Models3DTab({active,flushRef,openRequest}) {
   const {model,models,meshes,sprites,busy,error,message,selection} = editor;
   const block = model?.mode==="block";
   const {editing,kind,items,objects} = selection;
-  const [left,setLeft] = useState(()=>Math.min(520,Math.max(200,Number(localStorage.getItem("gm3d.left")) || 236)));
-  const [right,setRight] = useState(()=>Math.min(520,Math.max(245,Number(localStorage.getItem("gm3d.right")) || 286)));
+  const [left,setLeft] = useState(()=>{ try { return Math.min(520,Math.max(200,Number(localStorage.getItem("gm3d.left")) || 236)); } catch { return 236; } });
+  const [right,setRight] = useState(()=>{ try { return Math.min(520,Math.max(245,Number(localStorage.getItem("gm3d.right")) || 286)); } catch { return 286; } });
   const [library,showLibrary] = useState(true), [inspector,showInspector] = useState(true);
   const [options,setOptions] = useState({wireframe:false,normals:false,bounds:false,grid:true,lit:true});
   const [space,setSpace] = useState(()=>{
@@ -248,7 +248,7 @@ export default function Models3DTab({active,flushRef,openRequest}) {
             <Inspector upAxis={editor.runtime?.upAxis} key={model?.name} {...{model,meshes,sprites}} spriteFolders={editor.spriteFolders} index={editor.part} select={editor.setPart}
               selection={selection} objectSelection={editor.objectSelection}
               canApplySmfTextures={editor.canApplySmfTextures} applySmfTextures={editor.applySmfTextures}
-              enable={editor.enable} change={editor.change} uploadTexture={editor.uploadTexture} convertToBlock={editor.convertToBlock}/>
+              enable={editor.enable} ensure3dTexture={editor.ensure3dTexture} change={editor.change} uploadTexture={editor.uploadTexture} convertToBlock={editor.convertToBlock}/>
           </fieldset>
         </>}
       </div>

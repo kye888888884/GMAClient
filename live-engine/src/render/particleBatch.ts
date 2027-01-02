@@ -53,8 +53,8 @@ export class ParticleBatch {
     }
     left += this.tx; top += this.ty
     const p = this.draw.pipeline
-    // A custom vertex shader may move geometry back into the view.
-    if (p.shader < 0) {
+    // A world matrix or custom vertex shader may move geometry back into the view.
+    if (p.shader < 0 && !p.world) {
       const v = p.view
       if (left + Math.max(0,wx) + Math.max(0,hx) <= v[0] ||
           top + Math.max(0,wy) + Math.max(0,hy) <= v[1] ||

@@ -19,6 +19,7 @@ export function mapKeyValue(key: string) {
 }
 export class Struct {
   fields: Vars = vars()
+  staticFields?: Vars[]
   id?: number
 }
 export class Source {
@@ -53,6 +54,7 @@ export interface Diagnostic {
 export class MissingSymbol extends Error {}
 export class GmlFault extends Error {
   diagnostic: Diagnostic
+  missingPersistent?: string
   constructor(source: Pick<Source, 'path' | 'text'>, offset: number, message: string) {
     super(message)
     const prefix = source.text.slice(0, offset)

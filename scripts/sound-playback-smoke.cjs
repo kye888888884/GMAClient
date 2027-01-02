@@ -8,7 +8,8 @@ const aiPath = path.resolve(__dirname, "..", "src", "components", "GmSoundAiPane
 const enginePath = path.resolve(__dirname, "..", "src", "utils", "SoundAudioEngine.ts");
 
 const player = fs.readFileSync(playerPath, "utf8");
-const sounds = fs.readFileSync(soundsPath, "utf8");
+const sounds = fs.readFileSync(soundsPath, "utf8") +
+  fs.readFileSync(path.resolve(__dirname, "../src/editor-shell/SoundEditorPane.jsx"), "utf8");
 const ai = fs.readFileSync(aiPath, "utf8");
 const engine = fs.readFileSync(enginePath, "utf8");
 const editorPath = path.resolve(__dirname, "..", "src", "utils", "gmSoundAudioEditor.ts");
@@ -29,7 +30,8 @@ assert.match(engine, /getCurrentTime\(\)/);
 assert.doesNotMatch(engine, /linearRampToValueAtTime|exponentialRampToValueAtTime|setTargetAtTime|cancelScheduledValues/);
 
 assert.match(player, /audioBuffer: AudioBuffer \| null/);
-assert.match(player, /new ResizeObserver/);
+assert.match(player, /usePaneSize\(tabActive\)/);
+assert.match(fs.readFileSync(path.resolve(__dirname, "../src/editor-shell/usePaneSize.ts"), "utf8"), /new ResizeObserver/);
 assert.match(player, /engineRef\.current\?\.setVolume/);
 assert.match(player, /engineRef\.current\?\.dispose/);
 assert.match(player, /playheadRef\.current = next/);

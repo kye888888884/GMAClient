@@ -7,6 +7,7 @@ type PanelResizeHandleProps = {
   defaultWidth: number;
   minWidth: number;
   maxWidth: number | (() => number);
+  /** Side of the divider occupied by the panel whose width changes. */
   direction: "left" | "right";
   label: string;
   onWidthChange: (width: number) => void;

@@ -1,12 +1,12 @@
 import { useEffect, useState, type RefObject } from 'react'
-import type { LiveAudio } from '../../../src/live/LiveAudio.js'
+import type { SfxManager } from './SfxManager'
 import type { MusicClip } from '../gml/audio'
 import { formatTime } from '../utils/time'
 import { clipEnd, gmlWaveform } from './gmlWaveform'
 
 const emptyPeaks: number[] = []
 
-export function useGmlMusic(clips: MusicClip[] | undefined, manager: RefObject<LiveAudio>, seconds: number) {
+export function useGmlMusic(clips: MusicClip[] | undefined, manager: RefObject<SfxManager>, seconds: number) {
   const [view,setView] = useState<{ clips: MusicClip[]; duration: number; peaks: number[]; error?: string }>()
   const clip = clips?.at(-1)
   const duration = clips?.reduce((end,c) => Math.max(end,clipEnd(c,seconds)),seconds) ?? seconds

@@ -2,7 +2,6 @@ import * as THREE from "three";
 import { decodeGmvb, GMVB_STRIDE } from "../../shared/gmvbCodec";
 import { spriteTexture } from "../models3d/spriteTextures";
 import { drawFloorLayer } from "./floor";
-import { isSpatial } from "./instances";
 import { uniqueLocalVertices } from "./vertexSnap";
 
 export function makeFloor(width,height) {
@@ -202,17 +201,10 @@ export function colliderOverlays(world) {
     if (overlay.box) overlay.dispose();
     entry.overlay=null;
   }
-  const rotation=new THREE.Matrix4();
-  function transform({root,visual,cam,overlay,bounds,instance}) {
+  function transform({root,visual,cam,overlay,bounds}) {
     if (cam) return;
-    if (isSpatial(instance)) {
-      // GM matrix_build applies world-axis scale after rotation for obj_gma_3d_prop.
-      visual.matrix.makeScale(root.scale.x,root.scale.y,root.scale.z)
-        .multiply(rotation.makeRotationFromQuaternion(root.quaternion)).setPosition(root.position);
-    } else {
-      // Regular GameMaker objects apply image_xscale/image_yscale before image_angle (T * R * S).
-      visual.matrix.compose(root.position,root.quaternion,root.scale);
-    }
+    // Standard T * R * S (matches gma_3d_matrix_build and regular GameMaker objects).
+    visual.matrix.compose(root.position,root.quaternion,root.scale);
     visual.matrixWorldNeedsUpdate=true;
     if (!overlay) return;
     if (overlay.box) {

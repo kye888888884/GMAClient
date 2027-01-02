@@ -1,6 +1,32 @@
 export const GEMINI_TOKENS_PER_CREDIT = 10_000;
 // Gemini 2.5 / 3.x implicit context caching bills cached input tokens at 0.1x (90% discount).
 export const GEMINI_CACHE_TOKEN_WEIGHT = 0.1;
+export const GEMINI_BASE_MODEL = "gemini-helium";
+// 2027-05-18 00:00:00 KST (UTC+9): mai-code-2-flash promotional pricing ends and doubles.
+export const MAI_CODE_2_FLASH_PROMO_END_MS = Date.UTC(2027, 4, 17, 15, 0, 0);
+// USD per 1M tokens. Credit weights are normalized against gemini-helium (input=1.0, output=1.0).
+export const GEMINI_MODEL_PRICING = {
+  "mai-code-2-flash": {
+    input: 0.05,
+    output: 0.25,
+    future: { startMs: MAI_CODE_2_FLASH_PROMO_END_MS, input: 0.1, output: 0.5 }
+  },
+  "gemini-3.1-flash-lite": { input: 0.25, output: 1.5 },
+  "gemini-3.5-flash-lite": { input: 0.3, output: 2.5 },
+  "gemini-helium": { input: 1.5, output: 7.5 }
+};
+
+export function getGeminiModelWeights(model = GEMINI_BASE_MODEL, nowMs = Date.now()) {
+  const base = GEMINI_MODEL_PRICING[GEMINI_BASE_MODEL];
+  const normalized = String(model || "").trim().replace(/^models\//i, "");
+  const pricing = GEMINI_MODEL_PRICING[normalized] || base;
+  const active = pricing.future && nowMs >= pricing.future.startMs ? pricing.future : pricing;
+  return {
+    inputWeight: active.input / base.input,
+    cacheWeight: (active.input / base.input) * GEMINI_CACHE_TOKEN_WEIGHT,
+    outputWeight: active.output / base.output
+  };
+}
 const agentLimit = env => String(env?.GEMINI_WEEKLY_CREDIT_LIMIT ?? "").trim() || String(env?.AI_AGENT_WEEKLY_CREDIT_LIMIT ?? "").trim();
 const soundLimit = env => String(env?.SOUND_WEEKLY_CREDIT_LIMIT ?? "").trim() || String(env?.ELEVENLABS_WEEKLY_CREDIT_LIMIT ?? "").trim();
 
@@ -83,21 +109,31 @@ export function getCreditUserKey(req) {
   return ip ? `ip:${ip}` : "local";
 }
 
-export function weightedAIAgentTokens(provider, rawTokens, usage = null) {
+export function weightedAIAgentTokens(provider, rawTokens, usage = null, model = GEMINI_BASE_MODEL, nowMs = Date.now()) {
   const raw = Number(rawTokens);
   const total = Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 0;
-  if (provider === "gemini" && usage && Number(usage.cachedTokens) > 0) {
-    const prompt = Number.isFinite(Number(usage.promptTokens)) && Number(usage.promptTokens) > 0
-      ? Math.floor(Number(usage.promptTokens))
-      : 0;
-    const output = Number.isFinite(Number(usage.outputTokens)) && Number(usage.outputTokens) > 0
-      ? Math.floor(Number(usage.outputTokens))
-      : 0;
-    const cached = Math.min(prompt || total, Math.floor(Number(usage.cachedTokens)));
-    const nonCachedInput = prompt > 0
-      ? Math.max(0, prompt - cached)
-      : Math.max(0, total - cached - output);
-    return nonCachedInput + Math.ceil(cached * GEMINI_CACHE_TOKEN_WEIGHT) + output;
+  if (provider === "gemini") {
+    const { inputWeight, cacheWeight, outputWeight } = getGeminiModelWeights(model, nowMs);
+    if (usage) {
+      const prompt = Number.isFinite(Number(usage.promptTokens)) && Number(usage.promptTokens) > 0
+        ? Math.floor(Number(usage.promptTokens))
+        : 0;
+      const output = Number.isFinite(Number(usage.outputTokens)) && Number(usage.outputTokens) > 0
+        ? Math.floor(Number(usage.outputTokens))
+        : 0;
+      const cachedRaw = Number(usage.cachedTokens);
+      const cached = Number.isFinite(cachedRaw) && cachedRaw > 0
+        ? Math.min(prompt || total, Math.floor(cachedRaw))
+        : 0;
+      if (prompt > 0 || output > 0 || cached > 0) {
+        const nonCachedInput = prompt > 0
+          ? Math.max(0, prompt - cached)
+          : Math.max(0, total - cached - output);
+        const weighted = nonCachedInput * inputWeight + cached * cacheWeight + output * outputWeight;
+        return Math.ceil(Math.max(0, weighted - 1e-9));
+      }
+    }
+    return Math.ceil(Math.max(0, total * inputWeight - 1e-9));
   }
   return total;
 }

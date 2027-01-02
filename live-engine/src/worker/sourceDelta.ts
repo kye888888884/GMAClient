@@ -33,7 +33,13 @@ function changes<T extends {name:string}>(before:T[], after:T[]) {
 // No cached editor data is detached or mutated by a worker transfer.
 export function sourceDelta(before:PreviewCode, after:PreviewCode):SourceDelta | undefined {
   const a = before.project, b = after.project
-  if (!sameExcept(before,after,['project']) || !sameExcept(a,b,['objects','scripts','shaders','timelines'])) return
+  // Studio rebuilds these two lists for each draft. Equivalent lists should
+  // not force every edited frame to retain a new copy of every resource.
+  if (!sameExcept(before,after,['project','studioTimelines','roomTempos']) ||
+      !sameExcept(a,b,['objects','scripts','shaders','timelines'])) return
+  for (const key of ['studioTimelines','roomTempos'] as const) {
+    if (before[key]!==after[key] && JSON.stringify(before[key])!==JSON.stringify(after[key])) return
+  }
   if (!!a.timelines !== !!b.timelines) return
   const timelines = a.timelines && changes(a.timelines,b.timelines!)
   const objects = changes(a.objects,b.objects)

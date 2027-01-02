@@ -24,7 +24,6 @@ export type DraggingObjectEvent = {
 };
 
 type ObjectEventSplitWorkspaceProps = {
-  active: boolean;
   objectName: string;
   eventsByFileName: Map<string, ObjectEventItem>;
   layout: EventSplitLayout;
@@ -32,21 +31,18 @@ type ObjectEventSplitWorkspaceProps = {
   activeEventFileName: string | null;
   draggingEvent: DraggingObjectEvent | null;
   autoSaveEnabled: boolean;
-  autoSaveIntervalSec: number;
   lintRefreshKey: number;
   objects: Array<{ name: string; detail: string }>;
   sprites: Array<{ name: string; detail: string }>;
   onActivatePane: (fileName: string) => void;
   onChangeCode: (fileName: string, nextCode: string) => void;
-  onSaveEvent: (fileName: string, silent?: boolean) => Promise<boolean>;
+  onSaveEvent: (fileName: string, mode: "manual") => Promise<boolean>;
   onFloatPane: (fileName: string) => void;
   onClosePane: (fileName: string) => void;
   onLayoutChange: (nextLayout: EventSplitLayout) => void;
   onDropEvent: (fileName: string, nextLayout: EventSplitLayout) => void;
   onStartPaneDrag: (event: ObjectEventItem, dragEvent: ReactDragEvent<HTMLElement>) => void;
   onEndEventDrag: () => void;
-  onError: (message: string) => void;
-  registerFlush: (fileName: string, flush: (() => Promise<boolean>) | null) => void;
 };
 
 type ActiveSplitterDrag =
@@ -89,7 +85,6 @@ const EMPTY_BUFFER: ObjectEventBuffer = {
 };
 
 export default function ObjectEventSplitWorkspace({
-  active,
   objectName,
   eventsByFileName,
   layout,
@@ -97,7 +92,6 @@ export default function ObjectEventSplitWorkspace({
   activeEventFileName,
   draggingEvent,
   autoSaveEnabled,
-  autoSaveIntervalSec,
   lintRefreshKey,
   objects,
   sprites,
@@ -109,9 +103,7 @@ export default function ObjectEventSplitWorkspace({
   onLayoutChange,
   onDropEvent,
   onStartPaneDrag,
-  onEndEventDrag,
-  onError,
-  registerFlush
+  onEndEventDrag
 }: ObjectEventSplitWorkspaceProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const rowRefs = useRef<Array<HTMLDivElement | null>>([]);
@@ -288,6 +280,7 @@ export default function ObjectEventSplitWorkspace({
   const handleDragOver = (dragEvent: ReactDragEvent<HTMLDivElement>) => {
     if (!draggingEvent || draggingEvent.objectName !== objectName) return;
     dragEvent.preventDefault();
+    dragEvent.stopPropagation();
     const isMove = Boolean(findPanePosition(layout, draggingEvent.fileName));
     dragEvent.dataTransfer.dropEffect = isMove ? "move" : "copy";
     const nextPreview = computeDropResolution(dragEvent.clientX, dragEvent.clientY);
@@ -303,6 +296,7 @@ export default function ObjectEventSplitWorkspace({
   const handleDrop = (dragEvent: ReactDragEvent<HTMLDivElement>) => {
     if (!draggingEvent || draggingEvent.objectName !== objectName) return;
     dragEvent.preventDefault();
+    dragEvent.stopPropagation();
     const resolution = computeDropResolution(dragEvent.clientX, dragEvent.clientY);
     setPreview(null);
     onEndEventDrag();
@@ -337,9 +331,9 @@ export default function ObjectEventSplitWorkspace({
     <div
       ref={containerRef}
       data-code-drop-zone="object-split"
-      onDragOver={handleDragOver}
+      onDragOverCapture={handleDragOver}
       onDragLeave={handleDragLeave}
-      onDrop={handleDrop}
+      onDropCapture={handleDrop}
       className="relative flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[#181818]"
     >
       {layout.rows.map((row, rowIndex) => {
@@ -418,7 +412,6 @@ export default function ObjectEventSplitWorkspace({
                       style={{ flex: `${colWeights[colIndex]} 1 0%` }}
                     >
                       <ObjectEventPane
-                        active={active}
                         objectName={objectName}
                         event={event}
                         buffer={buffer}
@@ -426,20 +419,17 @@ export default function ObjectEventSplitWorkspace({
                         canClose={openFileNames.length > 1}
                         showPaneChrome={showPaneChrome}
                         autoSaveEnabled={autoSaveEnabled}
-                        autoSaveIntervalSec={autoSaveIntervalSec}
                         lintRefreshKey={lintRefreshKey}
                         isNewlyAdded={newlyAddedFileName === fileName}
                         objects={objects}
                         sprites={sprites}
                         onActivate={() => onActivatePane(fileName)}
                         onChange={(nextCode) => onChangeCode(fileName, nextCode)}
-                        onSave={(silent) => onSaveEvent(fileName, silent)}
+                        onSave={() => onSaveEvent(fileName, "manual")}
                         onFloat={() => onFloatPane(fileName)}
                         onClose={() => onClosePane(fileName)}
-                        onError={onError}
                         onDragStartPane={(dragEvent) => onStartPaneDrag(event, dragEvent)}
                         onDragEndPane={onEndEventDrag}
-                        registerFlush={registerFlush}
                       />
                     </div>
                   </Fragment>

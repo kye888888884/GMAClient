@@ -1,5 +1,7 @@
 import { avoidance } from '../profiles/avoidance.ts'
 import { graphicsBuiltins } from '../gml/graphics3d.ts'
+import { sliceBuffer } from '../gml/modelBuffers.ts'
+import { liveHandles } from '../gml/roomResources.ts'
 import type { MeshState, CameraMatrices } from './matrices.ts'
 import type { GmlRuntime, Layer } from '../gml/runtime.ts'
 import type { SpriteAsset } from '../gml/resources.ts'
@@ -11,14 +13,28 @@ import { bitmapText } from './bitmapText.ts'
 import { fontBuiltins } from '../gml/fonts.ts'
 import { asInstance } from '../gml/worldBuiltins.ts'
 import { FONT, frameOf, Instance, SHADER, SPRITE } from '../gml/geometry.ts'
-import { type Struct, clamp, DEG, int, num, str, truth } from '../gml/values.ts'
+import { Struct, clamp, DEG, int, num, str, truth } from '../gml/values.ts'
 import type { Value } from '../gml/values.ts'
 
 // A texture is an immutable sprite frame path, a surface id, or null for white.
 // Vertex layout is x,y,u,v,packed BGR,alpha. Positions are in room space.
 export type Texture = string | number | null
+export interface GpuOptions {
+  blendEnabled?:boolean
+  mask?:boolean[]
+  scissor?:number[]
+  alphaTest?:boolean
+  alphaRef?:number
+  alphaBlend?:number
+  mip?:number
+  repeat?:boolean
+  depth?:number
+}
 export interface Pipeline {
+  gpu?:GpuOptions
   camera?:CameraMatrices
+  // World coordinates stay in effect across surface target switches.
+  world?:number[]
   target: number
   blend: number
   smooth: boolean
@@ -36,7 +52,10 @@ export interface RenderSink {
   effect?(effect:RoomEffect):void
   readonly supportsShaders?: boolean
   prepare(shaders: GmlShader[], preserveSurfaces?: boolean): void
-  surface(id: number, w: number, h: number): void
+  surface(id: number, w: number, h: number, format?:number): void
+  supportsFormat?(format:number):boolean
+  writePixels?(id:number,pixels:Uint8Array):void
+  readPixels?(id:number,x:number,y:number,w:number,h:number):Uint8Array
   copy(dst: number, x: number, y: number, src: number, sx: number, sy: number, w: number, h: number): void
   release(id: number): void
   clear(target: number, colour: number, alpha: number): void
@@ -46,13 +65,15 @@ export interface RenderSink {
   text(text: string, size: number): { texture: Texture; width: number; height: number }
   flush(): void
 }
-interface Size { w: number; h: number }
+interface Size { w: number; h: number; format?:number }
 export class DrawState {
   pipeline: Pipeline = { target: 0, blend: 0, smooth: false, shader: -1, version: 0,
     uniforms: new Map(), samplers: new Map(), view: [] }
   colour = 0xffffff
   alpha = 1
   font = -1
+  fontEffects = new Map<number,Struct>()
+  fog = [0,0,0,0]
   halign = 0
   valign = 0
   precision = 32
@@ -64,6 +85,7 @@ export class DrawState {
   }
   stack: { target: number; view: number[]; camera?:CameraMatrices }[] = []
   dynamic = new Map<number, { surface: number; info: SpriteAsset }>()
+  snapshots = new Map<string,number | import('../gml/virtualData.ts').SavedImage>()
   serial = 1
   handles: { shader: number; name: string }[] = []
   textures = new Map<number, Texture>()
@@ -80,6 +102,10 @@ export class DrawSystem {
   constructor(rt: GmlRuntime, sink?: RenderSink) {
     const { width, height } = rt.config
     this.state = new DrawState(width,height)
+    if (rt.assets.streamed) {
+      this.state.serial = liveHandles.surface
+      this.state.nextTexture = liveHandles.texture
+    }
     this.rt = rt
     this.sink = sink
     if (rt.config.roomViewport) this.resizeCanvas(width,height)
@@ -101,6 +127,18 @@ export class DrawSystem {
     s.outputHeight = height
   }
   get pipeline() { return this.state.pipeline }
+  // Tile ranges are chosen before the GPU applies the world transform.
+  // Map the viewport back to a bounding box in the tile's coordinate system.
+  get localView() {
+    const {view,world:m}=this.pipeline
+    if (!m) return view
+    const det=m[0]*m[5]-m[1]*m[4]
+    if (!det || m[3] || m[7] || m[15]!==1) return view
+    const [x,y,w,h]=view, cx=x+w/2-m[12], cy=y+h/2-m[13]
+    const width=(Math.abs(m[5])*w+Math.abs(m[4])*h)/Math.abs(det)
+    const height=(Math.abs(m[1])*w+Math.abs(m[0])*h)/Math.abs(det)
+    return [(m[5]*cx-m[4]*cy)/det-width/2,(m[0]*cy-m[1]*cx)/det-height/2,width,height]
+  }
   replaceShaders(shaders:GmlShader[]) { this.sink?.prepare(shaders,true) }
   get active() { return !!this.sink && (this.present || this.pipeline.target > 0) }
   get snapshotSafe() {
@@ -123,10 +161,12 @@ export class DrawSystem {
     if (!this.active) return
     this.sink!.clear(-1, 0, 1)
     if (this.state.appDraw) {
-      const { shader, blend } = p
+      const { shader, blend, world } = p
       p.shader = -1
       p.blend = 0
+      p.world = undefined
       this.quad(0, 0, 0, width, height, 0, 0, 0, white, 1)
+      p.world = world
       p.shader = shader
       p.blend = blend
     }
@@ -205,7 +245,7 @@ export class DrawSystem {
   }
   background(layer: Layer) {
     const bg = layer.background
-    if (!this.active || !bg) return
+    if (!this.active || !bg || bg.visible===false) return
     if (this.rt.room.scene && bg.sprite<0) {
       const [x,y,w,h]=this.pipeline.view
       this.quad(null,x,y,w,h,0,0,0,bg.colour&0xffffff,(bg.colour>>>24)/255)
@@ -215,10 +255,10 @@ export class DrawSystem {
     const src = this.source(bg.sprite, bg.frame??0)
     if (!src) return
     const { width, height } = this.rt.room
-    const w = bg.stretch ? width : src.w, h = bg.stretch ? height : src.h
+    const w = bg.stretch ? width : src.w*(bg.xscale??1), h = bg.stretch ? height : src.h*(bg.yscale??1)
     if (w <= 0 || h <= 0) return
     if (this.rt.room.scene && this.pipeline.shader<0) {
-      const [left,top,vw,vh]=this.pipeline.view,dx=layer.x??0,dy=layer.y??0
+      const [left,top,vw,vh]=this.localView,dx=layer.x??0,dy=layer.y??0
       const x0=bg.htiled?Math.floor((left-dx)/w):0,x1=bg.htiled?Math.ceil((left+vw-dx)/w):1
       const y0=bg.vtiled?Math.floor((top-dy)/h):0,y1=bg.vtiled?Math.ceil((top+vh-dy)/h):1
       this.rt.vm.spend((x1-x0)*(y1-y0))
@@ -245,7 +285,7 @@ export class DrawSystem {
     const size = source?.size ?? avoidance.tileSize
     const src = this.source(this.rt.id(source?.sprite ?? avoidance.tileSprite), 0)
     if (!src) return
-    const [left,top,width,height] = this.pipeline.view
+    const [left,top,width,height] = this.localView
     const cull = this.pipeline.shader < 0
     for (const tile of this.rt.room.tiles) {
       if (tile.depth !== depth) continue
@@ -261,21 +301,91 @@ export class DrawSystem {
     if (!size) throw new Error(`서피스 ${id}이(가) 존재하지 않습니다.`)
     return size
   }
-  private allocateSurface(id: number, w: number, h: number) {
+  private allocateSurface(id: number, w: number, h: number, format=0) {
     const s = this.state
-    let pixels = w * h
-    for (const [key, item] of s.surfaces) if (key !== id) pixels += item.w * item.h
-    if (!(w > 0 && w <= 4096 && h > 0 && h <= 4096) || pixels > 20_000_000 || (!s.surfaces.has(id) && s.surfaces.size >= 64)) {
+    if (format && !this.sink?.supportsFormat?.(format)) {
+      this.rt.log('현재 그래픽 장치에서 지원하지 않는 서피스 형식입니다. RGBA8로 표시합니다.')
+      format=0
+    }
+    let pixels = w * h * (1<<format)
+    for (const [key, item] of s.surfaces) if (key !== id) pixels += item.w * item.h * (1<<(item.format??0))
+    const limit=this.rt.assets.includedModels?.length ? 40_000_000 : 20_000_000
+    if (!(w > 0 && w <= 4096 && h > 0 && h <= 4096) || pixels > limit ||
+        (!s.surfaces.has(id) && s.surfaces.size >= (this.rt.assets.streamed?256:64))) {
       throw new Error('서피스 크기 또는 개수 한도를 초과했습니다.')
     }
     this.rt.vm.spend(1 + Math.ceil(w * h / 128))
-    this.sink?.surface(id, w, h)
-    s.surfaces.set(id, { w, h })
+    this.sink?.surface(id, w, h, format)
+    s.surfaces.set(id, format ? { w, h, format } : { w, h })
   }
-  private createSurface(w: number, h: number) {
+  private createSurface(w: number, h: number, format=0) {
     const id = this.state.serial++
-    this.allocateSurface(id, w, h)
+    this.allocateSurface(id, w, h, format)
     return id
+  }
+  private transferPixels(a:Value[],upload:boolean) {
+    const id=int(a[1]),{w,h,format}=this.size(id)
+    if (format) throw new Error('버퍼 픽셀 전송에는 RGBA8 서피스가 필요합니다.')
+    const bytes=sliceBuffer(this.rt.state.data.buffer(a[0]),int(a[2]??0),w*h*4,!upload)
+    this.rt.vm.spend(1+Math.ceil(bytes.length/128))
+    if (upload) this.sink?.writePixels?.(id,bytes)
+    else {
+      const pixels=this.sink?.readPixels?.(id,0,0,w,h)
+      if (pixels) bytes.set(pixels)
+      else bytes.fill(0)
+    }
+    return 0
+  }
+  private pixel(a:Value[],alpha:boolean) {
+    const id=int(a[0]), {w,h}=this.size(id), x=int(a[1]), y=int(a[2])
+    if (x<0 || x>=w || y<0 || y>=h) return 0
+    this.rt.vm.spend(128)
+    const rgba=this.sink?.readPixels?.(id,x,y,1,1)
+    if (!rgba) return 0
+    return rgba[0]+256*rgba[1]+65536*rgba[2]+(alpha?16777216*rgba[3]:0)
+  }
+  private collisionMask(a:Value[]) {
+    const id=int(a[0]), item=this.state.dynamic.get(id)
+    if (!item) throw new Error('동적으로 생성한 스프라이트의 충돌 마스크만 변경할 수 있습니다.')
+    const info=item.info, {width:w,height:h}=info
+    const mode=int(a[2]),kind=int(a[7]),tolerance=clamp(int(a[8]),0,255)
+    const precise=kind===0 || kind===4
+    this.rt.vm.spend(Math.ceil(w*h/8))
+    const pixels=(mode===0 || precise) && this.sink?.readPixels?.(item.surface,0,0,w,h)
+    let left=0,top=0,right=w-1,bottom=h-1
+    let masks:Uint8Array[]|undefined
+    if (pixels) {
+      const mask=precise?new Uint8Array(w*h):undefined
+      left=w;top=h;right=bottom=-1
+      for (let y=0,i=0;y<h;y++) for (let x=0;x<w;x++,i++) {
+        if (pixels[4*i+3]<=tolerance) continue
+        if (mask) mask[i]=1
+        left=Math.min(left,x);top=Math.min(top,y);right=Math.max(right,x);bottom=Math.max(bottom,y)
+      }
+      if (right<0) left=top=right=bottom=0
+      if (mask) masks=[mask]
+    }
+    if (mode===1) {left=top=0;right=w-1;bottom=h-1}
+    if (mode===2) [left,top,right,bottom]=a.slice(3,7).map(int)
+    Object.assign(info,{kind,tolerance,masks,left,top,right,bottom})
+    for (const i of this.rt.state.instances.values())
+      if (i.fields.sprite_index===id || i.fields.mask_index===id) i.box=undefined
+    return undefined
+  }
+  deleteSnapshot(path:string) {
+    const id=this.state.snapshots.get(path)
+    if (id===undefined) return false
+    if (typeof id==='number') this.release(id)
+    this.rt.state.data.imageChanged(path)
+    return this.state.snapshots.delete(path)
+  }
+  savedImage(path:string) {
+    const id=this.state.snapshots.get(path)
+    if (typeof id!=='number') return id ?? null
+    const {w,h}=this.size(id)
+    const pixels=this.sink?.readPixels?.(id,0,0,w,h)
+    if (!pixels) throw new Error('라이브 세이브 이미지를 읽지 못했습니다.')
+    return {w,h,pixels}
   }
   private resize(id: number, w: number, h: number) {
     this.size(id)
@@ -283,7 +393,7 @@ export class DrawSystem {
     if (id !== 0 && this.pipeline.target === id || s.stack.some(t => t.target === id)) {
       throw new Error('사용 중인 서피스의 크기는 변경할 수 없습니다.')
     }
-    this.allocateSurface(id, w, h)
+    this.allocateSurface(id, w, h, this.size(id).format)
     return undefined
   }
   // Coordinates in both buffers are local pixels. Clip each edge once before
@@ -315,6 +425,17 @@ export class DrawSystem {
     if (!prev) return 0
     Object.assign(this.pipeline, prev)
     return 1
+  }
+  releaseUnused(keep: Set<number>) {
+    const s = this.state
+    for (const [id, texture] of s.textures) {
+      if (typeof texture === 'number' && keep.has(id)) keep.add(texture)
+    }
+    for (const [id, item] of s.dynamic) {
+      if (keep.has(id)) keep.add(item.surface)
+      else if (!keep.has(item.surface)) s.dynamic.delete(id)
+    }
+    for (const id of s.surfaces.keys()) if (id !== 0 && !keep.has(id)) this.release(id)
   }
   private release(id: number) {
     if (id === 0 || this.pipeline.target === id || this.state.stack.some(t => t.target === id)) throw new Error('활성 서피스를 해제할 수 없습니다.')
@@ -350,6 +471,28 @@ export class DrawSystem {
     }
     if (!outline) this.send(null, vertices)
   }
+  private roundrect(a:Value[],extended:boolean) {
+    if (!this.active) return
+    const [x1,y1,x2,y2]=a.slice(0,4).map(num)
+    const cx=(x1+x2)/2,cy=(y1+y2)/2,hw=Math.abs(x2-x1)/2,hh=Math.abs(y2-y1)/2
+    const rx=Math.min(hw,extended?Math.abs(num(a[4])):10)
+    const ry=Math.min(hh,extended?Math.abs(num(a[5])):10)
+    const outline=truth(a[extended?6:4])
+    const {colour:c,alpha,precision}=this.state
+    const steps=Math.ceil(precision/4),v:number[]=[]
+    let px=cx+hw,py=cy-hh+ry
+    for (let corner=0;corner<4;corner++) {
+      const x=cx+(corner===0 || corner===3?1:-1)*(hw-rx)
+      const y=cy+(corner<2?1:-1)*(hh-ry)
+      for (let i=0;i<=steps;i++) {
+        const t=(corner+i/steps)*Math.PI/2,dx=x+rx*Math.cos(t),dy=y+ry*Math.sin(t)
+        if (outline) this.line(px,py,dx,dy,1,c,c)
+        else v.push(cx,cy,0,0,c,alpha,px,py,0,0,c,alpha,dx,dy,0,0,c,alpha)
+        px=dx;py=dy
+      }
+    }
+    if (!outline) this.send(null,v)
+  }
   private fontSize() {
     const size = this.rt.assets.fontInfo?.[this.state.font - FONT]?.size
     if (size && size > 0) return Math.min(size, 512) * 4 / 3
@@ -364,19 +507,60 @@ export class DrawSystem {
     const size = this.fontSize()
     return this.layout(text)?.width ?? this.sink?.measure(text, size) ?? text.length * size * 0.6
   }
-  private text(a: Value[], transformed = false) {
-    if (!this.active || !this.sink) return undefined
-    const t = str(a[2])
-    if (!t) return undefined
-    const layout=this.layout(t)
-    if (layout) {
-      layout.draw(this,num(a[0]),num(a[1]),transformed?num(a[3]):1,transformed?num(a[4]):1,transformed?num(a[5]):0)
-      return undefined
+  private textRows(text:string,width:number) {
+    const rows:string[]=[]
+    for (const line of text.slice(0,8192).split(/\r?\n/)) {
+      if (width<=0 || this.measure(line)<=width) {rows.push(line);continue}
+      let row='',used=0
+      for (const word of line.match(/\S+\s*|\s+/g)??[]) {
+        const w=this.measure(word)
+        if (row && used+w>width) { rows.push(row.trimEnd());row='';used=0 }
+        row+=word;used+=w
+      }
+      rows.push(row)
     }
-    const tex = this.sink.text(t.slice(0, 8192), this.fontSize())
-    const w = tex.width * (transformed ? num(a[3]) : 1), h = tex.height * (transformed ? num(a[4]) : 1)
-    this.quad(tex.texture, num(a[0]), num(a[1]), w, h, w * this.state.halign / 2, h * this.state.valign / 2,
-      transformed ? num(a[5]) : 0, this.state.colour, this.state.alpha)
+    return rows
+  }
+  private text(a: Value[], transformed = false, extended = false, coloured = false) {
+    if (!this.active || !this.sink) return undefined
+    const s=this.state, colour=s.colour, alpha=s.alpha
+    const t = str(a[2]).slice(0,8192)
+    if (!t) return undefined
+    const i=extended?5:3
+    const sx=transformed?num(a[i]):1, sy=transformed?num(a[i+1]):1, angle=transformed?num(a[i+2]):0
+    const colourIndex=i+(transformed?3:0)
+    const tint=coloured?int(a[colourIndex]):colour, opacity=coloured?num(a[colourIndex+4]):alpha
+    const effect=s.fontEffects.get(s.font)?.fields
+    const rows=extended ? this.textRows(t,num(a[4])) : [t]
+    const spacing=extended && num(a[3])>=0 ? num(a[3]) : this.fontSize()*1.2
+    try {
+      for (const [index,row] of rows.entries()) {
+        if (!row) continue
+        const offset=(index-(rows.length-1)*s.valign/2)*spacing*sy
+        const x=num(a[0])+Math.sin(angle*DEG)*offset,y=num(a[1])+Math.cos(angle*DEG)*offset
+        const layout=this.layout(row)
+        const tex=layout?undefined:this.sink.text(row,this.fontSize())
+        const paint=(dx:number,dy:number,c:number,opacity:number)=>{
+          s.colour=c
+          s.alpha=opacity
+          if (layout) layout.draw(this,x+dx,y+dy,sx,sy,angle)
+          else if (tex) {
+            const w=tex.width*sx,h=tex.height*sy
+            this.quad(tex.texture,x+dx,y+dy,w,h,w*s.halign/2,h*s.valign/2,angle,c,opacity)
+          }
+        }
+        if (effect && truth(effect.dropShadowEnable)) paint(num(effect.dropShadowOffsetX??0)*sx,
+          num(effect.dropShadowOffsetY??0)*sy,int(effect.dropShadowColour??0),opacity*num(effect.dropShadowAlpha??1))
+        if (effect && truth(effect.outlineEnable)) {
+          const r=num(effect.outlineDistance??1)
+          for (let n=0;n<8;n++) paint(Math.cos(n*Math.PI/4)*r*sx,Math.sin(n*Math.PI/4)*r*sy,int(effect.outlineColour??0),opacity)
+        }
+        paint(0,0,tint,opacity)
+      }
+    } finally {
+      s.colour=colour
+      s.alpha=alpha
+    }
     return undefined
   }
   private handle(a: Value[]) {
@@ -454,6 +638,34 @@ export class DrawSystem {
     const s = this.state, p = s.pipeline
     const apply = (fn: (a: Value[]) => void) => (a: Value[]) => { fn(a); return undefined }
     const src = (i: Value, self: Struct) => num(i) < 0 ? num(self.fields.image_index ?? 0) : num(i)
+
+    const tiled = (ext:boolean) => (a:Value[],self:Struct) => {
+      const tex=this.source(int(a[0]),src(a[1],self))
+      if (!tex) return undefined
+      const sx=ext?num(a[4]):1, sy=ext?num(a[5]):1
+      const w=Math.abs(sx*tex.w), h=Math.abs(sy*tex.h)
+      if (!w || !h) return undefined
+      const x=num(a[2])-sx*tex.ox+Math.min(0,sx*tex.w), y=num(a[3])-sy*tex.oy+Math.min(0,sy*tex.h)
+      const [left,top,vw,vh]=this.localView
+      const x0=x+w*Math.floor((left-x)/w), y0=y+h*Math.floor((top-y)/h)
+      const cols=Math.ceil((left+vw-x0)/w),rows=Math.ceil((top+vh-y0)/h)
+      if (!Number.isFinite(cols*rows) || cols*rows>65536) throw new Error('반복할 스프라이트 수가 너무 많습니다.')
+      this.rt.vm.spend(cols*rows)
+      for (let j=0;j<rows;j++) for (let i=0;i<cols;i++)
+        this.quad(tex.texture,x0+i*w,y0+j*h,w,h,0,0,0,ext?int(a[6]):white,ext?num(a[7]):s.alpha,
+          +(sx<0),+(sy<0),+(sx>0),+(sy>0))
+      return undefined
+    }
+    const saveScreen=(part:boolean)=>apply(a=>{
+      const path=str(a[0])
+      const {w,h}=this.size(0)
+      const [x,y,width,height]=part?a.slice(1,5).map(int):[0,0,w,h]
+      const id=this.createSurface(width,height)
+      this.copy(id,0,0,0,x,y,width,height)
+      this.deleteSnapshot(path)
+      s.snapshots.set(path,id)
+      this.rt.state.data.imageChanged(path)
+    })
     const rectangle = (a: Value[], gradient = false) => {
       const x = num(a[0]), y = num(a[1]), x2 = num(a[2]), y2 = num(a[3])
       const [a1, a2, a3, a4] = gradient ? a.slice(4, 8).map(int) : [s.colour, s.colour, s.colour, s.colour]
@@ -463,6 +675,16 @@ export class DrawSystem {
         this.line(x2,y2,x,y2,1,a3,a4)
         this.line(x,y2,x,y,1,a4,a1)
       } else this.quad(null,x,y,x2-x,y2-y,0,0,0,a1,s.alpha,0,0,1,1,a2,a3,a4)
+    }
+    const general = (surface:boolean) => (a:Value[],self:Struct) => {
+      const id=int(a[0]), start=surface?1:2
+      const tex=surface?{...this.size(id),texture:id}:this.source(id,src(a[1],self))
+      if (!tex) return undefined
+      const [l,t,w,h,x,y,sx,sy,rot]=a.slice(start,start+9).map(num)
+      const c=start+9
+      this.quad(tex.texture,x,y,w*sx,h*sy,0,0,rot,int(a[c]),num(a[c+4]),
+        l/tex.w,t/tex.h,(l+w)/tex.w,(t+h)/tex.h,int(a[c+1]),int(a[c+2]),int(a[c+3]))
+      return undefined
     }
     const part = (surface: boolean, ext: boolean) => (a: Value[], self: Struct) => {
       const id = int(a[0]), start = surface ? 1 : 2
@@ -501,23 +723,45 @@ export class DrawSystem {
         return undefined
       },
       draw_sprite_part: part(false, false),
+      draw_sprite_general: general(false),
+      draw_sprite_tiled: tiled(false), draw_sprite_tiled_ext: tiled(true),
       draw_sprite_part_ext: part(false, true),
       ...this.rt.assets.streamed && graphicsBuiltins(this.rt,this.sink,id=>this.texture(id)),
       ...fontBuiltins(this.rt, path => this.textureHandle(path)),
       draw_set_font: apply(a => { s.font = int(a[0]) }),
-      draw_set_valign: apply(a => { s.valign = int(a[0]) }),
+      font_enable_effects: apply(a=>{
+        const id=int(a[0])
+        if (!this.rt.assets.fontInfo?.[id-FONT]) return
+        if (truth(a[1]) && a[2] instanceof Struct) s.fontEffects.set(id,a[2])
+        else s.fontEffects.delete(id)
+      }),
+      draw_set_valign: apply(a => { s.valign = [1,2].includes(int(a[0])) ? int(a[0]) : 0 }),
       draw_set_halign: apply(a => { s.halign = int(a[0]) }),
       draw_get_font: () => s.font, draw_get_valign: () => s.valign, draw_get_halign: () => s.halign,
       draw_text: a => this.text(a),
+      draw_text_colour: a => this.text(a,false,false,true),
+      draw_text_ext_colour: a => this.text(a,false,true,true),
       draw_text_transformed: a => this.text(a, true),
+      draw_text_ext: a => this.text(a,false,true),
+      draw_text_ext_transformed: a => this.text(a,true,true),
+      draw_text_transformed_colour: a => this.text(a,true,false,true),
+      draw_text_ext_transformed_colour: a => this.text(a,true,true,true),
       string_width: a => this.measure(str(a[0])),
+      string_width_ext:a=>Math.max(0,...this.textRows(str(a[0]),num(a[2])).map(row=>this.measure(row))),
+      string_height_ext:a=>{
+        const rows=this.textRows(str(a[0]),num(a[2])),height=this.layout('M')?.height??Math.ceil(this.fontSize()*1.2)
+        return height+(rows.length-1)*(num(a[1])<0?height:num(a[1]))
+      },
       string_height: a => this.layout(str(a[0]))?.height ?? Math.ceil(this.fontSize() * 1.2) * str(a[0]).split('\n').length,
       draw_point: apply(a => this.quad(null, num(a[0]), num(a[1]), 1, 1, 0, 0, 0, s.colour, s.alpha)),
+      draw_point_color: apply(a => this.quad(null, num(a[0]), num(a[1]), 1, 1, 0, 0, 0, int(a[2]), s.alpha)),
       draw_line: apply(a => this.line(num(a[0]), num(a[1]), num(a[2]), num(a[3]), 1, s.colour, s.colour)),
       draw_line_width: apply(a => this.line(num(a[0]), num(a[1]), num(a[2]), num(a[3]), num(a[4]), s.colour, s.colour)),
       draw_line_colour: apply(a => this.line(num(a[0]), num(a[1]), num(a[2]), num(a[3]), 1, int(a[4]), int(a[5]))),
       draw_line_width_colour: apply(a => this.line(num(a[0]), num(a[1]), num(a[2]), num(a[3]), num(a[4]), int(a[5]), int(a[6]))),
       draw_rectangle: apply(a => rectangle(a)),
+      draw_roundrect:apply(a=>this.roundrect(a,false)),
+      draw_roundrect_ext:apply(a=>this.roundrect(a,true)),
       draw_rectangle_colour: apply(a => rectangle(a, true)),
       draw_set_circle_precision: apply(a => { s.precision = clamp(int(a[0]), 4, 256) }),
       draw_circle: apply(a => this.ellipse(num(a[0]), num(a[1]), num(a[2]), num(a[2]), truth(a[3]), s.colour, s.colour)),
@@ -541,27 +785,58 @@ export class DrawSystem {
       draw_vertex_texture: vertex(true, false), draw_vertex_texture_colour: vertex(true, true),
       gpu_set_texfilter: apply(a => { p.smooth = truth(a[0]) }),
       gpu_get_texfilter: () => Number(p.smooth),
-      gpu_set_blendmode: apply(a => { p.blend = int(a[0]) }),
+      gpu_get_fog: () => [...s.fog],
+      gpu_set_fog: apply(a=>{ s.fog=(Array.isArray(a[0])?a[0]:a).slice(0,4).map(num) }),
+      gpu_set_blendmode: apply(a => { p.blend = int(a[0]);if (p.gpu?.alphaBlend!==undefined) {p.gpu={...p.gpu,alphaBlend:undefined};p.version++} }),
       gpu_get_blendmode: () => p.blend,
-      gpu_set_blendmode_ext: apply(a => { p.blend = 1000 + int(a[0]) * 32 + int(a[1]) }),
+      gpu_set_blendmode_ext: apply(a => { p.blend = 1000 + int(a[0]) * 32 + int(a[1]);if (p.gpu?.alphaBlend!==undefined) {p.gpu={...p.gpu,alphaBlend:undefined};p.version++} }),
       application_surface_draw_enable: apply(a => { s.appDraw = truth(a[0]) }),
       application_surface_is_enabled: () => 1,
-      surface_create: a => this.createSurface(int(a[0]), int(a[1])),
+      surface_create: a => this.createSurface(int(a[0]), int(a[1]), int(a[2]??0)),
+      surface_format_is_supported:a=>Number(a[0]===0 || this.sink?.supportsFormat?.(int(a[0]))===true),
+      surface_get_format:a=>this.size(int(a[0])).format??0,
+      buffer_set_surface:a=>this.transferPixels(a,true),
+      buffer_get_surface:a=>this.transferPixels(a,false),
       surface_exists: a => Number(s.surfaces.has(int(a[0]))),
       surface_free: a => this.release(int(a[0])),
       surface_resize: a => this.resize(int(a[0]), int(a[1]), int(a[2])),
       surface_copy: a => this.copy(int(a[0]), int(a[1]), int(a[2]), int(a[3])),
       surface_copy_part: a => this.copy(int(a[0]), int(a[1]), int(a[2]), int(a[3]), int(a[4]), int(a[5]), int(a[6]), int(a[7])),
       surface_get_width: a => this.size(int(a[0])).w,
+      surface_getpixel:a=>this.pixel(a,false),surface_getpixel_ext:a=>this.pixel(a,true),
       surface_get_height: a => this.size(int(a[0])).h,
       surface_get_texture: a => s.surfaces.has(int(a[0])) ? this.textureHandle(int(a[0])) : -1,
       // Studio uploads untrimmed frames as individual textures, with full UVs.
       texture_get_width: a => { this.texture(a[0]); return 1 },
+      texture_is_ready:a=>+s.textures.has(int(a[0])),
       texture_get_height: a => { this.texture(a[0]); return 1 },
       texture_get_uvs: a => { this.texture(a[0]); return [0, 0, 1, 1] },
       texture_get_texel_width: a => 1 / this.textureSize(a[0]).w,
       texture_get_texel_height: a => 1 / this.textureSize(a[0]).h,
       sprite_get_uvs: a => this.source(int(a[0]), num(a[1])) ? [0, 0, 1, 1, 0, 0, 1, 1] : [],
+      sprite_get_info: a => {
+        const id = int(a[0]), sprite = this.spriteInfo(id)
+        if (!sprite) return undefined
+        const { width, height, frames } = sprite
+        this.rt.vm.reserve(16 + frames.length * 12)
+        this.rt.vm.spend(frames.length)
+        const info = new Struct()
+        Object.assign(info.fields, {
+          width, height, xoffset: sprite.ox, yoffset: sprite.oy, num_subimages: frames.length,
+          bbox_left: sprite.left, bbox_top: sprite.top, bbox_right: sprite.right, bbox_bottom: sprite.bottom,
+          frame_speed: sprite.playbackSpeed ?? sprite.speed, frame_type: sprite.speedType ?? 1,
+          frames: frames.map((_, sub) => {
+            const frame = new Struct()
+            Object.assign(frame.fields, {
+              x: 0, y: 0, w: width, h: height, crop_width: width, crop_height: height,
+              x_offset: 0, y_offset: 0, original_width: width, original_height: height,
+              texture: this.textureHandle(this.source(id, sub)?.texture ?? null),
+            })
+            return frame
+          }),
+        })
+        return info
+      },
       surface_set_target: a => this.setTarget(int(a[0])),
       surface_reset_target: () => this.resetTarget(),
       surface_get_target: () => p.target,
@@ -575,7 +850,23 @@ export class DrawSystem {
       }),
       draw_surface_stretched: apply(a => this.quad(int(a[0]),num(a[1]),num(a[2]),num(a[3]),num(a[4]),0,0,0,white,s.alpha)),
       draw_surface_part: part(true, false), draw_surface_part_ext: part(true, true),
+      draw_surface_general: general(true),
       sprite_get_texture: a => this.textureHandle(this.source(int(a[0]), num(a[1]))?.texture ?? null),
+      screen_save: saveScreen(false), screen_save_part: saveScreen(true),
+      sprite_add: (a,self) => {
+        const path=str(a[0])
+        let id=s.snapshots.get(path)
+        if (id===undefined || int(a[1])>1) return -1
+        // Do not allocate GPU surfaces on boot for every saved screenshot.
+        if (typeof id!=='number') {
+          const surface=this.createSurface(id.w,id.h)
+          this.sink?.writePixels?.(surface,id.pixels)
+          s.snapshots.set(path,surface)
+          id=surface
+        }
+        const {w,h}=this.size(id)
+        return api.sprite_create_from_surface([id,0,0,w,h,...a.slice(2)],self)
+      },
       sprite_create_from_surface: a => {
         const source = int(a[0])
         const x = int(a[1]), y = int(a[2]), width = int(a[3]), height = int(a[4])
@@ -598,6 +889,7 @@ export class DrawSystem {
           if (i.fields.sprite_index === id || i.fields.mask_index === id) i.box = undefined
         }
       }),
+      sprite_collision_mask:a=>this.collisionMask(a),
       shaders_are_supported: () => Number(this.sink?.supportsShaders !== false),
       shader_is_compiled: a => Number(this.sink?.supportsShaders !== false && !!this.rt.assets.shaders[int(a[0]) - SHADER]),
       shader_set: apply(a => {
@@ -622,6 +914,10 @@ export class DrawSystem {
         p.version++
       }),
     }
+    api.gpu_set_tex_filter=api.gpu_set_texfilter
+    api.gpu_set_texrepeat=api.gpu_set_tex_repeat
+    api.gpu_get_texrepeat=api.gpu_get_tex_repeat
+    api.gpu_get_tex_filter=api.gpu_get_texfilter
     for (const key of Object.keys(api)) if (key.includes('colour')) api[key.replace('colour', 'color')] = api[key]
     return api
   }

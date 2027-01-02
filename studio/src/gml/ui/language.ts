@@ -177,15 +177,15 @@ const parser: StreamParser<GmGmlState> = {
 export const gmGmlLanguage = StreamLanguage.define(parser);
 
 const gmGmlStyles: readonly TagStyle[] = [
-  { tag: tags.comment, color: "#8596aa", fontStyle: "italic" },
-  { tag: tags.docComment, color: "#95A9C8", fontStyle: "italic" },
-  { tag: tags.meta, color: "#C586C0" },
-  { tag: tags.keyword, color: "#82AAFF" },
-  { tag: gmFuncTag, color: "#DCDCAA" },
-  { tag: gmBuiltinTag, color: "#4EC9B0" },
-  { tag: tags.number, color: "#F0A878" },
-  { tag: tags.operator, color: "#CFCFCF" },
-  { tag: tags.string, color: "#C3E88D" }
+  { tag: tags.comment, color: "var(--ui-muted, #8596aa)", fontStyle: "italic" },
+  { tag: tags.docComment, color: "var(--ui-muted, #95A9C8)", fontStyle: "italic" },
+  { tag: tags.meta, color: "var(--ui-meta, #C586C0)" },
+  { tag: tags.keyword, color: "var(--ui-keyword, #82AAFF)" },
+  { tag: gmFuncTag, color: "var(--ui-warning, #DCDCAA)" },
+  { tag: gmBuiltinTag, color: "var(--ui-accent, #4EC9B0)" },
+  { tag: tags.number, color: "var(--ui-number, #F0A878)" },
+  { tag: tags.operator, color: "var(--ui-text, #CFCFCF)" },
+  { tag: tags.string, color: "var(--ui-string, #C3E88D)" }
 ];
 
 export const gmGmlHighlightStyle = HighlightStyle.define(gmGmlStyles);

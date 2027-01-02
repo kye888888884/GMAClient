@@ -107,6 +107,8 @@ export default function TextureGroupsModal({ open, onClose }) {
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const [assetFilter, setAssetFilter] = useState("");
+  const [selectedAssetKey, setSelectedAssetKey] = useState("");
+  const [moveTargetGroup, setMoveTargetGroup] = useState("");
   const [collapsed, setCollapsed] = useState({ sprite: false, tileset: false, font: false });
 
   // Inline create / rename prompt
@@ -145,6 +147,8 @@ export default function TextureGroupsModal({ open, onClose }) {
     setError("");
     setPickerOpen(false);
     setNameDialog(null);
+    setSelectedAssetKey("");
+    setMoveTargetGroup("");
     void load();
   }, [open, load]);
 
@@ -203,6 +207,26 @@ export default function TextureGroupsModal({ open, onClose }) {
     [allGroupAssets]
   );
 
+  const selectedAsset = useMemo(
+    () => (selectedAssetKey ? allGroupAssets.find((a) => `${a.kind}:${a.name}` === selectedAssetKey) || null : null),
+    [allGroupAssets, selectedAssetKey]
+  );
+
+  const otherGroups = useMemo(
+    () => (currentGroup ? groups.filter((g) => g.name !== currentGroup.name) : []),
+    [groups, currentGroup]
+  );
+
+  useEffect(() => {
+    if (!selectedAsset) {
+      setMoveTargetGroup("");
+      return;
+    }
+    setMoveTargetGroup((prev) =>
+      otherGroups.some((g) => g.name === prev) ? prev : (otherGroups[0]?.name || "")
+    );
+  }, [selectedAsset, otherGroups]);
+
   const availableForPicker = useMemo(() => {
     if (!currentGroup) return [];
     const q = pickerQuery.trim().toLowerCase();
@@ -218,6 +242,22 @@ export default function TextureGroupsModal({ open, onClose }) {
     () => (currentGroup ? invalidParentNames(groups, currentGroup.name) : new Set()),
     [groups, currentGroup]
   );
+
+  const formatOptions = useMemo(() => {
+    const opts = [...FORMAT_OPTIONS];
+    if (draft?.compressFormat && !opts.some((o) => o.value === draft.compressFormat)) {
+      opts.push({ value: draft.compressFormat, label: draft.compressFormat });
+    }
+    return opts;
+  }, [draft?.compressFormat]);
+
+  const loadTypeOptions = useMemo(() => {
+    const opts = [...LOAD_TYPE_OPTIONS];
+    if (draft?.loadType && !opts.some((o) => o.value === draft.loadType)) {
+      opts.push({ value: draft.loadType, label: draft.loadType });
+    }
+    return opts;
+  }, [draft?.loadType]);
 
   const requestClose = useCallback(() => {
     if (busy) return;
@@ -346,6 +386,9 @@ export default function TextureGroupsModal({ open, onClose }) {
       setMessage(`리소스 ${res.updated.length}개를 "${targetGroup}" 그룹으로 이동했습니다.`);
       setPickerOpen(false);
       setPickerSelected(new Set());
+      if (selectedAssetKey && list.some((entry) => `${entry.kind}:${entry.name}` === selectedAssetKey) && targetGroup !== currentGroup?.name) {
+        setSelectedAssetKey("");
+      }
       await load(currentGroup?.name);
       window.dispatchEvent(new CustomEvent("gma-texture-groups-changed"));
     } catch (err) {
@@ -359,25 +402,10 @@ export default function TextureGroupsModal({ open, onClose }) {
     if (nextName === selectedName) return;
     if (dirty && !window.confirm("저장하지 않은 설정 변경 사항을 버리고 다른 그룹으로 이동할까요?")) return;
     setSelectedName(nextName);
+    setSelectedAssetKey("");
     setMessage("");
     setError("");
   }
-
-  const formatOptions = useMemo(() => {
-    const opts = [...FORMAT_OPTIONS];
-    if (draft?.compressFormat && !opts.some((o) => o.value === draft.compressFormat)) {
-      opts.push({ value: draft.compressFormat, label: draft.compressFormat });
-    }
-    return opts;
-  }, [draft?.compressFormat]);
-
-  const loadTypeOptions = useMemo(() => {
-    const opts = [...LOAD_TYPE_OPTIONS];
-    if (draft?.loadType && !opts.some((o) => o.value === draft.loadType)) {
-      opts.push({ value: draft.loadType, label: draft.loadType });
-    }
-    return opts;
-  }, [draft?.loadType]);
 
   return (
     <div
@@ -509,45 +537,60 @@ export default function TextureGroupsModal({ open, onClose }) {
                         {items.length === 0 ? (
                           <div className="px-2 py-1 text-[10px] text-[#666]">없음</div>
                         ) : (
-                          items.map((item) => (
-                            <div
-                              key={`${item.kind}:${item.name}`}
-                              className="group flex items-center gap-1.5 rounded-[2px] px-1.5 py-0.5 hover:bg-[#2D2D2D]"
-                            >
-                              {item.thumbUrl ? (
-                                <img
-                                  src={item.thumbUrl}
-                                  alt=""
-                                  loading="lazy"
-                                  className="h-4 w-4 shrink-0 rounded-[1px] bg-[#141414] object-contain"
-                                />
-                              ) : (
-                                <span className="h-4 w-4 shrink-0" />
-                              )}
-                              <span className="min-w-0 flex-1 truncate" title={item.path}>
-                                {item.name}
-                              </span>
-                              {item.for3d && (
-                                <span
-                                  title="Separate Texture Page (For3D) 활성화됨 — 실제 빌드 시 별도 페이지 사용"
-                                  className="shrink-0 rounded-[2px] border border-[#3E6350] bg-[#21382B] px-1 text-[9px] text-[#83DFA7]"
-                                >
-                                  3D
-                                </span>
-                              )}
-                              {currentGroup?.name !== defaultGroup && (
+                          items.map((item) => {
+                            const key = `${item.kind}:${item.name}`;
+                            const isSelected = key === selectedAssetKey;
+                            return (
+                              <div
+                                key={key}
+                                className={`group flex items-center gap-1 rounded-[2px] pr-1 ${
+                                  isSelected
+                                    ? "bg-[#253B2E] text-white ring-1 ring-[#3CA86B]/70"
+                                    : "hover:bg-[#2D2D2D]"
+                                }`}
+                              >
                                 <button
                                   type="button"
-                                  disabled={busy}
-                                  title={`${defaultGroup} 그룹으로 되돌리기`}
-                                  onClick={() => assignAssets(defaultGroup, [{ kind: item.kind, name: item.name }])}
-                                  className="hidden shrink-0 rounded-[2px] p-0.5 text-[#9E9E9E] hover:bg-[#3F3F3F] hover:text-white group-hover:block"
+                                  onClick={() => setSelectedAssetKey(key)}
+                                  aria-pressed={isSelected}
+                                  className="flex min-w-0 flex-1 items-center gap-1.5 px-1.5 py-0.5 text-left"
                                 >
-                                  <X size={11} />
+                                  {item.thumbUrl ? (
+                                    <img
+                                      src={item.thumbUrl}
+                                      alt=""
+                                      loading="lazy"
+                                      className="h-4 w-4 shrink-0 rounded-[1px] bg-[#141414] object-contain"
+                                    />
+                                  ) : (
+                                    <span className="h-4 w-4 shrink-0" />
+                                  )}
+                                  <span className="min-w-0 flex-1 truncate" title={item.path}>
+                                    {item.name}
+                                  </span>
+                                  {item.for3d && (
+                                    <span
+                                      title="Separate Texture Page (For3D) 활성화됨 — 실제 빌드 시 별도 페이지 사용"
+                                      className="shrink-0 rounded-[2px] border border-[#3E6350] bg-[#21382B] px-1 text-[9px] text-[#83DFA7]"
+                                    >
+                                      3D
+                                    </span>
+                                  )}
                                 </button>
-                              )}
-                            </div>
-                          ))
+                                {currentGroup?.name !== defaultGroup && (
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    title={`${defaultGroup} 그룹으로 되돌리기`}
+                                    onClick={() => assignAssets(defaultGroup, [{ kind: item.kind, name: item.name }])}
+                                    className="hidden shrink-0 rounded-[2px] p-0.5 text-[#9E9E9E] hover:bg-[#3F3F3F] hover:text-white group-hover:block"
+                                  >
+                                    <X size={11} />
+                                  </button>
+                                )}
+                              </div>
+                            );
+                          })
                         )}
                       </div>
                     )}
@@ -600,20 +643,94 @@ export default function TextureGroupsModal({ open, onClose }) {
                 </div>
               ) : (
                 <div className="grid max-h-[168px] grid-cols-[repeat(auto-fill,minmax(52px,1fr))] gap-1.5 overflow-y-auto rounded-[3px] border border-[#303030] bg-[repeating-conic-gradient(#262626_0%_25%,#1f1f1f_0%_50%)_50%_/_14px_14px] p-2">
-                  {previewItems.slice(0, 60).map((item) => (
-                    <div
-                      key={`${item.kind}:${item.name}`}
-                      title={`${item.name} (${item.width || 0}×${item.height || 0})`}
-                      className="flex h-12 w-full items-center justify-center rounded-[2px] border border-[#3A3A3A]/70 bg-[#141414]/40 p-0.5"
-                    >
-                      <img src={item.thumbUrl} alt={item.name} loading="lazy" className="max-h-full max-w-full object-contain" />
-                    </div>
-                  ))}
+                  {previewItems.slice(0, 60).map((item) => {
+                    const key = `${item.kind}:${item.name}`;
+                    const isSelected = key === selectedAssetKey;
+                    return (
+                      <button
+                        type="button"
+                        key={key}
+                        onClick={() => setSelectedAssetKey(key)}
+                        title={`${item.name} (${item.width || 0}×${item.height || 0})`}
+                        aria-pressed={isSelected}
+                        className={`flex h-12 w-full items-center justify-center rounded-[2px] border p-0.5 ${
+                          isSelected
+                            ? "border-[#5CD68D] bg-[#253B2E]/70 ring-1 ring-[#5CD68D]"
+                            : "border-[#3A3A3A]/70 bg-[#141414]/40 hover:border-[#6A6A6A]"
+                        }`}
+                      >
+                        <img src={item.thumbUrl} alt={item.name} loading="lazy" className="max-h-full max-w-full object-contain" />
+                      </button>
+                    );
+                  })}
                   {previewItems.length > 60 && (
                     <div className="flex h-12 items-center justify-center rounded-[2px] bg-[#2A2A2A] text-[10px] text-[#A8A8A8]">
                       +{previewItems.length - 60}
                     </div>
                   )}
+                </div>
+              )}
+
+              {selectedAsset && (
+                <div className="mt-2 flex flex-wrap items-center gap-2 rounded-[3px] border border-[#3CA86B]/60 bg-[#1B2620] px-2.5 py-1.5 text-[11px]">
+                  {selectedAsset.thumbUrl && (
+                    <img
+                      src={selectedAsset.thumbUrl}
+                      alt=""
+                      className="h-7 w-7 shrink-0 rounded-[2px] border border-[#3A3A3A] bg-[#141414] object-contain"
+                    />
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5">
+                      <span className="truncate font-semibold text-white">{selectedAsset.name}</span>
+                      <span className="shrink-0 rounded-[2px] border border-[#3A3A3A] bg-[#252525] px-1 text-[9px] text-[#AFAFAF]">
+                        {KIND_META[selectedAsset.kind]?.label || selectedAsset.kind}
+                      </span>
+                      {selectedAsset.for3d && (
+                        <span className="shrink-0 rounded-[2px] border border-[#3E6350] bg-[#21382B] px-1 text-[9px] text-[#83DFA7]">
+                          For3D 별도 페이지
+                        </span>
+                      )}
+                    </div>
+                    <div className="truncate text-[10px] text-[#9E9E9E]" title={selectedAsset.path}>
+                      {selectedAsset.kind === "sprite"
+                        ? `${selectedAsset.width || 0}×${selectedAsset.height || 0} · ${selectedAsset.frameCount || 1}f · 추정 ${formatBytes(selectedAsset.estimatedBytes || 0)}`
+                        : selectedAsset.kind === "tileset"
+                          ? `타일 ${selectedAsset.tileWidth || 0}×${selectedAsset.tileHeight || 0}${selectedAsset.spriteName ? ` · ${selectedAsset.spriteName}` : ""}`
+                          : `${selectedAsset.fontName || selectedAsset.name} · ${selectedAsset.size || 0}pt`}
+                    </div>
+                  </div>
+                  {otherGroups.length > 0 && (
+                    <div className="flex items-center gap-1">
+                      <select
+                        value={moveTargetGroup}
+                        disabled={busy}
+                        onChange={(e) => setMoveTargetGroup(e.target.value)}
+                        aria-label="이동할 Texture Group"
+                        className="h-6 rounded-[3px] border border-[#424242] bg-[#1E1E1E] px-1.5 text-[10px] text-[#DCDCDC]"
+                      >
+                        {otherGroups.map((g) => (
+                          <option key={g.name} value={g.name}>{g.name}</option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        disabled={busy || !moveTargetGroup}
+                        onClick={() => assignAssets(moveTargetGroup, [{ kind: selectedAsset.kind, name: selectedAsset.name }])}
+                        className="h-6 rounded-[3px] border border-[#3CA86B] bg-[#2D8A56] px-2 text-[10px] font-medium text-white hover:bg-[#36A364] disabled:opacity-40"
+                      >
+                        이동
+                      </button>
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setSelectedAssetKey("")}
+                    title="선택 해제"
+                    className="grid h-6 w-6 place-items-center rounded-[2px] text-[#9E9E9E] hover:bg-[#333333] hover:text-white"
+                  >
+                    <X size={12} />
+                  </button>
                 </div>
               )}
             </div>

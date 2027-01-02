@@ -22,6 +22,9 @@ function descriptor(type: ResourceType, label: string,
   };
 }
 
+// The main workspace already owns its embedded room document. Studio has no
+// embedded Rooms tab, so use its floating host for both the tree and Ctrl+P.
+const studio = typeof location !== "undefined" && location.pathname.startsWith("/avoidance");
 export const registry: Record<ResourceType, ResourceEditorDescriptor> = {
   sprite: descriptor("sprite", "스프라이트", {
     loadPane: () => import("./SpriteEditorPane"),
@@ -46,7 +49,10 @@ export const registry: Record<ResourceType, ResourceEditorDescriptor> = {
   font: descriptor("font", "폰트", { loadPane: () => import("./FontEditorPane") }),
   path: descriptor("path", "패스", { loadPane: () => import("./PathEditorPane") }),
   sound: descriptor("sound", "사운드", { loadPane: () => import("./SoundEditorPane") }),
-  room: descriptor("room", "룸", { presentation: "gma-only" }),
+  room: descriptor("room", "룸", studio ? {
+    loadPane: () => import("./RoomEditorPane"),
+    defaultSize: { width: 1360, height: 800 }, minSize: { width: 980, height: 600 }
+  } : { presentation: "gma-only" }),
   tileset: descriptor("tileset", "타일셋", { presentation: "gma-only" }),
   sequence: descriptor("sequence", "시퀀스", { presentation: "gma-only" }),
   extension: descriptor("extension", "익스텐션", { presentation: "gma-only" })

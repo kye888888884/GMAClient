@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { randomUUID } from "node:crypto";
+import { writeJsonAtomicSync } from "./atomicFs.js";
 
 const sections = new Set(["backup", "autotile_meta", "brush_builder", "sequence_meta",
   "3d_models", "room_3d", "sprite_layers", "history", "dev_logs", "particle_meta", "path_grid", "avoidance"]);
@@ -30,20 +30,14 @@ export function cachePath(root, section, ...parts) {
 }
 
 export function writeJsonAtomic(file, data) {
-  const temp = file + "." + randomUUID() + ".tmp";
-  try {
-    fs.writeFileSync(temp, JSON.stringify(data, null, 2) + "\n", { flag: "wx" });
-    fs.renameSync(temp, file);
-  } finally {
-    fs.rmSync(temp, { force: true });
-  }
+  writeJsonAtomicSync(file, data);
 }
 
 // Copy only known project data. Never follow links or replace newer files.
 // A per-directory marker prevents resurrecting deleted items on later opens.
-export async function prepareCache(root) {
-  const old = path.join(root, "_gm_client");
+export async function prepareCache(root, old = path.join(root, "_gm_client")) {
   const legacy = fs.lstatSync(old, { throwIfNoEntry: false })?.isDirectory();
+  const imported = [];
   for (const section of sections) {
     const dir = cachePath(root, section);
     fs.mkdirSync(dir, { recursive: true });
@@ -60,5 +54,7 @@ export async function prepareCache(root) {
       }
     });
     fs.writeFileSync(marker, "", { flag: "wx" });
+    imported.push(section);
   }
+  return imported;
 }

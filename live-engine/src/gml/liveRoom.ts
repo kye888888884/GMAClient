@@ -83,6 +83,7 @@ export function planRoomEdit(rt:GmlRuntime,next:GmRoom,scene:RoomScene) {
         continue
       }
       if (a.layer!==b.layer) rt.writeField(i,'layer',b.layer)
+      if (a.layer!==b.layer || i.drawOrder <= 0) i.drawOrder = -(b.layerOrder ?? 0)
       for (const key of ['x','y'] as const) if (a[key]!==b[key]) {
         rt.writeField(i,key,b[key])
         rt.writeField(i,key+'start',b[key])
@@ -107,8 +108,9 @@ export function planRoomEdit(rt:GmlRuntime,next:GmRoom,scene:RoomScene) {
         layer.map=undefined
       else rt.state.layers=rt.state.layers.filter(item=>item!==layer)
     }
-    for (const b of next.instances) {
-      if (before.get(b.name)?.objectId.name!==b.objectId.name) rt.spawnPlacement(b,rt.layer(b.layer)!)
-    }
+    for (const name of before.keys()) if (!after.has(name)) rt.state.placementIds.delete(name)
+    const added=next.instances.filter(b=>before.get(b.name)?.objectId.name!==b.objectId.name)
+    for (const b of added) rt.reservePlacement(b.name)
+    for (const b of added) rt.spawnPlacement(b,rt.layer(b.layer)!)
   }}
 }

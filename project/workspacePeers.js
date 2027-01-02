@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-
+import { fail } from "./projectPath.js";
 
 // This stream outlives the individual project routers. It stays connected
 // while a tab is hidden, unlike the optional live rendering subscription.
@@ -48,7 +48,7 @@ export function workspacePeers(router, generation) {
     studioOpen: () => [...clients.values()].some(res=>res.studio),
     get pending() { return !!attempt; },
     async prepare() {
-      if (attempt) throw Object.assign(new Error("이미 프로젝트를 전환하고 있습니다."),{status:409});
+      if (attempt) fail("이미 프로젝트를 전환하고 있습니다.",409);
       const id=randomUUID(),waiting=new Set(clients.keys());
       await new Promise((resolve,reject)=>{
         const timer=setTimeout(()=>attempt?.id===id && attempt.cancel("다른 편집기의 저장 확인이 지연되어 전환을 취소했습니다."),12000);

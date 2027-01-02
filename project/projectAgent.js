@@ -32,14 +32,36 @@ function readTargetKey(name, args = {}) {
   return null;
 }
 
-function writeTargetPrefix(name, args = {}) {
-  if (name === "script_upsert" && args?.name) return `res:scripts:${args.name}:`;
-  if (name === "object_upsert" && args?.name) return `res:objects:${args.name}:`;
-  if (name === "shader_upsert" && args?.name) return `res:shaders:${args.name}:`;
-  if ((name === "room_upsert" || name === "room_upsert_layer" || name === "room_place_instance") && (args?.roomName || args?.name)) {
-    return `room:${args.roomName ?? args.name}:`;
+function writeTargetPrefixes(name, args = {}) {
+  const prefixes = [];
+  if (name === "script_upsert" && args?.name) prefixes.push(`res:scripts:${args.name}:`);
+  else if (name === "object_upsert" && args?.name) prefixes.push(`res:objects:${args.name}:`);
+  else if (name === "shader_upsert" && args?.name) prefixes.push(`res:shaders:${args.name}:`);
+  else if (name === "timeline_upsert" && args?.name) prefixes.push(`res:timelines:${args.name}:`);
+  else if ((name === "sprite_inspect_or_update" || name === "sprite_generate_image" || name === "sprite_fill_empty") && args?.name) {
+    prefixes.push(`res:sprites:${args.name}:`);
+  } else if ((name === "sound_upsert" || name === "sound_generate_sfx") && args?.name) {
+    prefixes.push(`res:sounds:${args.name}:`);
+  } else if (name === "font_upsert" && args?.name) prefixes.push(`res:fonts:${args.name}:`);
+  else if (name === "tileset_inspect_or_update" && args?.name) prefixes.push(`res:tilesets:${args.name}:`);
+  else if (name === "particle_system_upsert" && args?.name) prefixes.push(`res:particles:${args.name}:`);
+  else if (name === "sequence_upsert" && args?.name) prefixes.push(`res:sequences:${args.name}:`);
+  else if (name === "path_upsert" && args?.name) prefixes.push(`res:paths:${args.name}:`);
+  else if (name === "anim_curve_upsert" && args?.name) prefixes.push(`res:animcurves:${args.name}:`);
+  else if (name === "extension_inspect_or_update" && args?.name) prefixes.push(`res:extensions:${args.name}:`);
+  else if ((name === "room_upsert" || name === "room_upsert_layer" || name === "room_place_instance" ||
+      name === "room_place_3d_prop" || name === "room_place_3d_camera") && (args?.roomName || args?.name)) {
+    const room = args.roomName ?? args.name;
+    prefixes.push(`room:${room}:`, `res:rooms:${room}:`);
+  } else if (name === "resource_delete" && args?.type && args?.name) {
+    prefixes.push(`res:${args.type}:${args.name}:`);
+    if (args.type === "rooms") prefixes.push(`room:${args.name}:`);
   }
-  return null;
+  return prefixes;
+}
+
+function writeTargetPrefix(name, args = {}) {
+  return writeTargetPrefixes(name, args)[0] ?? null;
 }
 
 const COMPACT_THRESHOLD_TOKENS = 500_000; // Matches Gemini CLI model.compressionThreshold (0.5 of 1M)
@@ -190,6 +212,7 @@ function describeToolActivity(name, args = {}) {
   if (name === "game_playtest") return "플레이 검사 실행 중";
   if (name === "game_plan_update") return "기획 정리 중";
   if (name === "step_plan") return "작업 단계 갱신 중";
+  if (name === "math_eval") return "수치·행렬 계산 검증 중";
   return `${name} 실행 중${short}`;
 }
 
@@ -217,7 +240,8 @@ function summarizeStepTools(calls) {
     sound_generate_sfx: "효과음 생성",
     game_playtest: "플레이 검사",
     game_plan_update: "기획 갱신",
-    step_plan: "단계 갱신"
+    step_plan: "단계 갱신",
+    math_eval: "수치 검증"
   };
   for (const call of calls) {
     const label = labels[call.name] || call.name;
@@ -344,6 +368,7 @@ export async function runAgent(ctx, body, emit, generate = callGeminiGenerateCon
   if (input.gamePlan?.tasks?.length) input.taskProgress = await taskProgress(ctx,input.gamePlan.tasks);
   const groups = chooseGroups(body,input);
   let playStarted = false;
+  let playPassedRevision = -1;
   const firstParts = [{ text: JSON.stringify(input) }];
   if (ctx.vision !== false && userImages.length) {
     for (const img of userImages) firstParts.push({ inlineData: { mimeType: "image/png", data: img.data } });
@@ -422,7 +447,9 @@ export async function runAgent(ctx, body, emit, generate = callGeminiGenerateCon
         pushProgress("verify", "변경된 GML·셰이더와 프로젝트 참조를 검증했습니다.");
         emit("status",{phase:"verify",message:"변경된 GML·셰이더와 프로젝트 참조를 확인하고 있습니다."});
         const files = edited.filter(f=>/\.(?:gml|vsh|fsh)$/i.test(f));
-        const reuseManual = body.compile !== true && manualValidation?.revision === ctx.tx.revision &&
+        const playtestCovered = body.playtest === true && playPassedRevision === ctx.tx.revision;
+        const wantVmCompile = body.compile === true || (body.playtest === true && !playtestCovered);
+        const reuseManual = !wantVmCompile && manualValidation?.revision === ctx.tx.revision &&
           !manualValidation.result.incomplete && (
             manualValidation.files === null
               ? manualValidation.result.skipped === 0
@@ -432,11 +459,14 @@ export async function runAgent(ctx, body, emit, generate = callGeminiGenerateCon
           validation = manualValidation.result;
         } else {
           try {
-            validation = await validateProject(ctx, files, body.compile === true);
+            validation = await validateProject(ctx, files, wantVmCompile);
           } catch {
             ctx.signal.throwIfAborted();
             validation = {checked:0,errors:0,warnings:0,skipped:files.length,incomplete:true,issues:[],diagnostics:[]};
           }
+        }
+        if (playtestCovered && validation && !validation.build) {
+          validation = { ...validation, build: { status: "passed", source: "playtest" } };
         }
         ctx.signal.throwIfAborted();
         const buildError = validation.build?.errors?.some(line=>files.some(f=>line.includes(f.split("/")[1])));
@@ -514,11 +544,15 @@ export async function runAgent(ctx, body, emit, generate = callGeminiGenerateCon
         } else {
           const previous = ctx.tx.revision;
           const result = await tool.handler(group==="play" ? {...ctx,playtestAuthorized:true} : {...ctx,onStepPlan}, call.args);
+          if (group === "play" && result?.status === "captured") playPassedRevision = ctx.tx.revision;
           if (readKey) activeReads.add(readKey);
-          const writePrefix = writeTargetPrefix(call.name, call.args);
-          if (writePrefix) {
+          const writePrefixes = writeTargetPrefixes(call.name, call.args);
+          if (writePrefixes.length || ctx.tx.revision !== previous) {
             for (const key of activeReads) {
-              if (key.startsWith(writePrefix)) activeReads.delete(key);
+              if (writePrefixes.some(prefix => key.startsWith(prefix)) ||
+                  (ctx.tx.revision !== previous && (key === "overview" || key.startsWith("list:") || key.startsWith("graph:")))) {
+                activeReads.delete(key);
+              }
             }
           }
           if (call.name==="model3d_assign_textures" || call.name==="model3d_compile_and_inspect") {
@@ -549,6 +583,7 @@ export async function runAgent(ctx, body, emit, generate = callGeminiGenerateCon
         }
       } catch (error) {
         if (error.rollbackFailed) throw error;
+        if (call.name === "game_playtest" && error.preLaunch) playStarted = false;
         if (error.textureIssue) {
           rejectedTextures.add(call.name+" · "+call.args.name);
           groups.add("assets");
@@ -634,11 +669,17 @@ export function registerAgent(app, services) {
     pending.resolve({ approved: approved === true, allowAuto: allowAuto === true });
     res.json({ ok: true, approved: approved === true, allowAuto: allowAuto === true });
   });
-  app.post(routes("rollback"), (req, res) => {
+  app.post(routes("rollback"), async (req, res) => {
     if (busy) return res.status(409).json({ error: "에이전트 작업이 진행 중입니다." });
     try {
-      const paths = rollbackTransaction(base, req.body?.transactionId, getGeminiUsageUserKey(req));
-      services.refresh(paths);
+      const execute = () => {
+        const paths = rollbackTransaction(base, req.body?.transactionId, getGeminiUsageUserKey(req));
+        services.refresh(paths);
+        return paths;
+      };
+      const paths = typeof services.withWriteLock === "function"
+        ? await services.withWriteLock(execute)
+        : execute();
       res.json({ ok: true, paths });
     } catch (error) { res.status(409).json({ error: error.message }); }
   });

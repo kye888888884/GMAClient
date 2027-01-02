@@ -2,6 +2,7 @@ import type { GmlAssets } from '../resources'
 import type { GmlObject, GmlProject, GmlScript, GmlShader } from '../../types/gml'
 import { eventLabel } from '../../types/gml'
 import { eventPath, placementPath, scriptPath, shaderPath, roomPath } from '../paths'
+import { newShader } from '../defaults'
 
 export type DocumentId =
   | { kind: 'object'; name: string; event: string }
@@ -86,4 +87,51 @@ export function uniqueName(p: GmlProject, a: GmlAssets, prefix: string) {
 export function defaultLayer(p: GmlProject, a: GmlAssets) {
   const layers = a.rooms.find(room => room.name === p.room)?.layers ?? []
   return ((a.native ? layers.find(l => l.visible !== false) : layers.find(l => l.name === 'World')) ?? layers[0])?.name ?? ''
+}
+export function addEffects(p: GmlProject, a: GmlAssets) {
+  const name = uniqueName(p,a,'objPrism')
+  const shader = uniqueName(p,a,'shdPrism')
+  const obj: GmlObject = { name, events: {
+    Create_0: `// 서피스와 파티클을 한 번 준비합니다.
+buf = -1;
+clock_s = 0;
+use_fx = shaders_are_supported() && shader_is_compiled(${shader});
+if (use_fx) u_time = shader_get_uniform(${shader}, "u_time");
+ps = part_system_create();
+part_system_automatic_draw(ps, false);
+spark = part_type_create();
+part_type_shape(spark, pt_shape_flare);
+part_type_life(spark, 24, 62);
+part_type_speed(spark, 0.8, 3.2, -0.01, 0);
+part_type_direction(spark, 0, 360, 1.4, 0);
+part_type_size(spark, 0.25, 0.55, -0.003, 0);
+part_type_color3(spark, c_white, c_aqua, c_blue);
+part_type_alpha3(spark, 1, 0.8, 0);
+part_type_blend(spark, true);`,
+    Step_0: `clock_s += 1 / 50;
+part_particles_create(ps, 180, 180, spark, 4);`,
+    Draw_0: `// 표면에 그린 뒤 셰이더를 통해 합성합니다.
+if (!surface_exists(buf)) {
+    buf = surface_create(360, 360);
+}
+surface_set_target(buf);
+draw_clear_alpha(c_black, 0);
+part_system_drawit(ps);
+surface_reset_target();
+
+if (use_fx) {
+    shader_set(${shader});
+    shader_set_uniform_f(u_time, clock_s * 2);
+}
+gpu_set_blendmode(bm_add);
+draw_surface(buf, x - 180, y - 180);
+gpu_set_blendmode(bm_normal);
+if (use_fx) shader_reset();`,
+    CleanUp_0: `if (surface_exists(buf)) surface_free(buf);
+part_system_destroy(ps);
+part_type_destroy(spark);`,
+  } }
+  const project: GmlProject = { ...p, objects: [...p.objects,obj], shaders: [...p.shaders,newShader(shader)],
+    instances: [...p.instances,{ object: name, room: p.room, layer: defaultLayer(p,a), x: 400, y: 184 }] }
+  return { project, id: { kind: 'object', name, event: 'Draw_0' } as DocumentId }
 }

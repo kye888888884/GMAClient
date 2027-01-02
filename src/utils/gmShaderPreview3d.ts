@@ -579,7 +579,6 @@ export class GmShaderPreview3DEngine {
   private colorRT: RenderTarget | null = null;
   private gbufferRT: RenderTarget | null = null;
   private shadowRT: RenderTarget;
-  private effectRT: RenderTarget | null = null;
   private destroyed = false;
   private shaderName = "";
   private vsh = "";
@@ -681,10 +680,8 @@ export class GmShaderPreview3DEngine {
     if (!this.colorRT || this.colorRT.width !== w || this.colorRT.height !== h) {
       disposeRenderTarget(this.gl, this.colorRT);
       disposeRenderTarget(this.gl, this.gbufferRT);
-      disposeRenderTarget(this.gl, this.effectRT);
       this.colorRT = createRenderTarget(this.gl, w, h, false);
       this.gbufferRT = createRenderTarget(this.gl, w, h, true);
-      this.effectRT = createRenderTarget(this.gl, w, h, false);
     }
   }
 
@@ -864,7 +861,7 @@ export class GmShaderPreview3DEngine {
     this.syncCanvasSize();
     const w = this.canvas.width;
     const h = this.canvas.height;
-    if (!this.colorRT || !this.gbufferRT || !this.effectRT) return;
+    if (!this.colorRT || !this.gbufferRT) return;
 
     const camera = options.camera || DEFAULT_SHADER_3D_CAMERA;
     const light = options.light || DEFAULT_SHADER_3D_LIGHT;
@@ -1096,7 +1093,7 @@ export class GmShaderPreview3DEngine {
     disposeRenderTarget(gl, this.colorRT);
     disposeRenderTarget(gl, this.gbufferRT);
     disposeRenderTarget(gl, this.shadowRT);
-    disposeRenderTarget(gl, this.effectRT);
+    try { gl.getExtension("WEBGL_lose_context")?.loseContext(); } catch {}
   }
 }
 

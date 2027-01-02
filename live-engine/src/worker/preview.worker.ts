@@ -42,12 +42,12 @@ tasks.port1.onmessage = () => waiting.shift()?.()
 function yieldToInput() {
   return new Promise<void>(resolve => { waiting.push(resolve); tasks.port2.postMessage(null) })
 }
-function scheduleWarmup(player: Playback,id: number) {
+function scheduleWarmup(player: Playback,id: number,delay: number) {
   const slice = () => {
     if (disposed || latest !== id) return
-    if (player.warmSlice(performance.now()+4)) warmTimer = setTimeout(slice,6)
+    if (player.warmSlice(performance.now()+5)) warmTimer = setTimeout(slice,4)
   }
-  warmTimer = setTimeout(slice,250)
+  warmTimer = setTimeout(slice,delay)
 }
 let session: Promise<Awaited<ReturnType<typeof initialize>>> | undefined
 
@@ -73,6 +73,7 @@ async function initialize(options?: EngineOptions) {
     catch (error) { renderer.dispose(); throw error }
   }
   const player = new Playback(pack.assets,stream ?? renderer,config)
+  if ('pack' in data) player.saves=data.saves
   const close = () => {
     canvas.removeEventListener('webglcontextlost',lost)
     player.dispose()
@@ -102,7 +103,7 @@ async function processRequest(message: PreviewRequest) {
       await yieldToInput()
       if (id !== latest) return
     }
-    const { player, renderer, stream } = await (session ??= initialize(message.engine))
+    const { player, renderer, stream, config } = await (session ??= initialize(message.engine))
     if (id !== latest) return
     current = player
     if (message.delta && !player.expandDelta(message)) {
@@ -123,10 +124,17 @@ async function processRequest(message: PreviewRequest) {
       if (id !== latest) return
     }
     if (stream && message.load) {
-      await stream.prepareStart(message.load.project,before,message.hot)
+      await stream.prepareStart(message.load.project,before,message.hot || message.pausedEdit)
       if (id !== latest) return
     }
-    player.start(message,roomPlan?.sources)
+    const start=()=>player.start(message,roomPlan?.sources)
+    try {
+      start()
+    } catch (error) {
+      if (!stream || !message.load || before || message.liveEdit || config.mode!=='run') throw error
+      await stream.recoverStart(message.load.project,error,start,()=>id===latest)
+      if (id!==latest) return
+    }
     if (roomPlan && stream) {
       roomPlan.apply()
       await stream.prepareStart(player.rt.project,player.rt,true)
@@ -152,7 +160,9 @@ async function processRequest(message: PreviewRequest) {
       if (id !== latest) return
     }
     if (stream && (stream.waiting || player.rt.pendingRoom)) {
+      const entering = player.rt.pendingRoom
       await stream.settle(player.rt)
+      if (entering) player.roomReady()
       if (id !== latest) return
       changed = true
     }
@@ -162,7 +172,9 @@ async function processRequest(message: PreviewRequest) {
       do {
         player.advance(message)
         if (stream && (stream.waiting || player.rt.pendingRoom)) {
+          const entering = player.rt.pendingRoom
           await stream.settle(player.rt)
+          if (entering) player.roomReady()
           if (id !== latest) return
         }
         changed = true
@@ -176,9 +188,21 @@ async function processRequest(message: PreviewRequest) {
       await yieldToInput()
       if (id !== latest) return
     }
-    const bitmap = changed ? renderer.canvas.transferToImageBitmap() : undefined
-    port.postMessage({ id, kind: 'frame', state: { ...player.status(), symbols: message.load ? player.rt.symbols() : undefined }, bitmap, sounds: player.sounds }, bitmap ? [bitmap] : [])
-    scheduleWarmup(player,id)
+    // A transition or game_end can consume a tick without producing a
+    // picture. The transferred canvas is empty until Draw runs again.
+    const drawn = !player.rt.liveRun || player.rt.presentedFrame === player.rt.frame
+    // A structural edit can replay input from the start. The original run
+    // already committed those saves. Hot edits still execute a real tick.
+    const replay = before !== player.rt && !!message.replayInputs
+    const saves = player.rt.state.data.takeChanges(player.rt.draw,replay)
+    const bitmap = changed && drawn ? renderer.canvas.transferToImageBitmap() : undefined
+    port.postMessage({ id, kind: 'frame', state: { ...player.status(), symbols: message.load ? player.rt.symbols() : undefined }, bitmap, sounds: player.sounds, saves }, bitmap ? [bitmap] : [])
+    // A 250ms debounce never fires during continuous 50/60 Hz playback.
+    // Prioritize a new pointer destination over speculation while scrubbing.
+    if (config.mode==='preview') {
+      const delay = message.pausedEdit || !config.studio ? 250 : message.seek ? 80 : 1
+      scheduleWarmup(player,id,delay)
+    }
     if (!player.rt.frame && !player.rt.state.music.length) {
       void player.firstMusic(() => latest === id).then(clip => {
         if (clip && id === latest) port.postMessage({id,kind:'music',clip})

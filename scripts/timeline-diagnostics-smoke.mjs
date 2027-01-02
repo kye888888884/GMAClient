@@ -1,5 +1,4 @@
-import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { selectedProject } from "./selectedProject.mjs";
 import {
   GmlParserManager,
   filterTimelineMomentDiagnostics
@@ -9,15 +8,11 @@ import {
   createTimelineSymbolCache
 } from "../src/utils/timelineAnalyzer.js";
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const yypPath = path.resolve(__dirname, "../../YoYoYo_GM.yyp");
+const { yypPath } = selectedProject();
 
-const [{ GameMakerProject }, parser] = await Promise.all([
-  import("@bscotch/gamemaker-project"),
-  import("@bscotch/gml-parser")
-]);
-const project = await GameMakerProject.open(yypPath);
-const analyzer = await parser.analyzeProject(project);
+// Keep the same declaration-only libraries as the editor. Call fileDiagnostics
+// directly below so these assertions still see the unfiltered parser output.
+const { analyzer, parserModules: parser } = await new GmlParserManager(() => yypPath).initialize();
 
 async function rawDiagnostics(relativeId, code) {
   const source = { id: relativeId, kind: "script", asset: "TimelineSmoke" };

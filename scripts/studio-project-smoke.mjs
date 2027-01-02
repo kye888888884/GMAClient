@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { chromium } from "playwright-core";
+import { createRequire } from "node:module";
 import fs from "node:fs";
 import path from "node:path";
 import { withSmokeBridge } from "./local-bridge-smoke.mjs";
 import { previewSettings, validTimelines, projectSpeed } from "../project/studioSettings.js";
 
+const {chromium}=createRequire(new URL("../package.json",import.meta.url))("playwright-core");
 const cache=".gm_cache/avoidance/studio.json";
 const speedFile="options/main/options_main.yy";
 const read=(root,file)=>JSON.parse(fs.readFileSync(path.join(root,file),"utf8"));
@@ -65,7 +66,7 @@ function fixture(temp) {
   room("tall",180,320);
   room("battle",1280,720,{xview:64,yview:32,wview:160,hview:90,wport:640,hport:360});
   room("wide",8192,1024);
-  put("Ordinary.yyp",{name:"Ordinary",resourceType:"GMProject",resources,RoomOrderNodes:order});
+  put("Ordinary.yyp",{name:"Ordinary",resourceType:"GMProject",resourceVersion:"2.0",resources,RoomOrderNodes:order});
   return dir;
 }
 
@@ -84,7 +85,7 @@ assert.equal(validTimelines(tracks,["rInit"],60),true);
 assert.equal(validTimelines(tracks,["rInit"],50),false);
 assert.equal(validTimelines(tracks,["rInit"],50,tracks),true);
 
-await withSmokeBridge({cwd:path.resolve(process.argv.find(arg=>arg.startsWith("--client="))?.slice(9) || path.resolve(import.meta.dirname,".."))},async(port,temp)=>{
+await withSmokeBridge({ cwd: process.env.GMA_SMOKE_CLIENT || path.resolve(import.meta.dirname, "..")},async(port,temp)=>{
   const dir=fixture(temp);
   const origin="http://127.0.0.1:"+port;
   const browser=await chromium.launch({headless:true,channel:process.env.GML_BROWSER_PATH?undefined:"chrome",
@@ -139,8 +140,25 @@ await withSmokeBridge({cwd:path.resolve(process.argv.find(arg=>arg.startsWith("-
     const form=page.locator(".project-hub form").first();
     await form.locator("input").fill(dir);
     await form.locator(".hub-action").click();
+    const library=page.locator(".gm-library");
+    await library.getByLabel("리소스 검색").waitFor();
     await ready(320,180);
     assert.match(await page.locator(".gm-state.ready").innerText(),process.argv.includes("--canvas")?/Canvas 2D/:/WebGL 2/);
+    assert.equal(await library.locator(".shared-toolbar details, .gm-views, .gm-room-scroll").count(),0);
+    assert.equal(await button("룸 배치",library).count(),0);
+    assert.ok(await button("프로젝트 전환",library).isVisible());
+    assert.ok(await button("프로젝트 저장",library).isVisible());
+    await button("리소스 접기",library).click();
+    await button("리소스 열기",library).click();
+    await library.getByLabel("리소스 검색").waitFor();
+    assert.ok(await room.isVisible());
+    console.log("Compact Studio sidebar, project controls and resource panel toggle PASS");
+    if (process.argv.includes("--room")) {
+      const { checkStudioRoom } = await import("./studio-room-smoke.mjs");
+      await checkStudioRoom({page,button,dir,room,ready});
+      assert.deepEqual(errors, []);
+      return;
+    }
     if (process.argv.includes("--playback-keys")) {
       const { checkPlaybackKeys } = await import("./studio-playback-keys-smoke.mjs");
       await checkPlaybackKeys({page,button,field,frame,step,canvas,save});
@@ -183,6 +201,63 @@ await withSmokeBridge({cwd:path.resolve(process.argv.find(arg=>arg.startsWith("-
     }
     await field("ticks",4);
     assert.match(await time.innerText(),/^00:00.06[67]/);
+    // A replay from the start would give 404. Advancing one extra tick
+    // would give 105. A paused patch replaces only the fourth Step.
+    await button("Step").click();
+    const stepCode=page.locator('.gm-editor .cm-content[aria-label="objects/pilot/Step_0.gml"]');
+    await stepCode.focus();
+    await page.keyboard.press("Control+End");
+    // Hold one real request long enough for Undo and retyping to overlap it.
+    // Count distinct preview workers as well as requests, since a replacement
+    // worker can otherwise mask a dropped draft by replaying from frame zero.
+    await page.evaluate(()=>{
+      const post=Worker.prototype.postMessage;
+      const workers=new Set();
+      const probe=window.editProbe={requests:0,workers:0};
+      Worker.prototype.postMessage=function(message,...args) {
+        if (message?.engine && message.engine.studio) {
+          workers.add(this);
+          probe.workers=workers.size;
+          if (++probe.requests===1 && message.pausedEdit) {
+            probe.release=()=>post.call(this,message,...args);
+            return;
+          }
+        }
+        return post.call(this,message,...args);
+      };
+      probe.stop=()=>{Worker.prototype.postMessage=post;};
+    });
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("ticks += 50;");
+    await page.waitForFunction(()=>!!window.editProbe.release);
+    await page.keyboard.press("Control+z");
+    await page.waitForTimeout(160);
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("ticks += 100;");
+    await page.waitForTimeout(160);
+    await page.evaluate(()=>window.editProbe.release());
+    await page.waitForFunction(()=>window.editProbe.requests>=2 && document.querySelector(".gm-state.ready"));
+    assert.deepEqual(await page.evaluate(()=>{
+      const probe=window.editProbe;
+      probe.stop();
+      return [probe.workers,probe.requests];
+    }),[1,2]);
+    await field("ticks",104);
+    assert.match(await frame.innerText(),/00004/);
+    await step(5);
+    await field("ticks",205);
+    await button("한 프레임 전").click();
+    await field("ticks",104);
+    assert.match(await frame.innerText(),/00004/);
+    await button("한 프레임 전").click();
+    await field("ticks",3);
+    await step(4);
+    await field("ticks",104);
+    await stepCode.focus();
+    await page.keyboard.press("Control+z");
+    await field("ticks",4);
+    assert.match(await frame.innerText(),/00004/);
+    console.log("Overlapping edits use one worker. Step, rewind and undo preserve the edited frame PASS");
     const settings=await save();
     assert.deepEqual(settings.preview,{player:"pilot",gameOver:"loss",hazards:["shot","arrow","beam"],teleport:true,revive:true});
     assert.deepEqual(settings.roomTimelines[0].markers.map(m=>m.timeSec),[0,3/60,4/60]);
@@ -238,17 +313,19 @@ await withSmokeBridge({cwd:path.resolve(process.argv.find(arg=>arg.startsWith("-
     await page.locator(".death-shortcuts").waitFor({state:"detached"});
     await page.locator(".gm-watch span").filter({hasText:/104, 77/}).waitFor();
     await button("일시정지").click();
-    await button("룸 배치").click();
-    await page.getByLabel("배치할 오브젝트").selectOption("beam");
-    await button("룸에 배치").click();
-    const added=page.locator(".gm-placement.selected");
-    await added.waitFor();
-    assert.deepEqual(await added.locator(".gm-xy input").evaluateAll(nodes=>nodes.map(n=>Number(n.value))),[144,77]);
-    assert.equal(await added.getByLabel("인스턴스 레이어").inputValue(),"Actors");
+    // Quick placement still lives in object properties. Full room editing uses the floating editor.
+    const search=library.getByLabel("리소스 검색");
+    await search.fill("beam");
+    await library.getByRole("button",{name:"beam Studio 코드 편집기에서 열기"}).click();
+    await button("오브젝트 설정").click();
+    await button("+ 배치 (1)").click();
+    await button("+ 배치 (2)").waitFor();
     await page.keyboard.press("Control+z");
-    await page.waitForFunction(()=>document.querySelectorAll(".gm-placement").length===5);
-    await button("리소스").click();
-    console.log("Translated and scaled view, native pointer, opt-in teleport and revive, centered placement and undo PASS");
+    await button("+ 배치 (1)").waitFor();
+    await search.fill("pilot");
+    await library.getByRole("button",{name:"pilot Studio 코드 편집기에서 열기"}).click();
+    await search.clear();
+    console.log("Translated and scaled view, native pointer, opt-in teleport and revive, object quick placement and undo PASS");
 
     await room.selectOption("tall");
     await ready(180,320);
@@ -384,12 +461,12 @@ await withSmokeBridge({cwd:path.resolve(process.argv.find(arg=>arg.startsWith("-
     assert.equal(await count.innerText(),"탄막 미지정");
     assert.match(await page.locator(".timeline-footer").innerText(),/MARKERS\s*3/);
     assert.deepEqual(read(empty,cache),legacy);
-    await button("오브젝트 추가").click();
-    const create=page.locator(".gm-create");
-    assert.equal(await create.getByRole("checkbox").isDisabled(),true);
-    assert.equal(await create.getByRole("checkbox").isChecked(),false);
-    await create.getByLabel("리소스 이름").fill("avatar");
-    await create.getByRole("button",{name:"만들기"}).click();
+    await button("리소스 추가").click();
+    await page.getByRole("menuitem",{name:"오브젝트",exact:true}).click();
+    const create=page.locator(".studio-name-input");
+    await create.fill("avatar");
+    await create.press("Enter");
+    await page.locator('.gm-resource[title="avatar"]').waitFor();
     await button("프리뷰 설정").click();
     assert.equal(await options.getByLabel("플레이어",{exact:true}).inputValue(),"");
     await options.getByLabel("플레이어",{exact:true}).selectOption("avatar");

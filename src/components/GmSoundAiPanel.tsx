@@ -1,6 +1,7 @@
 import { remoteRequest } from "../auth/remote";
 import { useAuth } from "../auth/AuthContext";
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { TabActivity } from "../utils/tabActivity";
 import { Bot, Loader2, Play, Square, WandSparkles, X } from "lucide-react";
 import { getCachedChannelData } from "../utils/gmSoundAudioEditor";
 
@@ -144,8 +145,18 @@ export default function GmSoundAiPanel({
     setPreviewId("");
   };
 
+  const active = useContext(TabActivity);
+  useLayoutEffect(() => {
+    if (!active || !open) return;
+    window.addEventListener("gma:stop-sound-previews", stopPreview);
+    return () => {
+      window.removeEventListener("gma:stop-sound-previews", stopPreview);
+      stopPreview();
+    };
+  }, [active, open]);
+
   useEffect(() => {
-    if (!open) return;
+    if (!open || !active) return;
     setSoundCredits(null);
     setServerConfigured(null);
     setError("");
@@ -174,7 +185,7 @@ export default function GmSoundAiPanel({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [open, server, user]);
+  }, [active, open, server, user]);
 
   useEffect(() => {
     generateControllerRef.current?.abort();

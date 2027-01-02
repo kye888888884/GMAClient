@@ -2,6 +2,30 @@ import fs from "node:fs";
 import path from "node:path";
 import { resolveGmObjectEvent } from "./gmObjectEvents.js";
 import { stripTrailingCommas as stripGmTrailingCommas } from "./gmYySchema.js";
+import { isGmliveRuntime } from "./live/gmlive.js";
+
+async function analyzeSources(parser, project, files) {
+  if (!files.some(file => isGmliveRuntime(file.id))) return parser.analyzeProject(project);
+
+  // The generated GMLive interpreter can cause exponential type inference.
+  // Keep the parser's declaration pass (names, signatures, globals, macros)
+  // and syntax tree, but never type-check its implementation, even on edits.
+  class ProjectAnalyzer extends parser.GmlAnalyzer {
+    check(id) {
+      return isGmliveRuntime(id) ? this.files.get(id) : super.check(id);
+    }
+  }
+  const spec = await parser.readGmlSpec(parser.fallbackGmlSpecPath);
+  const analyzer = new ProjectAnalyzer(new parser.NativeTable([spec]));
+  analyzer.setProject(parser.projectInfo(project));
+  for (let start = 0; start < files.length; start += 64) {
+    const batch = files.slice(start, start + 64);
+    const texts = await Promise.all(batch.map(file => fs.promises.readFile(path.join(project.dir, file.id), "utf8")));
+    batch.forEach((file, i) => analyzer.setFile(file, texts[i]));
+  }
+  analyzer.analyze();
+  return analyzer;
+}
 
 export function isTimelineMomentPath(relativePath) {
   return /^timelines\/[^/]+\/moment_\d+\.gml$/i.test(
@@ -53,8 +77,8 @@ export class GmlParserManager {
           import("@bscotch/gml-parser")
         ]);
         const project = await GameMakerProject.open(yypPath);
-        const analyzer = await parser.analyzeProject(project);
         const sourceFiles = parser.listSourceFiles(project);
+        const analyzer = await analyzeSources(parser, project, sourceFiles);
         const sourceById = new Map(sourceFiles.map((source) => [source.id, source]));
 
         this.project = project;
@@ -157,6 +181,21 @@ export class GmlParserManager {
         parsed.file.asset === source.asset && parsed.file.event === source.event &&
         parsed.file.object === source.object) return;
     this.analyzer.setFile(source, text);
+  }
+
+  async syncSavedFiles(paths) {
+    // Only read files that belong to the open project's index. A new/deleted
+    // event needs the updated asset metadata as well.
+    if (!this.analyzer) return this.initialize();
+    for (const id of paths) {
+      const source = this.sourceById.get(this.normalizeRelativePath(id));
+      if (!source) return this.refresh();
+      const file = path.join(this.projectRoot, source.id);
+      if (!fs.existsSync(file)) return this.refresh();
+      this.setSourceIfChanged(source, fs.readFileSync(file, "utf8"));
+    }
+    this.analyzer.analyze();
+    return this;
   }
 
   async updateFile(relativeId, code) {
@@ -444,7 +483,10 @@ export class GmlParserManager {
 
     const getSourceText = (def) => {
       const file = typeof def?.file === "string" ? def.file.replace(/\\/g, "/") : "";
-      if (!file || !this.projectRoot) return "";
+      // Never rescan the generated runtime for JSDoc/return expressions.
+      if (!file || !this.projectRoot || isGmliveRuntime(file)) return "";
+      const parsed = this.analyzer.getFile(file);
+      if (parsed) return parsed.text;
       let absolutePath = file;
       if (!path.isAbsolute(file)) absolutePath = path.join(this.projectRoot, file);
       try {
@@ -550,9 +592,9 @@ export class GmlParserManager {
           memberMap[symbol.name] = members;
           structs.push(symbol.name);
         }
-        const declarationSource = getSourceText(symbol.def);
+        const declarationSource = symbol.kind === "constructor" ? getSourceText(symbol.def) : "";
         const escapedName = String(symbol.name || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-        const parentMatch = declarationSource.match(new RegExp(
+        const parentMatch = declarationSource && declarationSource.match(new RegExp(
           `function\\s+${escapedName}\\s*\\([^)]*\\)\\s*:\\s*([A-Za-z_][A-Za-z0-9_]*)\\s*\\(`,
           "m"
         ));
@@ -914,7 +956,9 @@ export class GmlParserManager {
     this.setSourceIfChanged(source, code);
     this.analyzer.analyze();
 
-    const rawDiagnostics = this.parserModules.fileDiagnostics(this.analyzer, relativeId);
+    const rawDiagnostics = isGmliveRuntime(relativeId)
+      ? this.analyzer.getFile(relativeId).parsed.diagnostics.map(d => ({ ...d, code: "syntax" }))
+      : this.parserModules.fileDiagnostics(this.analyzer, relativeId);
     const filteredDiagnostics = filterTimelineMomentDiagnostics(relativeId, rawDiagnostics);
     return filteredDiagnostics.map((diagnostic) => {
       const start = Math.max(0, Math.min(String(code ?? "").length, Number(diagnostic.start) || 0));

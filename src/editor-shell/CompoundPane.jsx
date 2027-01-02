@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { PanelLeftClose, PanelLeftOpen, PictureInPicture2 } from "lucide-react";
+import { PanelLeftClose, PanelLeftOpen } from "lucide-react";
+import OpenFloatingButton from "./OpenFloatingButton";
 import { useStableHandlers } from "../utils/useStableHandlers";
 import "./compoundPane.css";
 
@@ -39,12 +40,9 @@ export function usePaneTarget(pane, ready, current, select) {
 
 export function OpenPaneButton({ pane, type, subTarget, flush }) {
   if (pane.hostMode !== "embedded" || !pane.resourceName) return null;
-  return <button type="button" className="secondary-button !min-h-7 !px-2 text-[10px]"
-    onClick={async () => {
-      if (await flush()) pane.onRequestOpenResource?.({ type, name: pane.resourceName, subTarget });
-    }}>
-    <PictureInPicture2 size={13}/> 플로팅 창으로 열기
-  </button>;
+  return <OpenFloatingButton className="ml-auto" onClick={async () => {
+    if (await flush()) pane.onRequestOpenResource?.({ type, name: pane.resourceName, subTarget });
+  }}/>;
 }
 
 export function CompoundPane({ pane, children, layoutRef, onSave }) {

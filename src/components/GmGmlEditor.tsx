@@ -1,13 +1,13 @@
-import { createCodeEditorWordWrap } from "../utils/codeEditorWordWrap";
 import { useTabEffect } from "../utils/tabActivity";
 import { forwardRef, useEffect, useImperativeHandle, useRef } from "react";
 import { Compartment, EditorState } from "@codemirror/state";
-import { bracketMatching, indentOnInput, indentUnit } from "@codemirror/language";
+import { bracketMatching, indentOnInput } from "@codemirror/language";
 import { EditorView, highlightActiveLine, highlightActiveLineGutter, keymap, lineNumbers, tooltips } from "@codemirror/view";
 import { autocompletion, completionKeymap, startCompletion } from "@codemirror/autocomplete";
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import { forceLinting, lintGutter, lintKeymap, linter } from "@codemirror/lint";
 import type { Diagnostic } from "@codemirror/lint";
+import { lintGml } from "../utils/gmlAutoSave";
 import {
   buildGmlDiagnostics,
   gmGmlCompletionSource,
@@ -17,16 +17,11 @@ import {
   type GmlActiveFunctionCall,
   type GmlCompletionResources
 } from "./gmGmlLanguage";
-import {
-  buildCodeFontFamily,
-  CODE_EDITOR_FONT_READY_EVENT,
-  ensureUserCodeFontCss,
-  useCodeEditorSettings
-} from "../utils/codeEditorSettings";
-import { createCodeEditorSettingsTheme, gmCodeEditorTheme } from "../utils/codeEditorTheme";
+import { gmCodeEditorTheme } from "../utils/codeEditorTheme";
 import { loadGmlSpec, subscribeGmlSpec } from "../utils/gmlSpecStore";
 import { loadProjectSymbols, subscribeGmlProjectSymbols } from "../utils/gmlProjectSymbolsStore";
 import { createCodeEditorFontKeymap, createCodeEditorTabKeymap } from "../utils/codeEditorKeymap";
+import { createCodeEditorPreferences } from "../utils/codeEditorPreferences";
 import {
   createInlineSuggestExtension,
   cancelInlineSuggestion,
@@ -124,13 +119,9 @@ export const GmGmlEditor = forwardRef<GmGmlEditorHandle, GmGmlEditorProps>(funct
   // Keep immutable history and selection while the hidden tab has no DOM plugins.
   const suspended = useRef<{ state: EditorState; top: number; left: number } | null>(null);
   const languageCompartmentRef = useRef(new Compartment());
-  const settingsCompartmentRef = useRef(new Compartment());
-  const indentCompartmentRef = useRef(new Compartment());
-  const codeEditorSettings = useCodeEditorSettings();
   const documentId = props.relativePath || props.fileName || props.scriptName;
   const currentDocument = useRef(props.loading ? undefined : documentId);
   const resetDocument = useRef<((value: string) => void) | null>(null);
-  const settingsRef = useRef(codeEditorSettings);
   const loadingRef = useRef(props.loading);
   const diagnosticsController = useRef<AbortController | null>(null);
   const signatureTimer = useRef<number | undefined>(undefined);
@@ -152,7 +143,6 @@ export const GmGmlEditor = forwardRef<GmGmlEditorHandle, GmGmlEditorProps>(funct
   const diagnosticsRef = useRef<Diagnostic[]>([]);
   const resourcesRef = useRef(props.resources ?? {});
 
-  useEffect(() => { settingsRef.current = codeEditorSettings; }, [codeEditorSettings]);
   useEffect(() => { loadingRef.current = props.loading; }, [props.loading]);
   useEffect(() => { onChangeRef.current = props.onChange; }, [props.onChange]);
   useEffect(() => { onSaveRef.current = props.onSave; }, [props.onSave]);
@@ -318,24 +308,10 @@ export const GmGmlEditor = forwardRef<GmGmlEditorHandle, GmGmlEditorProps>(funct
         });
 
       try {
-        const response = await fetch("/local/gml/diagnostics", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          signal: controller.signal,
-          body: JSON.stringify({ scriptName, relativePath, code })
-        });
-        if (controller.signal.aborted) return [];
-        const data = await response.json();
+        const data = await lintGml({ scriptName, relativePath, code }, controller.signal);
         if (controller.signal.aborted || view.state.doc !== document || loadingRef.current) return [];
         if (data?.ok === true && Array.isArray(data.diagnostics)) {
-          const diagnostics: Diagnostic[] = data.diagnostics.map((item: {
-            from?: number;
-            to?: number;
-            line?: number;
-            column?: number;
-            severity?: "error" | "warning" | "info";
-            message?: string;
-          }) => {
+          const diagnostics: Diagnostic[] = data.diagnostics.map(item => {
             const rawFrom = Number.isFinite(item.from) ? Number(item.from) : 0;
             const rawTo = Number.isFinite(item.to) ? Number(item.to) : rawFrom;
             let from = Math.max(0, Math.min(view.state.doc.length, rawFrom));
@@ -353,15 +329,10 @@ export const GmGmlEditor = forwardRef<GmGmlEditorHandle, GmGmlEditorProps>(funct
           });
           for (const externalDiagnostic of buildExternalDiagnostics()) diagnostics.push(externalDiagnostic);
           onDiagnosticsListChangeRef.current?.([
-            ...data.diagnostics.map((item: {
-              line?: number;
-              column?: number;
-              severity?: "error" | "warning" | "info";
-              message?: string;
-            }) => ({
+            ...data.diagnostics.map(item => ({
               line: Number.isFinite(item.line) ? Number(item.line) : undefined,
               column: Number.isFinite(item.column) ? Number(item.column) : undefined,
-              severity: item.severity === "warning" ? "warning" : item.severity === "info" ? "info" : "error",
+              severity: item.severity ?? ("error" as const),
               message: item.message || "GML diagnostic"
             })),
             ...externalDiagnosticsRef.current.map((item) => ({
@@ -422,7 +393,6 @@ export const GmGmlEditor = forwardRef<GmGmlEditorHandle, GmGmlEditorProps>(funct
     const createState = (doc: string) => EditorState.create({
       doc,
       extensions: [
-        createCodeEditorWordWrap(),
         tooltips({
           position: "fixed",
           parent: document.body
@@ -432,10 +402,6 @@ export const GmGmlEditor = forwardRef<GmGmlEditorHandle, GmGmlEditorProps>(funct
         highlightActiveLine(),
         bracketMatching(),
         indentOnInput(),
-        indentCompartmentRef.current.of([
-          indentUnit.of(" ".repeat(settingsRef.current.indentSize)),
-          EditorState.tabSize.of(settingsRef.current.indentSize)
-        ]),
         history(),
         languageCompartmentRef.current.of(gmGmlLanguage),
         gmGmlHighlightExtension,
@@ -469,7 +435,7 @@ export const GmGmlEditor = forwardRef<GmGmlEditorHandle, GmGmlEditorProps>(funct
           onStateChange: (state) => onInlineSuggestStateChangeRef.current?.(state)
         }),
         gmCodeEditorTheme,
-        settingsCompartmentRef.current.of(createCodeEditorSettingsTheme(settingsRef.current)),
+        createCodeEditorPreferences(),
         EditorView.updateListener.of((update) => {
           if (update.docChanged) {
             diagnosticsController.current?.abort();
@@ -575,53 +541,6 @@ export const GmGmlEditor = forwardRef<GmGmlEditorHandle, GmGmlEditorProps>(funct
     });
     return () => window.cancelAnimationFrame(frame);
   }, [props.lintRefreshKey]);
-
-  useTabEffect(() => {
-    const fontFamily = buildCodeFontFamily(codeEditorSettings.fontFamily);
-    const ligatures = codeEditorSettings.ligatures ? "normal" : "none";
-    const featureSettings = codeEditorSettings.ligatures
-      ? '"liga" 1, "calt" 1'
-      : '"liga" 0, "calt" 0';
-    if (hostRef.current) {
-      hostRef.current.style.setProperty("--gm-code-font-family", fontFamily);
-      hostRef.current.style.setProperty("--gm-code-font-size", `${codeEditorSettings.fontSize}px`);
-      hostRef.current.style.setProperty("--gm-code-font-weight", String(codeEditorSettings.fontWeight));
-      hostRef.current.style.setProperty("--gm-code-ligatures", ligatures);
-      hostRef.current.style.setProperty("--gm-code-feature-settings", featureSettings);
-    }
-    ensureUserCodeFontCss(codeEditorSettings.fontFamily).finally(() => {
-      document.fonts.ready.then(() => {
-        viewRef.current?.requestMeasure();
-      });
-    });
-    if (!viewRef.current) return;
-    viewRef.current.dispatch({
-      effects: settingsCompartmentRef.current.reconfigure(createCodeEditorSettingsTheme(codeEditorSettings))
-    });
-    viewRef.current?.requestMeasure();
-  }, [codeEditorSettings.fontFamily, codeEditorSettings.fontSize, codeEditorSettings.fontWeight, codeEditorSettings.ligatures]);
-
-  useTabEffect(() => {
-    if (!viewRef.current) return;
-    const size = codeEditorSettings.indentSize;
-    viewRef.current.dispatch({
-      effects: indentCompartmentRef.current.reconfigure([
-        indentUnit.of(" ".repeat(size)),
-        EditorState.tabSize.of(size)
-      ])
-    });
-    viewRef.current.requestMeasure();
-  }, [codeEditorSettings.indentSize]);
-
-  useTabEffect(() => {
-    const handleFontReady = () => {
-      document.fonts.ready.then(() => {
-        viewRef.current?.requestMeasure();
-      });
-    };
-    window.addEventListener(CODE_EDITOR_FONT_READY_EVENT, handleFontReady);
-    return () => window.removeEventListener(CODE_EDITOR_FONT_READY_EVENT, handleFontReady);
-  }, []);
 
   return <div ref={hostRef} inert={props.loading} style={{ visibility: props.loading ? "hidden" : undefined }} className={`relative h-full ${props.minHeightClassName ?? "min-h-[210px]"} min-w-0 flex-1 overflow-hidden bg-[#1D1D1D]`} />;
 });

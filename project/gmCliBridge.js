@@ -1,8 +1,12 @@
+import { findProjectYyp } from "./projectPath.js";
 import { cachePath } from "./projectCache.js";
+import { pruneBackups } from "./backupManager.js";
+import { rmWithRetrySync, writeTextAtomicSync } from "./atomicFs.js";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { killProcessTree } from "./processKill.js";
 import { promisify } from "node:util";
 import crypto from "node:crypto";
 import { buildAssetTrack } from "./sequenceTracks.js";
@@ -116,8 +120,19 @@ function findInstanceObjectBounds(text, name) {
         const bounds = findBalancedObjectBounds(source, start);
         if (bounds && bounds.openIndex === start && bounds.closeIndex >= matchIndex) {
           const chunk = source.slice(bounds.openIndex, bounds.closeIndex + 1);
-          if (chunk.includes("\"$GMRInstance\"") || /"resourceType"\s*:\s*"GMRInstance"/.test(chunk)) {
-            return bounds;
+          try {
+            const parsed = parseGmJson(chunk);
+            if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+              if ((parsed.resourceType === "GMRInstance" || Object.hasOwn(parsed, "$GMRInstance")) &&
+                  (parsed.name === name || parsed["%Name"] === name)) {
+                return bounds;
+              }
+              // Stop at the innermost valid JSON object (e.g. an instanceCreationOrder entry)
+              // instead of walking outward to the enclosing GMRInstanceLayer or root GMRoom.
+              break;
+            }
+          } catch {
+            // Continue searching outward if `{` was inside a string or incomplete snippet.
           }
         }
         start = source.lastIndexOf("{", start - 1);
@@ -184,8 +199,9 @@ export function buildMissingRoomToolResult(roomName, availableRooms = []) {
 
 export function resolveObjectEventSpec(eventName) {
   const rawName = String(eventName || "").trim();
-  let name = rawName;
-  const compact = rawName.toLowerCase().replace(/[^a-z0-9]/g, "");
+  const withoutExt = rawName.replace(/\.gml$/i, "");
+  let name = withoutExt;
+  const compact = withoutExt.toLowerCase().replace(/[^a-z0-9]/g, "");
   const normalizedNames = {
     create: "Create",
     create0: "Create",
@@ -211,10 +227,13 @@ export function resolveObjectEventSpec(eventName) {
     draw73: "Draw_End",
     roomstart: "RoomStart",
     roomstart4: "RoomStart",
+    other4: "RoomStart",
     roomend: "RoomEnd",
     roomend5: "RoomEnd",
+    other5: "RoomEnd",
     animationend: "AnimationEnd",
-    animationend7: "AnimationEnd"
+    animationend7: "AnimationEnd",
+    other7: "AnimationEnd"
   };
   if (normalizedNames[compact]) name = normalizedNames[compact];
   if (/^alarm(?:0|[1-9]|10|11)$/.test(compact)) {
@@ -243,7 +262,7 @@ export function resolveObjectEventSpec(eventName) {
       return { eventType: 2, eventNum, fileName: `Alarm_${eventNum}.gml`, collisionObjectId: null, normalizedName: name };
     }
   }
-  const collisionMatch = /^Collision:(.+)$/i.exec(name);
+  const collisionMatch = /^Collision:(.+)$/i.exec(rawName) || /^Collision_([A-Za-z][A-Za-z0-9_]*)\.gml$/i.exec(rawName);
   if (collisionMatch) {
     const targetObj = String(collisionMatch[1]).trim();
     if (!/^[A-Za-z][A-Za-z0-9_]*$/.test(targetObj)) {
@@ -567,11 +586,50 @@ export function stringifyYy(value, indent = 0) {
   return "null";
 }
 
+function parseRuntimeVersion(dirName) {
+  const match = /^runtime-(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(String(dirName || ""));
+  if (!match) return null;
+  return match.slice(1).map((part) => Number(part));
+}
+
+function compareRuntimeVersions(a, b) {
+  for (let i = 0; i < 4; i += 1) {
+    if (a[i] !== b[i]) return a[i] - b[i];
+  }
+  return 0;
+}
+
+function encodeGmCliFfe(features) {
+  const buffer = Buffer.from(features.join(","), "utf8");
+  for (let i = 0; i < buffer.length; i += 1) {
+    buffer[i] = (buffer[i] + 10) & 0xff;
+  }
+  return buffer.toString("base64");
+}
+
+const DEFAULT_IGOR_FFE = encodeGmCliFfe(["strip_unused_assets"]);
+const GUEST_LICENSE_RENEW_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+
+export function shouldFallbackFromDirectIgor(outputText, { hasSpawnedGame = false } = {}) {
+  if (hasSpawnedGame) return null;
+  const text = String(outputText || "");
+  if (/prefab/i.test(text) && /(missing|not found|could not find|failed to find|restore|does not exist|cannot open)/i.test(text)) {
+    return "prefab-missing";
+  }
+  if (/(licen[cs]e)/i.test(text) && /(expired|invalid|missing|not found|could not|failed|denied|unauthori)/i.test(text)) {
+    return "license-issue";
+  }
+  return null;
+}
+
 export class GmCliBridge {
   constructor(projectRoot, selectedYyp) {
     this.selectedYyp = selectedYyp;
     this.projectRoot = path.resolve(projectRoot);
     this.yypPath = this.findYyp();
+    this._cachedCliPath = null;
+    this._cachedOfficialCacheRoot = null;
+    this._officialCacheRootPromise = null;
   }
 
   getGmCliEnv(extra = {}) {
@@ -585,19 +643,7 @@ export class GmCliBridge {
   }
 
   findYyp() {
-    if (this.selectedYyp) return this.selectedYyp;
-    const configured = process.env.GM_PROJECT_PATH?.trim();
-    if (configured && fs.existsSync(configured)) {
-      if (fs.statSync(configured).isFile() && configured.toLowerCase().endsWith(".yyp")) {
-        return path.resolve(configured);
-      }
-      if (!fs.statSync(configured).isDirectory()) return null;
-      const match = fs.readdirSync(configured, { withFileTypes: true }).find(entry => entry.isFile() && entry.name.toLowerCase().endsWith(".yyp"))?.name;
-      if (match) return path.resolve(path.join(configured, match));
-    }
-    if (!fs.existsSync(this.projectRoot)) return null;
-    const names = fs.readdirSync(this.projectRoot).filter((name) => name.toLowerCase().endsWith(".yyp"));
-    return names.length ? path.join(this.projectRoot, names[0]) : null;
+    return this.selectedYyp || findProjectYyp(this.projectRoot);
   }
 
   getYypResourceCount(yypText = null) {
@@ -618,7 +664,7 @@ export class GmCliBridge {
     if (nextCount < latestBeforeCount) {
       throw new Error(`Refusing to save .yyp: resource count would decrease from ${latestBeforeCount} to ${nextCount}`);
     }
-    fs.writeFileSync(this.yypPath, yypText, "utf8");
+    writeTextAtomicSync(this.yypPath, yypText);
   }
 
   findResourceOrderPath() {
@@ -692,7 +738,7 @@ export class GmCliBridge {
     if (resourceOrderPath && fs.existsSync(resourceOrderPath)) {
       let orderText = fs.readFileSync(resourceOrderPath, "utf8").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
       try {
-        const parsed = JSON.parse(stripTrailingCommas(orderText));
+        const parsed = parseGmJson(orderText);
         const entries = Array.isArray(parsed.ResourceOrderSettings) ? parsed.ResourceOrderSettings : [];
         const alreadyRegistered = entries.some((entry) =>
           String(entry.name || "") === resourceName ||
@@ -714,7 +760,7 @@ export class GmCliBridge {
               new RegExp(`"path"\\s*:\\s*"${escapedPath}"`)
             ]
           );
-          fs.writeFileSync(resourceOrderPath, orderText, "utf8");
+          writeTextAtomicSync(resourceOrderPath, orderText);
         }
       } catch (error) {
         throw new Error(`Failed to safely update ${path.basename(resourceOrderPath)}: ${error instanceof Error ? error.message : String(error)}`);
@@ -731,9 +777,53 @@ export class GmCliBridge {
     };
   }
 
-  // shell:true joins argv with spaces on Windows. Run npm's JS entry point
-  // directly so paths remain individual arguments, including in ResourceTool.
+  findCachedGmCliSync() {
+    if (process.env.GMA_GM_CLI_FORCE_NPX === "1") return null;
+    if (this._cachedCliPath && fs.existsSync(this._cachedCliPath)) {
+      return this._cachedCliPath;
+    }
+    this._cachedCliPath = null;
+    const cacheDir = process.env.npm_config_cache
+      || (process.platform === "win32"
+        ? path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local"), "npm-cache")
+        : path.join(os.homedir(), ".npm"));
+    if (!cacheDir || !path.isAbsolute(cacheDir)) return null;
+    const npxRoot = path.join(cacheDir, "_npx");
+    if (!fs.existsSync(npxRoot)) return null;
+    let entries;
+    try {
+      entries = fs.readdirSync(npxRoot);
+    } catch {
+      return null;
+    }
+    const candidates = [];
+    for (const id of entries) {
+      if (!/^[a-f0-9]+$/i.test(id)) continue;
+      const pkgDir = path.join(npxRoot, id, "node_modules", "@gamemaker", "gm-cli");
+      try {
+        const pkg = JSON.parse(fs.readFileSync(path.join(pkgDir, "package.json"), "utf8"));
+        if (pkg.name !== "@gamemaker/gm-cli" || pkg.bin?.["gm-cli"] !== "dist/cli.js") continue;
+        const cliFile = path.join(pkgDir, "dist", "cli.js");
+        const stat = fs.statSync(cliFile);
+        if (!stat.isFile()) continue;
+        candidates.push({ file: cliFile, time: stat.mtimeMs });
+      } catch {
+        // another npx package or incomplete cache entry
+      }
+    }
+    const resolved = candidates.sort((a, b) => b.time - a.time)[0]?.file || null;
+    if (resolved) this._cachedCliPath = resolved;
+    return resolved;
+  }
+
+  // shell:true joins argv with spaces on Windows. Run the cached gm-cli entry
+  // point (or npm's npx-cli.js fallback) directly so paths remain individual
+  // arguments, including in ResourceTool, and repeated builds skip npx/@latest.
   gmCliCommand(args) {
+    const cachedCli = this.findCachedGmCliSync();
+    if (cachedCli) {
+      return { file: process.execPath, args: [cachedCli, ...args] };
+    }
     const argv = ["--yes", "@gamemaker/gm-cli@latest", ...args];
     if (process.platform !== "win32") return { file: "npx", args: argv };
     const bundled = path.join(path.dirname(process.execPath), "node_modules", "npm", "bin", "npx-cli.js");
@@ -744,10 +834,180 @@ export class GmCliBridge {
     return { file: process.execPath, args: [npx, ...argv] };
   }
 
+  resolveDirectIgorRunCommand({ cacheRoot, verbose = true, nowMs = Date.now(), env = process.env } = {}) {
+    const reject = (reason) => ({ ok: false, reason });
+    if (process.platform !== "win32") return reject("non-windows-platform");
+    if (env.GMA_DISABLE_IGOR_FASTPATH === "1") return reject("disabled-by-env");
+    if (env.GAMEMAKER_CLI_LICENSE) return reject("custom-license-env");
+    if (!this.yypPath || !fs.existsSync(this.yypPath)) return reject("missing-yyp");
+    if (!cacheRoot || !fs.existsSync(cacheRoot)) return reject("missing-cache-root");
+
+    const projectDir = path.dirname(this.yypPath);
+    if (fs.existsSync(path.join(projectDir, "gm-options.json"))) {
+      return reject("gm-options-present");
+    }
+
+    const licenseFile = path.join(cacheRoot, "license", "licence.plist");
+    if (!fs.existsSync(licenseFile)) return reject("missing-license");
+    try {
+      const licenseText = fs.readFileSync(licenseFile, "utf8");
+      if (/<key>name<\/key>\s*<string>Guest<\/string>/i.test(licenseText)) {
+        const expiryMatch = /<key>expiry_date<\/key>\s*<string>([^<]+)<\/string>/i.exec(licenseText);
+        const expiryMs = expiryMatch ? new Date(expiryMatch[1]).getTime() : NaN;
+        if (!Number.isFinite(expiryMs) || expiryMs - nowMs <= GUEST_LICENSE_RENEW_WINDOW_MS) {
+          return reject("guest-license-expiring");
+        }
+      }
+    } catch {
+      return reject("unreadable-license");
+    }
+
+    const prefabsDir = path.join(cacheRoot, "prefabs");
+    if (!fs.existsSync(prefabsDir) || !fs.statSync(prefabsDir).isDirectory()) {
+      return reject("missing-prefabs-dir");
+    }
+    try {
+      const yypText = fs.readFileSync(this.yypPath, "utf8");
+      const forcedMatch = /"ForcedPrefabProjectReferences"\s*:\s*\[([\s\S]*?)\]/.exec(yypText);
+      if (forcedMatch?.[1]) {
+        const localPrefabsDir = path.join(projectDir, "prefabs");
+        for (const match of forcedMatch[1].matchAll(/"name"\s*:\s*"([^"\\/]+)"/g)) {
+          const prefabName = match[1];
+          const inCache = fs.existsSync(path.join(prefabsDir, prefabName));
+          const inProject = fs.existsSync(path.join(localPrefabsDir, prefabName));
+          if (!inCache && !inProject) {
+            return reject(`missing-prefab:${prefabName}`);
+          }
+        }
+      }
+    } catch {
+      return reject("unreadable-yyp");
+    }
+
+    const projectToolPath = path.join(
+      cacheRoot,
+      "project-tool",
+      "node_modules",
+      "@gm-tools",
+      "project-tool-win-x64",
+      "ProjectTool.exe"
+    );
+    if (!fs.existsSync(projectToolPath)) return reject("missing-project-tool");
+
+    const runtimesRoot = path.join(cacheRoot, "runtimes-gms2");
+    if (!fs.existsSync(runtimesRoot) || !fs.statSync(runtimesRoot).isDirectory()) {
+      return reject("missing-runtimes-dir");
+    }
+    const candidates = [];
+    try {
+      for (const entry of fs.readdirSync(runtimesRoot, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        const version = parseRuntimeVersion(entry.name);
+        if (!version) continue;
+        const runtimeDir = path.join(runtimesRoot, entry.name);
+        const receiptPath = path.join(runtimeDir, "receipt.json");
+        if (!fs.existsSync(receiptPath)) continue;
+        try {
+          const receipt = JSON.parse(fs.readFileSync(receiptPath, "utf8"));
+          if (!receipt || !Object.prototype.hasOwnProperty.call(receipt, "windows")) continue;
+        } catch {
+          continue;
+        }
+        candidates.push({ runtimeDir, version });
+      }
+    } catch {
+      return reject("unreadable-runtimes-dir");
+    }
+    candidates.sort((a, b) => compareRuntimeVersions(b.version, a.version));
+    const selected = candidates[0];
+    if (!selected) return reject("missing-windows-runtime");
+
+    const bundledIgor = selected.version[0] >= 2026
+      ? path.join(selected.runtimeDir, "bin", "igor", "windows", "x64", "Igor.exe")
+      : null;
+    const sharedIgor = path.join(cacheRoot, "igor", "windows", "x64", "Igor.exe");
+    const igorPath = bundledIgor && fs.existsSync(bundledIgor)
+      ? bundledIgor
+      : fs.existsSync(sharedIgor) ? sharedIgor : null;
+    if (!igorPath) return reject("missing-igor");
+
+    const buildCacheDir = path.join(cacheRoot, "build-gms2-windows-VM");
+    const projectBaseName = path.basename(this.yypPath, path.extname(this.yypPath));
+    const outputFile = path.join(buildCacheDir, "output", `${projectBaseName}.win`);
+    const args = [
+      "-rp", selected.runtimeDir,
+      "-cache", buildCacheDir,
+      "-project", this.yypPath,
+      "-runtime", "VM",
+      "-of", outputFile,
+      "-lf", licenseFile,
+      "-prefabs", prefabsDir,
+      ...(verbose ? ["-v"] : []),
+      "-projectool", projectToolPath,
+      "-ac", `/ffe=${DEFAULT_IGOR_FFE}`,
+      "--", "windows", "Run"
+    ];
+
+    return {
+      ok: true,
+      mode: "igor-direct",
+      file: igorPath,
+      args,
+      runtimeVersion: selected.version.join("."),
+      buildCacheDir,
+      outputFile
+    };
+  }
+
   execGmCli(args, cwd = this.projectRoot, timeout = 120000) {
     const command = this.gmCliCommand(args);
-    return execFileAsync(command.file, command.args, {
-      cwd, env: this.getGmCliEnv(), windowsHide: true, shell: false, timeout
+    return new Promise((resolve, reject) => {
+      const child = spawn(command.file, command.args, {
+        cwd,
+        env: this.getGmCliEnv(),
+        windowsHide: true,
+        shell: false,
+        stdio: ["ignore", "pipe", "pipe"]
+      });
+      let stdout = "";
+      let stderr = "";
+      let timedOut = false;
+      const maxChars = 4 * 1024 * 1024;
+      const timer = timeout > 0 ? setTimeout(() => {
+        timedOut = true;
+        void killProcessTree(child);
+      }, timeout) : null;
+      child.stdout?.on("data", (chunk) => {
+        if (stdout.length < maxChars) stdout += chunk.toString();
+      });
+      child.stderr?.on("data", (chunk) => {
+        if (stderr.length < maxChars) stderr += chunk.toString();
+      });
+      child.once("error", (error) => {
+        if (timer) clearTimeout(timer);
+        reject(error);
+      });
+      child.once("close", (code, signal) => {
+        if (timer) clearTimeout(timer);
+        if (timedOut) {
+          const err = new Error(`gm-cli command timed out after ${timeout}ms`);
+          err.killed = true;
+          err.stdout = stdout;
+          err.stderr = stderr;
+          reject(err);
+          return;
+        }
+        if (code !== 0) {
+          const err = new Error(stderr.trim() || stdout.trim() || `gm-cli exited with code ${code}${signal ? ` (${signal})` : ""}`);
+          err.code = code;
+          err.signal = signal;
+          err.stdout = stdout;
+          err.stderr = stderr;
+          reject(err);
+          return;
+        }
+        resolve({ stdout, stderr });
+      });
     });
   }
 
@@ -765,24 +1025,46 @@ export class GmCliBridge {
     }
   }
 
-  async getOfficialCacheRoot() {
+  async getOfficialCacheRoot({ forceRefresh = false } = {}) {
+    if (!forceRefresh && this._cachedOfficialCacheRoot) {
+      const { cacheRoot } = this._cachedOfficialCacheRoot;
+      if (fs.existsSync(cacheRoot) && fs.statSync(cacheRoot).isDirectory()) {
+        return this._cachedOfficialCacheRoot;
+      }
+      this._cachedOfficialCacheRoot = null;
+    }
+    if (!forceRefresh && this._officialCacheRootPromise) {
+      return this._officialCacheRootPromise;
+    }
     const stripAnsi = (text) => String(text || "")
       .replace(/\x1B(?:\[[0-?]*[ -\/]*[@-~]|\][^\x07]*(?:\x07|\x1B\\)|[@-_])/g, "")
       .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, "");
-    const info = await this.execGmCli(["cache", "info"], os.tmpdir());
-    const infoText = stripAnsi(`${info.stdout || ""}\n${info.stderr || ""}`);
-    const absoluteCachePath = infoText
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .find((line) => /^(?:[A-Za-z]:[\\/]|\/)/.test(line));
-    if (!absoluteCachePath) {
-      throw new Error(`gm-cli cache info에서 공식 캐시 경로를 찾지 못했습니다.\n${infoText.trim()}`);
+    const request = (async () => {
+      const info = await this.execGmCli(["cache", "info"], os.tmpdir());
+      const infoText = stripAnsi(`${info.stdout || ""}\n${info.stderr || ""}`);
+      const absoluteCachePath = infoText
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .find((line) => /^(?:[A-Za-z]:[\\/]|\/)/.test(line));
+      if (!absoluteCachePath) {
+        throw new Error(`gm-cli cache info에서 공식 캐시 경로를 찾지 못했습니다.\n${infoText.trim()}`);
+      }
+      const cacheRoot = path.resolve(absoluteCachePath);
+      if (!fs.existsSync(cacheRoot) || !fs.statSync(cacheRoot).isDirectory()) {
+        throw new Error(`gm-cli 공식 캐시 경로가 존재하지 않습니다: ${cacheRoot}`);
+      }
+      const resolved = { cacheRoot, infoText };
+      this._cachedOfficialCacheRoot = resolved;
+      return resolved;
+    })();
+    this._officialCacheRootPromise = request;
+    try {
+      return await request;
+    } finally {
+      if (this._officialCacheRootPromise === request) {
+        this._officialCacheRootPromise = null;
+      }
     }
-    const cacheRoot = path.resolve(absoluteCachePath);
-    if (!fs.existsSync(cacheRoot) || !fs.statSync(cacheRoot).isDirectory()) {
-      throw new Error(`gm-cli 공식 캐시 경로가 존재하지 않습니다: ${cacheRoot}`);
-    }
-    return { cacheRoot, infoText };
   }
 
   async cleanCache() {
@@ -822,10 +1104,11 @@ export class GmCliBridge {
 
   backup() {
     if (!this.yypPath) throw new Error("No .yyp project is available");
-    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+    const stamp = `${new Date().toISOString().replace(/[:.]/g, "-")}-${crypto.randomUUID().slice(0, 8)}`;
     const backupRoot = cachePath(this.projectRoot, "backup", stamp);
     fs.mkdirSync(backupRoot, { recursive: true });
     fs.copyFileSync(this.yypPath, path.join(backupRoot, path.basename(this.yypPath)));
+    try { pruneBackups(this.projectRoot); } catch { /* Best-effort retention pruning. */ }
     return backupRoot;
   }
 
@@ -878,14 +1161,33 @@ export class GmCliBridge {
     }
   }
 
+  sanitizeResourceFolder(folder, fallback) {
+    const value = String(folder ?? fallback).trim();
+    if (!value) return fallback;
+    if (/[\r\n\0"']/.test(value) || value.includes("..") || !/^[A-Za-z0-9_./ -]{1,120}$/.test(value)) {
+      throw new Error("Invalid resource folder name");
+    }
+    return value;
+  }
+
+  assertSafeScriptPath(filePath) {
+    const resolved = path.resolve(String(filePath || ""));
+    if (/[\r\n\0"]/.test(resolved)) {
+      throw new Error("Invalid source file path");
+    }
+    return resolved;
+  }
+
   async addSprite({ name, pngPath, folder = "Sprites" }) {
     if (!name || !/^[A-Za-z][A-Za-z0-9_]*$/.test(name)) throw new Error("Invalid sprite resource name");
-    if (!pngPath || !fs.existsSync(pngPath) || path.extname(pngPath).toLowerCase() !== ".png") {
+    const safeFolder = this.sanitizeResourceFolder(folder, "Sprites");
+    const safePng = this.assertSafeScriptPath(pngPath);
+    if (!pngPath || !fs.existsSync(safePng) || fs.lstatSync(safePng).isSymbolicLink() || path.extname(safePng).toLowerCase() !== ".png") {
       throw new Error("A source PNG file is required");
     }
     const result = await this.runScript([
-      `RESOURCE CREATE TYPE=sprites NAME=${name} FOLDER=${folder}`,
-      `SPRITE ADDFRAME NAME=${name} PATH="${path.resolve(pngPath)}" FRAME=LAST`
+      `RESOURCE CREATE TYPE=sprites NAME=${name} FOLDER=${safeFolder}`,
+      `SPRITE ADDFRAME NAME=${name} PATH="${safePng}" FRAME=LAST`
     ], []);
     this.ensureResourceInYyp({
       name,
@@ -897,13 +1199,15 @@ export class GmCliBridge {
 
   async addSound({ name, soundPath, folder = "Sounds" }) {
     if (!name || !/^[A-Za-z][A-Za-z0-9_]*$/.test(name)) throw new Error("Invalid sound resource name");
-    const extension = path.extname(soundPath || "").toLowerCase();
-    if (![".wav", ".ogg", ".mp3"].includes(extension) || !fs.existsSync(soundPath)) {
+    const safeFolder = this.sanitizeResourceFolder(folder, "Sounds");
+    const safeSound = this.assertSafeScriptPath(soundPath);
+    const extension = path.extname(safeSound || "").toLowerCase();
+    if (![".wav", ".ogg", ".mp3"].includes(extension) || !fs.existsSync(safeSound) || fs.lstatSync(safeSound).isSymbolicLink()) {
       throw new Error("A WAV, OGG, or MP3 source file is required");
     }
     const result = await this.runScript([
-      `RESOURCE CREATE TYPE=sounds NAME=${name} FOLDER=${folder}`,
-      `SOUND SETFILE NAME=${name} PATH="${path.resolve(soundPath)}"`
+      `RESOURCE CREATE TYPE=sounds NAME=${name} FOLDER=${safeFolder}`,
+      `SOUND SETFILE NAME=${name} PATH="${safeSound}"`
     ], []);
     this.ensureResourceInYyp({
       name,
@@ -915,13 +1219,15 @@ export class GmCliBridge {
 
   async addScript({ name, gmlPath, folder = "Scripts" }) {
     if (!name || !/^[A-Za-z][A-Za-z0-9_]*$/.test(name)) throw new Error("Invalid script resource name");
-    if (!gmlPath || path.extname(gmlPath).toLowerCase() !== ".gml" || !fs.existsSync(gmlPath)) {
+    const safeFolder = this.sanitizeResourceFolder(folder, "Scripts");
+    const safeGml = this.assertSafeScriptPath(gmlPath);
+    if (!gmlPath || path.extname(safeGml).toLowerCase() !== ".gml" || !fs.existsSync(safeGml) || fs.lstatSync(safeGml).isSymbolicLink()) {
       throw new Error("A source GML file is required");
     }
     const result = await this.runScript([
-      `RESOURCE CREATE TYPE=script NAME=${name} FOLDER=${folder}`,
-      `GML SETGMLFILE NAME=${name} PATH="${path.resolve(gmlPath)}"`
-    ], [path.resolve(gmlPath)]);
+      `RESOURCE CREATE TYPE=script NAME=${name} FOLDER=${safeFolder}`,
+      `GML SETGMLFILE NAME=${name} PATH="${safeGml}"`
+    ], [safeGml]);
     this.ensureResourceInYyp({
       name,
       path: `scripts/${name}/${name}.yy`,
@@ -932,14 +1238,19 @@ export class GmCliBridge {
 
   async addShader({ name, fshPath, vshPath, folder = "Shaders" }) {
     if (!name || !/^[A-Za-z][A-Za-z0-9_]*$/.test(name)) throw new Error("Invalid shader resource name");
-    for (const [kind, file] of [["fragment", fshPath], ["vertex", vshPath]]) {
-      if (!file || !fs.existsSync(file)) throw new Error(`A source ${kind} shader file is required`);
+    const safeFolder = this.sanitizeResourceFolder(folder, "Shaders");
+    const safeFsh = this.assertSafeScriptPath(fshPath);
+    const safeVsh = this.assertSafeScriptPath(vshPath);
+    for (const [kind, file] of [["fragment", safeFsh], ["vertex", safeVsh]]) {
+      if (!file || !fs.existsSync(file) || fs.lstatSync(file).isSymbolicLink()) {
+        throw new Error(`A source ${kind} shader file is required`);
+      }
     }
     const result = await this.runScript([
-      `RESOURCE CREATE TYPE=shaders NAME=${name} FOLDER=${folder}`,
-      `SHADER SETFILEPATH NAME=${name} TYPE=FRAGMENT PATH="${path.resolve(fshPath)}"`,
-      `SHADER SETFILEPATH NAME=${name} TYPE=VERTEX PATH="${path.resolve(vshPath)}"`
-    ], [path.resolve(fshPath), path.resolve(vshPath)]);
+      `RESOURCE CREATE TYPE=shaders NAME=${name} FOLDER=${safeFolder}`,
+      `SHADER SETFILEPATH NAME=${name} TYPE=FRAGMENT PATH="${safeFsh}"`,
+      `SHADER SETFILEPATH NAME=${name} TYPE=VERTEX PATH="${safeVsh}"`
+    ], [safeFsh, safeVsh]);
     this.ensureResourceInYyp({
       name,
       path: `shaders/${name}/${name}.yy`,
@@ -968,6 +1279,7 @@ export class GmCliBridge {
     if (!fs.existsSync(sourceDir) || !fs.statSync(sourceDir).isDirectory()) {
       throw new Error(`Source resource folder not found: ${folderName}/${sourceName}`);
     }
+    let existingTarget = false;
     if (fs.existsSync(targetDir)) {
       const targetPath = `${folderName}/${targetName}`;
       if (onConflict === "skip") {
@@ -979,25 +1291,52 @@ export class GmCliBridge {
         error.targetPath = targetPath;
         throw error;
       }
-      fs.rmSync(targetDir, { recursive: true, force: true });
+      existingTarget = true;
     }
 
     const backupRoot = this.backup();
+    if (existingTarget) {
+      this.backupResourceDir(targetDir, backupRoot);
+      rmWithRetrySync(targetDir, { recursive: true, force: true });
+    }
     this.backupResourceDir(sourceDir, backupRoot);
     fs.cpSync(sourceDir, targetDir, { recursive: true });
 
+    const oldSelfPath = `${folderName}/${sourceName}/${sourceName}.yy`;
+    const newSelfPath = `${folderName}/${targetName}/${targetName}.yy`;
     for (const entry of fs.readdirSync(targetDir, { withFileTypes: true })) {
       if (!entry.isFile() || path.extname(entry.name).toLowerCase() !== ".yy") continue;
       const targetFile = path.join(targetDir, entry.name);
       const renamedFile = entry.name === `${sourceName}.yy`
         ? path.join(targetDir, `${targetName}.yy`)
         : targetFile;
-      let text = fs.readFileSync(targetFile, "utf8")
-        .replace(/\r\n/g, "\n")
-        .replace(/\r/g, "\n")
-        .replaceAll(sourceName, targetName);
-      fs.writeFileSync(renamedFile, text, "utf8");
-      if (renamedFile !== targetFile) fs.rmSync(targetFile, { force: true });
+      const parsed = parseGmJson(fs.readFileSync(targetFile, "utf8"));
+      if (entry.name === `${sourceName}.yy`) {
+        parsed.name = targetName;
+        parsed["%Name"] = targetName;
+        if (parsed.sequence && typeof parsed.sequence === "object") {
+          if (parsed.sequence.name === sourceName) parsed.sequence.name = targetName;
+          if (parsed.sequence["%Name"] === sourceName) parsed.sequence["%Name"] = targetName;
+        }
+        if (typeof parsed.creationCodeFile === "string" &&
+            parsed.creationCodeFile.replace(/\\/g, "/").toLowerCase() === `rooms/${sourceName}/roomcreationcode.gml`.toLowerCase()) {
+          parsed.creationCodeFile = `rooms/${targetName}/RoomCreationCode.gml`;
+        }
+      }
+      const updateSelfRefs = (node) => {
+        if (!node || typeof node !== "object") return;
+        if (Array.isArray(node)) { node.forEach(updateSelfRefs); return; }
+        if (typeof node.path === "string" && node.path.replace(/\\/g, "/") === oldSelfPath) {
+          node.path = newSelfPath;
+          if (node.name === sourceName) node.name = targetName;
+        }
+        for (const child of Object.values(node)) {
+          if (child && typeof child === "object") updateSelfRefs(child);
+        }
+      };
+      updateSelfRefs(parsed);
+      writeGmYy(renamedFile, parsed);
+      if (renamedFile !== targetFile) rmWithRetrySync(targetFile, { force: true });
     }
 
     if (!this.yypPath) throw new Error("No .yyp project is available for resource registration");
@@ -1038,10 +1377,11 @@ export class GmCliBridge {
   }
 
   async createObject({ name, createGml = "", onConflict = "error" }) {
-    if (!/^[A-Za-z][A-Za-z0-9_]*$/.test(String(name || ""))) {
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(String(name || ""))) {
       throw new Error("Invalid object resource name");
     }
     const targetDir = path.join(this.projectRoot, "objects", name);
+    let existingTarget = false;
     if (fs.existsSync(targetDir)) {
       if (onConflict === "skip") return { skipped: true, targetPath: `objects/${name}`, method: "skip" };
       if (onConflict !== "overwrite") {
@@ -1050,11 +1390,15 @@ export class GmCliBridge {
         error.targetPath = `objects/${name}`;
         throw error;
       }
-      fs.rmSync(targetDir, { recursive: true, force: true });
+      existingTarget = true;
     }
     const backupRoot = this.backup();
+    if (existingTarget) {
+      this.backupResourceDir(targetDir, backupRoot);
+      rmWithRetrySync(targetDir, { recursive: true, force: true });
+    }
     fs.mkdirSync(targetDir, { recursive: true });
-    fs.writeFileSync(path.join(targetDir, "Create_0.gml"), String(createGml || ""), "utf8");
+    writeTextAtomicSync(path.join(targetDir, "Create_0.gml"), String(createGml || ""));
     writeGmYyText(path.join(targetDir, `${name}.yy`), `{
   "$GMObject":"",
   "%Name":"${name}",
@@ -1127,7 +1471,7 @@ export class GmCliBridge {
   }
 
   async upsertObjectEvent({ objectName, event, mode = "replace", code = "", search, description }) {
-    if (!/^[A-Za-z][A-Za-z0-9_]*$/.test(String(objectName || ""))) {
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(String(objectName || ""))) {
       throw new Error("Invalid object resource name");
     }
     const spec = resolveObjectEventSpec(event);
@@ -1143,57 +1487,50 @@ export class GmCliBridge {
       resourceType: "object"
     });
 
+    const gmlFile = path.join(objectDir, spec.fileName);
+    const gmlExisted = fs.existsSync(gmlFile);
+    const originalGml = gmlExisted
+      ? fs.readFileSync(gmlFile, "utf8").replace(/\r\n/g, "\n").replace(/\r/g, "\n")
+      : "";
+    // Compute GML patch BEFORE writing .yy so a patch mismatch never leaves a dangling event.
+    const finalGml = gmlExisted
+      ? applyTextMode(originalGml, mode, code, search)
+      : String(code ?? "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+
     const backupRoot = this.backup();
     const relativeObject = path.relative(this.projectRoot, objectFile);
     const backupObject = path.join(backupRoot, relativeObject);
     fs.mkdirSync(path.dirname(backupObject), { recursive: true });
     fs.copyFileSync(objectFile, backupObject);
-
-    let yyText = fs.readFileSync(objectFile, "utf8").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
-    const bounds = findJsonArrayBounds(yyText, "eventList");
-    if (!bounds) throw new Error(`Could not safely locate eventList in objects/${objectName}/${objectName}.yy`);
-    const eventArray = yyText.slice(bounds.openIndex + 1, bounds.closeIndex);
-    const duplicatePatterns = [
-      new RegExp(`"eventNum"\\s*:\\s*${spec.eventNum}[,\\s]*"eventType"\\s*:\\s*${spec.eventType}|` +
-        `"eventType"\\s*:\\s*${spec.eventType}[,\\s]*"eventNum"\\s*:\\s*${spec.eventNum}`)
-    ];
-    if (spec.collisionObjectId) {
-      duplicatePatterns.push(new RegExp(`"collisionObjectId"\\s*:\\s*\\{[^{}]*"name"\\s*:\\s*"${spec.collisionObjectId.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"`));
-    }
-    const alreadyRegistered = spec.collisionObjectId
-      ? new RegExp(`"eventNum"\\s*:\\s*${spec.eventNum}[^}]*"eventType"\\s*:\\s*${spec.eventType}[^}]*"collisionObjectId"\\s*:\\s*\\{[^{}]*"name"\\s*:\\s*"${spec.collisionObjectId.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"`, "s").test(eventArray)
-      : duplicatePatterns[0].test(eventArray);
-    if (!alreadyRegistered) {
-      const collisionJson = spec.collisionObjectId
-        ? `{"name":"${spec.collisionObjectId.name}","path":"${spec.collisionObjectId.path}",}`
-        : "null";
-      const eventJson = `{"$GMEvent":"v1","%Name":"","collisionObjectId":${collisionJson},"eventNum":${spec.eventNum},"eventType":${spec.eventType},"isDnD":false,"name":"","resourceType":"GMEvent","resourceVersion":"2.0",}`;
-      yyText = insertJsonArrayItem(
-        yyText,
-        "eventList",
-        eventJson,
-        duplicatePatterns
-      );
-      fs.writeFileSync(objectFile, yyText, "utf8");
-    }
-
-    const gmlFile = path.join(objectDir, spec.fileName);
-    let originalGml = fs.existsSync(gmlFile)
-      ? fs.readFileSync(gmlFile, "utf8").replace(/\r\n/g, "\n").replace(/\r/g, "\n")
-      : "";
-    if (fs.existsSync(gmlFile)) {
+    if (gmlExisted) {
       const relativeGml = path.relative(this.projectRoot, gmlFile);
       const backupGml = path.join(backupRoot, relativeGml);
       fs.mkdirSync(path.dirname(backupGml), { recursive: true });
       fs.copyFileSync(gmlFile, backupGml);
     }
-    const finalGml = fs.existsSync(gmlFile) && mode === "patch"
-      ? applyTextMode(originalGml, mode, code, search)
-      : fs.existsSync(gmlFile)
-        ? applyTextMode(originalGml, mode, code, search)
-        : String(code ?? "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+
+    let yyText = fs.readFileSync(objectFile, "utf8").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+    const bounds = findJsonArrayBounds(yyText, "eventList");
+    if (!bounds) throw new Error(`Could not safely locate eventList in objects/${objectName}/${objectName}.yy`);
+    const parsedObject = parseGmJson(yyText);
+    const existingEvents = Array.isArray(parsedObject?.eventList) ? parsedObject.eventList : [];
+    const alreadyRegistered = existingEvents.some((item) =>
+      Number(item?.eventType) === spec.eventType &&
+      Number(item?.eventNum) === spec.eventNum &&
+      (!spec.collisionObjectId ||
+        String(item?.collisionObjectId?.name || "") === spec.collisionObjectId.name)
+    );
+    if (!alreadyRegistered) {
+      const collisionJson = spec.collisionObjectId
+        ? `{"name":"${spec.collisionObjectId.name}","path":"${spec.collisionObjectId.path}",}`
+        : "null";
+      const eventJson = `{"$GMEvent":"v1","%Name":"","collisionObjectId":${collisionJson},"eventNum":${spec.eventNum},"eventType":${spec.eventType},"isDnD":false,"name":"","resourceType":"GMEvent","resourceVersion":"2.0",}`;
+      yyText = insertJsonArrayItem(yyText, "eventList", eventJson, []);
+      writeGmYyText(objectFile, yyText);
+    }
+
     fs.mkdirSync(objectDir, { recursive: true });
-    fs.writeFileSync(gmlFile, finalGml, "utf8");
+    writeTextAtomicSync(gmlFile, finalGml);
     return {
       backup: path.relative(this.projectRoot, backupRoot).replace(/\\/g, "/"),
       targetPath: `objects/${objectName}/${spec.fileName}`,
@@ -1207,7 +1544,7 @@ export class GmCliBridge {
   }
 
   deleteObjectEvent({ objectName, event, description }) {
-    if (!/^[A-Za-z][A-Za-z0-9_]*$/.test(String(objectName || ""))) {
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(String(objectName || ""))) {
       throw new Error("Invalid object resource name");
     }
     const spec = resolveObjectEventSpec(event);
@@ -1240,7 +1577,7 @@ export class GmCliBridge {
     fs.mkdirSync(path.dirname(backupObject), { recursive: true });
     fs.copyFileSync(path.join(objectDir, `${objectName}.yy`), backupObject);
 
-    fs.writeFileSync(objectFile, yyText, "utf8");
+    writeGmYyText(objectFile, yyText);
     const gmlFile = path.join(objectDir, spec.fileName);
     let gmlRemoved = false;
     if (fs.existsSync(gmlFile)) {
@@ -1248,7 +1585,7 @@ export class GmCliBridge {
       const backupGml = path.join(backupRoot, relativeGml);
       fs.mkdirSync(path.dirname(backupGml), { recursive: true });
       fs.copyFileSync(gmlFile, backupGml);
-      fs.rmSync(gmlFile, { force: true });
+      rmWithRetrySync(gmlFile, { force: true });
       gmlRemoved = true;
     }
     return {
@@ -1366,10 +1703,17 @@ export class GmCliBridge {
       if (!instanceChunk.includes("\"$GMRInstance\"") && !/"resourceType"\s*:\s*"GMRInstance"/.test(instanceChunk)) {
         throw new Error(`Could not verify instance object: ${target.name}`);
       }
-      const start = instanceBounds.openIndex;
+      let start = instanceBounds.openIndex;
       let end = instanceBounds.closeIndex + 1;
-      if (text[end] === ",") end += 1;
-      else if (text[start - 1] === ",") start -= 1;
+      let nextIdx = end;
+      while (nextIdx < text.length && /\s/.test(text[nextIdx])) nextIdx += 1;
+      if (text[nextIdx] === ",") {
+        end = nextIdx + 1;
+      } else {
+        let prevIdx = start - 1;
+        while (prevIdx >= 0 && /\s/.test(text[prevIdx])) prevIdx -= 1;
+        if (prevIdx >= 0 && text[prevIdx] === ",") start = prevIdx;
+      }
       text = `${text.slice(0, start)}${text.slice(end)}`;
       const creationOrder = removeJsonArrayObjects(text, "instanceCreationOrder", (item) => item.name === target.name);
       text = creationOrder.text;
@@ -1380,7 +1724,7 @@ export class GmCliBridge {
         const backupCode = path.join(backupRoot, relativeCode);
         fs.mkdirSync(path.dirname(backupCode), { recursive: true });
         fs.copyFileSync(creationCodePath, backupCode);
-        fs.rmSync(creationCodePath, { force: true });
+        rmWithRetrySync(creationCodePath, { force: true });
       }
     } else if (action === "set_code") {
       const codeText = String(creationCode ?? "");
@@ -1407,7 +1751,7 @@ export class GmCliBridge {
           const backupCode = path.join(backupRoot, relativeCode);
           fs.mkdirSync(path.dirname(backupCode), { recursive: true });
           fs.copyFileSync(codePath, backupCode);
-          fs.rmSync(codePath, { force: true });
+          rmWithRetrySync(codePath, { force: true });
         }
       } else {
         if (fs.existsSync(codePath)) {
@@ -1416,11 +1760,11 @@ export class GmCliBridge {
           fs.mkdirSync(path.dirname(backupCode), { recursive: true });
           fs.copyFileSync(codePath, backupCode);
         }
-        fs.writeFileSync(codePath, codeText.replace(/\r\n/g, "\n").replace(/\r/g, "\n"), "utf8");
+        writeTextAtomicSync(codePath, codeText.replace(/\r\n/g, "\n").replace(/\r/g, "\n"));
       }
     }
 
-    fs.writeFileSync(roomPath, text, "utf8");
+    writeGmYyText(roomPath, text);
     return {
       backup: path.relative(this.projectRoot, backupRoot).replace(/\\/g, "/"),
       targetPath: `rooms/${roomName}/${roomName}.yy`,
@@ -1436,7 +1780,7 @@ export class GmCliBridge {
     if (!["object", "script", "room", "shader", "animcurve", "font", "sequence"].includes(type)) {
       throw new Error("Invalid delete_resource resourceType");
     }
-    if (!/^[A-Za-z][A-Za-z0-9_]*$/.test(String(name || ""))) {
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(String(name || ""))) {
       throw new Error(`Invalid ${type} resource name`);
     }
     const folderName = ({
@@ -1514,23 +1858,23 @@ export class GmCliBridge {
         String(item.roomId?.path || "") === resourcePath
       ).text;
     }
-    fs.writeFileSync(this.yypPath, yypText, "utf8");
+    writeTextAtomicSync(this.yypPath, yypText);
     if (resourceOrderPath && fs.existsSync(resourceOrderPath)) {
       let orderText = fs.readFileSync(resourceOrderPath, "utf8").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
       try {
-        const parsed = JSON.parse(stripTrailingCommas(orderText));
+        const parsed = parseGmJson(orderText);
         if (Array.isArray(parsed.ResourceOrderSettings)) {
           parsed.ResourceOrderSettings = parsed.ResourceOrderSettings.filter((item) =>
             String(item.name || "") !== name &&
             String(item.path || "") !== resourcePath
           );
-          fs.writeFileSync(resourceOrderPath, stringifyYy(parsed), "utf8");
+          writeTextAtomicSync(resourceOrderPath, stringifyYy(parsed));
         }
       } catch (error) {
         throw new Error(`Failed to safely update ${path.basename(resourceOrderPath)}: ${error instanceof Error ? error.message : String(error)}`);
       }
     }
-    fs.rmSync(resourceDir, { recursive: true, force: true });
+    rmWithRetrySync(resourceDir, { recursive: true, force: true });
 
     return {
       backup: path.relative(this.projectRoot, backupRoot).replace(/\\/g, "/"),
@@ -1544,7 +1888,7 @@ export class GmCliBridge {
   }
 
   async upsertObject({ name, sprite, parent, solid, visible, persistent, events = [] }) {
-    if (!/^[A-Za-z][A-Za-z0-9_]*$/.test(String(name || ""))) {
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(String(name || ""))) {
       throw new Error("Invalid object resource name");
     }
     const objectDir = path.join(this.projectRoot, "objects", name);
@@ -1573,7 +1917,7 @@ export class GmCliBridge {
     const backupObject = path.join(backupRoot, relativeObject);
     fs.mkdirSync(path.dirname(backupObject), { recursive: true });
     fs.copyFileSync(objectFile, backupObject);
-    fs.writeFileSync(objectFile, yyText, "utf8");
+    writeGmYyText(objectFile, yyText);
 
     const eventResults = [];
     if (Array.isArray(events)) {
@@ -1735,7 +2079,6 @@ export class GmCliBridge {
     } else if (created) {
       font.ranges = mergeFontRanges(["ascii"], []);
     }
-    if (description !== undefined) font.description = String(description);
     if (created) {
       font.styleName = font.bold
         ? (font.italic ? "Bold Italic" : "Bold")
@@ -1743,7 +2086,7 @@ export class GmCliBridge {
     }
 
     fs.mkdirSync(fontDir, { recursive: true });
-    fs.writeFileSync(fontFile, stringifyYy(font), "utf8");
+    writeGmYyText(fontFile, stringifyYy(font));
     this.ensureResourceInYyp({
       name,
       path: `fonts/${name}/${name}.yy`,
@@ -1848,9 +2191,7 @@ export class GmCliBridge {
         path: `audiogroups/${groupName}`
       };
     }
-    if (description !== undefined) sound.description = String(description);
-
-    fs.writeFileSync(soundFile, stringifyYy(sound), "utf8");
+    writeGmYyText(soundFile, stringifyYy(sound));
     return {
       backup: path.relative(this.projectRoot, backupRoot).replace(/\\/g, "/"),
       targetPath: `sounds/${soundName}/${soundName}.yy`,
@@ -1915,7 +2256,7 @@ export class GmCliBridge {
 
     if (created) {
       fs.mkdirSync(scriptDir, { recursive: true });
-      fs.writeFileSync(scriptYy, `{
+      writeGmYyText(scriptYy, `{
   "$GMScript":"v1",
   "%Name":"${name}",
   "isCompatibility":false,
@@ -1928,8 +2269,8 @@ export class GmCliBridge {
   "resourceType":"GMScript",
   "resourceVersion":"2.0",
 }
-`, "utf8");
-      fs.writeFileSync(scriptFile, String(code ?? "").replace(/\r\n/g, "\n").replace(/\r/g, "\n"), "utf8");
+`);
+      writeTextAtomicSync(scriptFile, String(code ?? "").replace(/\r\n/g, "\n").replace(/\r/g, "\n"));
     } else {
       if (!fs.existsSync(scriptYy)) throw new Error(`Script metadata file not found: scripts/${name}/${name}.yy`);
       const relativeYy = path.relative(this.projectRoot, scriptYy);
@@ -1948,7 +2289,7 @@ export class GmCliBridge {
       const finalGml = fs.existsSync(scriptFile)
         ? applyTextMode(originalGml, mode, code, search)
         : String(code ?? "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
-      fs.writeFileSync(scriptFile, finalGml, "utf8");
+      writeTextAtomicSync(scriptFile, finalGml);
     }
     return {
       backup: path.relative(this.projectRoot, backupRoot).replace(/\\/g, "/"),
@@ -2035,7 +2376,7 @@ export class GmCliBridge {
 
     let parsedRoom = null;
     try {
-      parsedRoom = JSON.parse(text.replace(/,\s*([}\]])/g, "$1"));
+      parsedRoom = parseGmJson(text);
     } catch {}
     const collectInstanceLayers = (layers) => {
       const names = [];
@@ -2068,7 +2409,7 @@ export class GmCliBridge {
         [new RegExp(`"name"\\s*:\\s*"${safeLayerName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"`)]
       );
       try {
-        parsedRoom = JSON.parse(text.replace(/,\s*([}\]])/g, "$1"));
+        parsedRoom = parseGmJson(text);
         availableLayers = collectInstanceLayers(parsedRoom?.layers);
       } catch {}
     }
@@ -2105,7 +2446,7 @@ export class GmCliBridge {
       [new RegExp(`"%Name"\\s*:\\s*"${instanceName}"`)],
       instancesBounds.openIndex
     );
-    fs.writeFileSync(roomPath, text, "utf8");
+    writeGmYyText(roomPath, text);
     return {
       backup: path.relative(this.projectRoot, backupRoot).replace(/\\/g, "/"),
       targetPath: `rooms/${roomName}/${roomName}.yy`,
@@ -2183,7 +2524,7 @@ export class GmCliBridge {
     addLineLocations(/\binstance_create\s*\(/gi, "폐기된 instance_create()가 포함되었습니다.");
     addLineLocations(/\b(?:class\s+\w+|const\s+\w+\s*=)|=>|===|!==/gi, "비-GML 문법이 포함되었습니다.");
     addLineLocations(/\bkeyboard_check(?:_pressed|_released|_direct)?\s*\([^)]*\bord\s*\(\s*["']([a-z])["']\s*\)/g, "ord()에 소문자 문자 키가 전달되었습니다.");
-    fs.writeFileSync(target, finalContent, "utf8");
+    writeTextAtomicSync(target, finalContent);
     return {
       backup: path.relative(this.projectRoot, backupRoot).replace(/\\/g, "/"),
       method: "direct-write",

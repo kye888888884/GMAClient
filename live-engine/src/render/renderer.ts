@@ -8,8 +8,9 @@ import { shaderPath } from '../gml/paths.ts'
 import { SHADER } from '../gml/geometry.ts'
 import { injectFragmentPreamble, injectVertexPreamble } from './shaderPreamble.ts'
 import { defaultVertex, defaultFragment } from './defaultShader.ts'
-import { meshMatrices, type MeshState } from './matrices.ts'
+import { identity4, meshMatrices, type MeshState } from './matrices.ts'
 import { MeshBuffers } from './meshBuffers.ts'
+import { attributeNames } from './meshLayout.ts'
 
 type Picture = OffscreenCanvas | ImageBitmap
 /** Owned by one checkpoint and its renderer. Release on eviction or revision change. */
@@ -110,6 +111,7 @@ interface ShaderProgram {
   uniforms: Map<string, { location: WebGLUniformLocation; type: number; size: number }>
 }
 interface Framebuffer {
+  format:number
   depth?:WebGLRenderbuffer
   texture: WebGLTexture
   fbo: WebGLFramebuffer
@@ -129,12 +131,16 @@ function compile(gl: GL, shader: GmlShader): ShaderProgram {
       const source = shader[stage]
       const fragment = stage === 'fragment'
       const file = { path: shaderPath(shader.name, stage), text: source }
-      const clean = source.replace(/^[ \t]*#version[ \t]+.*$/m, '').replace(/\bsample\b/g, sampleName)
+      // Derivatives and fragment depth are core in WebGL 2. Keep line numbers.
+      const clean = source.replace(/^[ \t]*#(?:version|region|endregion)\b.*$/gm, '')
+        .replace(/^[ \t]*#extension\s+GL_(?:EXT_frag_depth|OES_standard_derivatives)\s*:\s*(?:enable|require)\b.*$/gm, '')
+        .replace(/\bgl_FragDepthEXT\b/g,'gl_FragDepth').replace(/\bsample\b/g, sampleName)
       const converted = fragment ? injectFragmentPreamble(clean) : injectVertexPreamble(clean)
       const preamble = fragment
-        ? '#define varying in\nout mediump vec4 _studioColor;\n#define gl_FragColor _studioColor\n'
+        ? '#define varying in\nout mediump vec4 _studioColor;\n#define gl_FragColor _studioColor\n#define main _studioFragment\n'
         : '#define attribute in\n#define varying out\n'
-      const code = '#version 300 es\n#define texture2D texture\n#define textureCube texture\n' + preamble + converted.source
+      const end=fragment?'\n#undef main\nuniform mediump float _studioAlphaRef;\nvoid main(){_studioFragment();if (_studioAlphaRef>=0.0 && _studioColor.a<=_studioAlphaRef) discard;}\n':''
+      const code = '#version 300 es\n#define texture2D texture\n#define textureCube texture\n' + preamble + converted.source + end
       const unit = gl.createShader(fragment ? gl.FRAGMENT_SHADER : gl.VERTEX_SHADER)!
       units.push(unit)
       gl.shaderSource(unit, code)
@@ -142,7 +148,7 @@ function compile(gl: GL, shader: GmlShader): ShaderProgram {
       if (!gl.getShaderParameter(unit, gl.COMPILE_STATUS)) {
         const msg = gl.getShaderInfoLog(unit) || 'GLSL 컴파일 실패'
         const match = /ERROR:\s*\d+:(\d+):\s*(.+)/.exec(msg)
-        const line = Math.max(1, Number(match?.[1] ?? 1) - converted.injectedLines - 3 - (fragment ? 3 : 2))
+        const line = Math.max(1, Number(match?.[1] ?? 1) - converted.injectedLines - 3 - (fragment ? 4 : 2))
         const offset = source.split('\n').slice(0, line - 1).reduce((sum, l) => sum + l.length + 1, 0)
         throw new GmlFault(file, offset, (match?.[2] ?? msg).slice(0, 600))
       }
@@ -162,7 +168,7 @@ function compile(gl: GL, shader: GmlShader): ShaderProgram {
     }
     return {
       program, matrix: gl.getUniformLocation(program, 'gm_Matrices[0]'), uniforms,
-      attributes: ['in_Position', 'in_TextureCoord', 'in_Colour', 'in_Normal'].map(name => gl.getAttribLocation(program, name)),
+      attributes: attributeNames(shader.vertex).map(name => gl.getAttribLocation(program, name)),
     }
   } catch (err) {
     gl.deleteProgram(program)
@@ -170,16 +176,16 @@ function compile(gl: GL, shader: GmlShader): ShaderProgram {
   } finally { for (const unit of units) gl.deleteShader(unit) }
 }
 
-const identity = [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]
 const matrices = new Float32Array(16*5)
-function matrixData(view: number[], screen: boolean) {
+function matrixData(view: number[], screen: boolean, world?:number[]) {
+  if (world) return meshMatrices(matrices,{world},view,screen)
   const [x,y,w,h] = view
   const sign = screen ? -1 : 1
   const camera = [1,0,0,0, 0,1,0,0, 0,0,1,0, -x,-y,0,1]
   const projection = [2/w,0,0,0, 0,sign*2/h,0,0, 0,0,1,0, -1,-sign,0,1]
   matrices.set(camera, 0)
   matrices.set(projection, 16)
-  matrices.set(identity, 32)
+  matrices.set(identity4, 32)
   matrices.set(camera, 48)
   matrices.set(projection, 64)
   matrices[76] -= x * 2/w
@@ -218,6 +224,7 @@ export class WebRenderer implements PreviewRenderer {
   private gl: GL
   private cache: Textures
   private textures = new Map<Texture, WebGLTexture>()
+  private mipmapped=new WeakSet<WebGLTexture>()
   private surfaces = new Map<number, Framebuffer>()
   private programs = new Map<number, ShaderProgram>()
   private previous: GmlShader[] = []
@@ -291,7 +298,7 @@ export class WebRenderer implements PreviewRenderer {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
     return texture
   }
-  private bindTexture(texture: Texture, smooth: boolean, index: number) {
+  private bindTexture(texture: Texture, smooth: boolean, index: number,gpu?:Pipeline['gpu']) {
     const gl = this.gl
     gl.activeTexture(gl.TEXTURE0 + index)
     let tex = this.textures.get(texture)
@@ -305,13 +312,26 @@ export class WebRenderer implements PreviewRenderer {
     }
     gl.bindTexture(gl.TEXTURE_2D, tex)
     const filter = smooth ? gl.LINEAR : gl.NEAREST
+    const mip=gpu?.mip===1 && typeof texture==='string'
+    if (mip && !this.mipmapped.has(tex)) {gl.generateMipmap(gl.TEXTURE_2D);this.mipmapped.add(tex)}
+    const wrap=gpu?.repeat ? gl.REPEAT : gl.CLAMP_TO_EDGE
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,wrap)
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,wrap)
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, mip ? (smooth?gl.LINEAR_MIPMAP_LINEAR:gl.NEAREST_MIPMAP_NEAREST) : filter)
   }
-  private framebuffer(width: number, height: number): Framebuffer {
+  supportsFormat(format:number) {
+    if (!format) return true
+    const gl=this.gl
+    return (format===1 || format===2) && !!gl.getExtension('EXT_color_buffer_float') &&
+      (format===1 || !!gl.getExtension('EXT_float_blend') && !!gl.getExtension('OES_texture_float_linear'))
+  }
+  private framebuffer(width: number, height: number, format=0): Framebuffer {
     const gl = this.gl
     const texture = this.allocate()
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null)
+    const internal=format===1?gl.RGBA16F:format===2?gl.RGBA32F:gl.RGBA8
+    const type=format===1?gl.HALF_FLOAT:format===2?gl.FLOAT:gl.UNSIGNED_BYTE
+    gl.texImage2D(gl.TEXTURE_2D, 0, internal, width, height, 0, gl.RGBA, type, null)
     const fbo = gl.createFramebuffer()!
     gl.bindFramebuffer(gl.FRAMEBUFFER, fbo)
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0)
@@ -320,12 +340,12 @@ export class WebRenderer implements PreviewRenderer {
       gl.deleteTexture(texture)
       throw new Error('WebGL 서피스를 생성할 수 없습니다.')
     }
-    return {texture, fbo, width, height}
+    return {texture, fbo, width, height, format}
   }
-  surface(id: number, width: number, height: number) {
+  surface(id: number, width: number, height: number, format=0) {
     this.flush()
     if (this.surfaces.has(id)) this.release(id)
-    const target = this.framebuffer(width,height)
+    const target = this.framebuffer(width,height,format)
     this.surfaces.set(id, target)
     this.textures.set(id, target.texture)
     this.clear(id, 0, 0)
@@ -336,6 +356,24 @@ export class WebRenderer implements PreviewRenderer {
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, this.surfaces.get(src)!.fbo)
     gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, this.surfaces.get(dst)!.fbo)
     gl.blitFramebuffer(sx, sy, sx + w, sy + h, x, y, x + w, y + h, gl.COLOR_BUFFER_BIT, gl.NEAREST)
+  }
+  writePixels(id:number,bytes:Uint8Array) {
+    this.flush()
+    const gl=this.gl, surface=this.surfaces.get(id)!
+    gl.bindTexture(gl.TEXTURE_2D,surface.texture)
+    gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,surface.width,surface.height,gl.RGBA,gl.UNSIGNED_BYTE,bytes)
+  }
+  readPixels(id:number,x:number,y:number,w:number,h:number) {
+    this.flush()
+    this.bindTarget(id)
+    const gl=this.gl, pixels=new Uint8Array(w*h*4)
+    // FBO texture coordinates already start at the GML top-left.
+    if (this.surfaces.get(id)?.format) {
+      const data=new Float32Array(pixels.length)
+      gl.readPixels(x,y,w,h,gl.RGBA,gl.FLOAT,data)
+      for (let i=0;i<data.length;i++) pixels[i]=Math.max(0,Math.min(255,Math.round(data[i]*255)))
+    } else gl.readPixels(x,y,w,h,gl.RGBA,gl.UNSIGNED_BYTE,pixels)
+    return pixels
   }
   forkForSeek() {
     // The worker serializes draws. Programs, FBOs and bindings are separate,
@@ -362,7 +400,7 @@ export class WebRenderer implements PreviewRenderer {
     }
     try {
       for (const [id,surface] of this.surfaces) if (id > 0) {
-        const copy = this.framebuffer(surface.width,surface.height)
+        const copy = this.framebuffer(surface.width,surface.height,surface.format)
         saved.set(id,copy)
         blit(surface,copy)
       }
@@ -370,7 +408,7 @@ export class WebRenderer implements PreviewRenderer {
     return {dispose, restore: target => {
       if (!(target instanceof WebRenderer) || target.gl !== gl) throw new Error('Invalid checkpoint context')
       for (const [id,copy] of saved) {
-        target.surface(id,copy.width,copy.height)
+        target.surface(id,copy.width,copy.height,copy.format)
         blit(copy,target.surfaces.get(id)!)
       }
     }}
@@ -447,12 +485,12 @@ export class WebRenderer implements PreviewRenderer {
     const gl=this.gl,program=this.programs.get(p.shader)??this.defaultProgram
     this.bindTarget(p.target)
     if (state.test || state.write) this.depthTarget(p.target)
-    this.blend(p.blend)
+    this.blend(p.blend,p.gpu?.alphaBlend)
     gl.useProgram(program.program)
-    this.bindTexture(texture,p.smooth,0)
+    this.bindTexture(texture,p.smooth,0,p.gpu)
     this.uniforms(program,p,meshMatrices(matrices,state,p.view,p.target<0))
     this.meshes??=new MeshBuffers(gl)
-    this.meshes.draw(bytes,program.attributes,state,p.smooth,p.target<0)
+    this.drawWithState(p,()=>this.meshes!.draw(bytes,program.attributes,state,p.smooth,p.target<0))
   }
   effect(fx:RoomEffect) {
     // Only rooms with enabled filters allocate this program and one reusable
@@ -469,13 +507,37 @@ export class WebRenderer implements PreviewRenderer {
     this.gl.disable(this.gl.BLEND)
     try { this.flush() } finally { this.gl.enable(this.gl.BLEND) }
   }
-  private blend(mode: number) {
+  private drawWithState(p:Pipeline,draw:()=>void) {
+    const gpu=p.gpu
+    if (!gpu) return draw()
+    const gl=this.gl
+    const {mask,scissor,blendEnabled}=gpu
+    if (mask) gl.colorMask(mask[0],mask[1],mask[2],mask[3])
+    if (blendEnabled===false) gl.disable(gl.BLEND)
+    if (scissor) {
+      const [x,y,w,h]=scissor
+      gl.enable(gl.SCISSOR_TEST)
+      gl.scissor(x,p.target<0?this.canvas.height-y-h:y,w,h)
+    }
+    try { draw() } finally {
+      if (mask) gl.colorMask(true,true,true,true)
+      if (scissor) gl.disable(gl.SCISSOR_TEST)
+      if (blendEnabled===false) gl.enable(gl.BLEND)
+    }
+  }
+  private blend(mode: number,alpha?:number) {
     const gl = this.gl
-    gl.blendEquationSeparate(mode === 3 ? gl.FUNC_REVERSE_SUBTRACT : mode === 2 ? gl.MAX : gl.FUNC_ADD, gl.FUNC_ADD)
-    if (mode >= 1000) {
+    gl.blendEquationSeparate(mode === 2 ? gl.MAX : gl.FUNC_ADD, gl.FUNC_ADD)
+    if (mode===3) {
+      // GM bm_subtract multiplies the destination by (1 - source),
+      // including the alpha channel used by cutout surfaces.
+      gl.blendFunc(gl.ZERO,gl.ONE_MINUS_SRC_COLOR)
+    } else if (mode >= 1000) {
       const factors = [gl.ZERO, gl.ZERO, gl.ONE, gl.SRC_COLOR, gl.ONE_MINUS_SRC_COLOR, gl.SRC_ALPHA,
         gl.ONE_MINUS_SRC_ALPHA, gl.DST_ALPHA, gl.ONE_MINUS_DST_ALPHA, gl.DST_COLOR, gl.ONE_MINUS_DST_COLOR, gl.SRC_ALPHA_SATURATE]
-      gl.blendFunc(factors[(mode-1000)>>5] ?? gl.SRC_ALPHA, factors[(mode-1000)%32] ?? gl.ONE_MINUS_SRC_ALPHA)
+      const src=factors[(mode-1000)>>5]??gl.SRC_ALPHA, dst=factors[(mode-1000)%32]??gl.ONE_MINUS_SRC_ALPHA
+      if (alpha!==undefined) gl.blendFuncSeparate(src,dst,factors[alpha>>5]??gl.ONE,factors[alpha%32]??gl.ZERO)
+      else gl.blendFunc(src,dst)
     } else {
       gl.blendFuncSeparate(gl.SRC_ALPHA, mode ? gl.ONE : gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
     }
@@ -483,7 +545,8 @@ export class WebRenderer implements PreviewRenderer {
   private matchBatch(texture: Texture, state: Pipeline) {
     const q = this.queued
     if (q && (texture !== this.texture || q.target !== state.target || q.shader !== state.shader ||
-        q.smooth !== state.smooth || q.blend !== state.blend || q.version !== state.version || q.view !== state.view)) this.flush()
+        q.smooth !== state.smooth || q.blend !== state.blend || q.version !== state.version ||
+        q.view !== state.view || q.world !== state.world)) this.flush()
   }
   particleQuads(texture: Texture, v: Float32Array, used: number, state: Pipeline) {
     this.matchBatch(texture,state)
@@ -535,7 +598,7 @@ export class WebRenderer implements PreviewRenderer {
     this.used = 0
     this.queued = undefined
     this.bindTarget(p.target)
-    this.blend(p.blend)
+    this.blend(p.blend,p.gpu?.alphaBlend)
     gl.useProgram(program.program)
     gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer)
     gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.data, 0, count)
@@ -549,9 +612,9 @@ export class WebRenderer implements PreviewRenderer {
       gl.disableVertexAttribArray(attributes[3])
       gl.vertexAttrib3f(attributes[3], 0, 0, 1)
     }
-    this.bindTexture(this.texture, p.smooth, 0)
-    this.uniforms(program,p,program.matrix ? matrixData(p.view,p.target<0) : matrices)
-    gl.drawArrays(gl.TRIANGLES, 0, count/8)
+    this.bindTexture(this.texture, p.smooth, 0,p.gpu)
+    this.uniforms(program,p,program.matrix ? matrixData(p.view,p.target<0,p.world) : matrices)
+    this.drawWithState(p,()=>gl.drawArrays(gl.TRIANGLES, 0, count/8))
     for (const attr of attributes) if (attr >= 0) gl.disableVertexAttribArray(attr)
   }
   private uniforms(program:ShaderProgram,p:Pipeline,transforms:Float32Array) {
@@ -563,12 +626,13 @@ export class WebRenderer implements PreviewRenderer {
     const uniforms = p.uniforms.get(p.shader), samplers = p.samplers.get(p.shader)
     let unit = 1
     for (const [name, { location, type, size }] of program.uniforms) {
-      if (name === 'gm_BaseTexture') gl.uniform1i(location, 0)
+      if (name === '_studioAlphaRef') gl.uniform1f(location,p.gpu?.alphaTest?(p.gpu.alphaRef??0)/255:-1)
+      else if (name === 'gm_BaseTexture') gl.uniform1i(location, 0)
       else if (type === gl.SAMPLER_2D && samplers?.has(name)) {
         if (unit >= this.supportedSamplers) throw new Error('GPU 텍스처 유닛 한도를 넘었습니다.')
         const tex = samplers.get(name)!
         if (tex === p.target) throw new Error('셰이더 입력과 그리기 대상이 같은 서피스입니다.')
-        this.bindTexture(tex, p.smooth, unit)
+        this.bindTexture(tex, p.smooth, unit,p.gpu)
         gl.uniform1i(location, unit++)
       } else if (uniforms?.has(name)) {
         const data = uniforms.get(name)!, width = uniformWidth(gl,type)

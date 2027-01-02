@@ -52,6 +52,7 @@ type Props = {
     sprites?: string[];
     sounds?: string[];
   };
+  beforeApply?: () => Promise<boolean>;
   onApplied: (data: any, changes: ObjectEventChange[]) => void;
   onRolledBack: (data: any) => void;
   showNotice?: (message: string) => void;
@@ -90,6 +91,7 @@ export default function GmObjectAiPanel({
   activeEvent,
   width,
   projectAssets,
+  beforeApply,
   onApplied,
   onRolledBack,
   showNotice
@@ -215,6 +217,7 @@ export default function GmObjectAiPanel({
       setError("적용할 변경사항을 하나 이상 선택해 주세요.");
       return;
     }
+    if (beforeApply && !await beforeApply()) return;
     setApplying(true);
     setError("");
     try {

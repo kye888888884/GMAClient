@@ -8,8 +8,7 @@ import {
 import { Compartment, EditorState } from "@codemirror/state";
 import {
   bracketMatching,
-  indentOnInput,
-  indentUnit
+  indentOnInput
 } from "@codemirror/language";
 import {
   EditorView,
@@ -38,14 +37,9 @@ import {
 } from "@codemirror/lint";
 import type { Diagnostic } from "@codemirror/lint";
 import { gmGlslHighlightExtension, gmGlslLanguageForStage } from "./gmGlslLanguage";
-import {
-  buildCodeFontFamily,
-  CODE_EDITOR_FONT_READY_EVENT,
-  ensureUserCodeFontCss,
-  useCodeEditorSettings
-} from "../utils/codeEditorSettings";
-import { createCodeEditorSettingsTheme, gmCodeEditorTheme } from "../utils/codeEditorTheme";
+import { gmCodeEditorTheme } from "../utils/codeEditorTheme";
 import { createCodeEditorFontKeymap, createCodeEditorTabKeymap } from "../utils/codeEditorKeymap";
+import { createCodeEditorPreferences } from "../utils/codeEditorPreferences";
 import {
   createInlineSuggestExtension,
   type InlineSuggestState
@@ -671,9 +665,6 @@ export const GmGlslEditor = forwardRef<GmGlslEditorHandle, GmGlslEditorProps>(fu
   // Keep immutable history and selection while the hidden tab has no DOM plugins.
   const suspended = useRef<{ state: EditorState; top: number; left: number } | null>(null);
   const languageCompartmentRef = useRef(new Compartment());
-  const settingsCompartmentRef = useRef(new Compartment());
-  const indentCompartmentRef = useRef(new Compartment());
-  const codeEditorSettings = useCodeEditorSettings();
   const valueRef = useRef(props.value);
   const stageRef = useRef(props.stage);
   const compileErrorRef = useRef(props.compileError ?? null);
@@ -749,11 +740,12 @@ export const GmGlslEditor = forwardRef<GmGlslEditorHandle, GmGlslEditorProps>(fu
     };
   }, []);
 
-  useTabEffect(() => {
-    if (!hostRef.current) return;
+  const docKey = `${props.fileName || ""}:${props.stage}`;
+  const docKeyRef = useRef(docKey);
+  const createGlslState = useRef((docText: string) => {
     const lintExtension = linter((view) => buildDiagnostics(view, stageRef.current, compileErrorRef.current), { delay: 200 });
-    const state = suspended.current?.state ?? EditorState.create({
-      doc: valueRef.current,
+    return EditorState.create({
+      doc: docText,
       extensions: [
         tooltips({
           position: "fixed",
@@ -764,10 +756,6 @@ export const GmGlslEditor = forwardRef<GmGlslEditorHandle, GmGlslEditorProps>(fu
         highlightActiveLine(),
         bracketMatching(),
         indentOnInput(),
-        indentCompartmentRef.current.of([
-          indentUnit.of(" ".repeat(codeEditorSettings.indentSize)),
-          EditorState.tabSize.of(codeEditorSettings.indentSize)
-        ]),
         history(),
         languageCompartmentRef.current.of(gmGlslLanguageForStage(stageRef.current)),
         gmGlslHighlightExtension,
@@ -796,19 +784,26 @@ export const GmGlslEditor = forwardRef<GmGlslEditorHandle, GmGlslEditorProps>(fu
           onStateChange: (state) => onInlineSuggestStateChangeRef.current?.(state)
         }),
         gmCodeEditorTheme,
-        settingsCompartmentRef.current.of(createCodeEditorSettingsTheme(codeEditorSettings)),
+        createCodeEditorPreferences(),
         EditorView.updateListener.of((update) => {
           if (update.docChanged) onChangeRef.current(update.state.doc.toString());
         })
       ]
     });
+  });
+
+  useTabEffect(() => {
+    if (!hostRef.current) return;
+    const reuseSuspended = suspended.current && docKeyRef.current === docKey;
+    const state = reuseSuspended ? suspended.current!.state : createGlslState.current(valueRef.current);
+    docKeyRef.current = docKey;
     const view = new EditorView({ state, parent: hostRef.current });
     viewRef.current = view;
-    if (suspended.current) {
+    if (reuseSuspended && suspended.current) {
       view.scrollDOM.scrollTop = suspended.current.top;
       view.scrollDOM.scrollLeft = suspended.current.left;
-      suspended.current = null;
     }
+    suspended.current = null;
     view.requestMeasure();
     return () => {
       suspended.current = { state: view.state, top: view.scrollDOM.scrollTop, left: view.scrollDOM.scrollLeft };
@@ -819,63 +814,21 @@ export const GmGlslEditor = forwardRef<GmGlslEditorHandle, GmGlslEditorProps>(fu
 
   useTabEffect(() => {
     const view = viewRef.current;
-    const fontFamily = buildCodeFontFamily(codeEditorSettings.fontFamily);
-    const ligatures = codeEditorSettings.ligatures ? "normal" : "none";
-    const featureSettings = codeEditorSettings.ligatures
-      ? '"liga" 1, "calt" 1'
-      : '"liga" 0, "calt" 0';
-    if (hostRef.current) {
-      hostRef.current.style.setProperty("--gm-code-font-family", fontFamily);
-      hostRef.current.style.setProperty("--gm-code-font-size", `${codeEditorSettings.fontSize}px`);
-      hostRef.current.style.setProperty("--gm-code-font-weight", String(codeEditorSettings.fontWeight));
-      hostRef.current.style.setProperty("--gm-code-ligatures", ligatures);
-      hostRef.current.style.setProperty("--gm-code-feature-settings", featureSettings);
+    if (!view) return;
+    if (docKeyRef.current !== docKey) {
+      docKeyRef.current = docKey;
+      suspended.current = null;
+      view.setState(createGlslState.current(props.value));
+      view.requestMeasure();
+      return;
     }
-    ensureUserCodeFontCss(codeEditorSettings.fontFamily).finally(() => {
-      document.fonts.ready.then(() => {
-        viewRef.current?.requestMeasure();
-      });
-    });
-    if (!view) return;
-    view.dispatch({
-      effects: settingsCompartmentRef.current.reconfigure(createCodeEditorSettingsTheme(codeEditorSettings))
-    });
-    view.requestMeasure();
-  }, [codeEditorSettings.fontFamily, codeEditorSettings.fontSize, codeEditorSettings.fontWeight, codeEditorSettings.ligatures]);
-
-  useTabEffect(() => {
-    const view = viewRef.current;
-    if (!view) return;
-    const size = codeEditorSettings.indentSize;
-    view.dispatch({
-      effects: indentCompartmentRef.current.reconfigure([
-        indentUnit.of(" ".repeat(size)),
-        EditorState.tabSize.of(size)
-      ])
-    });
-    view.requestMeasure();
-  }, [codeEditorSettings.indentSize]);
-
-  useTabEffect(() => {
-    const handleFontReady = () => {
-      document.fonts.ready.then(() => {
-        viewRef.current?.requestMeasure();
-      });
-    };
-    window.addEventListener(CODE_EDITOR_FONT_READY_EVENT, handleFontReady);
-    return () => window.removeEventListener(CODE_EDITOR_FONT_READY_EVENT, handleFontReady);
-  }, []);
-
-  useTabEffect(() => {
-    const view = viewRef.current;
-    if (!view) return;
     const current = view.state.doc.toString();
     if (current !== props.value) {
       view.dispatch({
         changes: { from: 0, to: view.state.doc.length, insert: props.value }
       });
     }
-  }, [props.value]);
+  }, [docKey, props.value]);
 
   useTabEffect(() => {
     const view = viewRef.current;

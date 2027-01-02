@@ -254,7 +254,7 @@ export function openFloatingCodeWindow(
 ): string {
   const id = getFloatingCodeId(target);
   const existing = windows.find((item) => item.id === id);
-  const zIndex = ++nextZIndex;
+  const zIndex = raiseFloatingWindow();
   if (existing) {
     windows = windows.map((item) =>
       item.id === id
@@ -294,7 +294,7 @@ export function focusFloatingCodeWindow(id: string) {
   const existing = windows.find((item) => item.id === id);
   if (!existing) return;
   if (existing.zIndex === nextZIndex && !existing.minimized) return;
-  const zIndex = ++nextZIndex;
+  const zIndex = raiseFloatingWindow();
   windows = windows.map((item) =>
     item.id === id ? { ...item, minimized: false, zIndex } : item
   );

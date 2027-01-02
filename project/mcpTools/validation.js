@@ -356,7 +356,7 @@ export function validationText(v) {
   if (v.skipped) parts.push("미검사 "+v.skipped+"개");
   if (v.issues.length) parts.push("리소스 확인 필요 "+v.issues.length+"건");
   if (v.incomplete) parts.push("일부 파일 확인 불가");
-  if (v.build) parts.push("VM 컴파일 "+({passed:"성공",failed:"실패",skipped:"미확인"})[v.build.status]);
+  if (v.build) parts.push("VM 컴파일 "+({passed:"성공",failed:"실패",skipped:"미확인"})[v.build.status]+(v.build.source === "playtest" ? " (플레이 검사 포함)" : ""));
   const details = [v.build?.reason,...(v.build?.errors ?? []),
     ...v.diagnostics.map(d=>d.file+" ("+d.line+", "+d.column+") "+d.message),
     ...v.issues.map(i=>i.file+" · "+i.reason)].filter(Boolean).slice(0,5);

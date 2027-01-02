@@ -4,9 +4,20 @@ function invalid(message) {
   throw Object.assign(new Error(message), { status: 400 });
 }
 
+const RESERVED_MODEL_NAMES = new Set([
+  "runtime-status",
+  "settings",
+  "object_mappings",
+  "object-mappings",
+  "compile-sample",
+  "convert-blend",
+  "install-runtime"
+]);
+
 export function modelName(name) {
   if (typeof name !== "string" || !/^[\p{L}\d_-][\p{L}\d_ -]{0,79}$/u.test(name) ||
-      /^(con|prn|aux|nul|com\d|lpt\d)$/i.test(name) || name.trim() !== name || name === "runtime-status") {
+      /^(con|prn|aux|nul|com\d|lpt\d)$/i.test(name) || name.trim() !== name ||
+      RESERVED_MODEL_NAMES.has(name.toLowerCase())) {
     invalid("모델 이름은 문자, 숫자, 공백, _ 및 -를 사용해 80자 이내로 입력하세요.");
   }
   return name;

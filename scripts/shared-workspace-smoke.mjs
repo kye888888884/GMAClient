@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { chromium } from "playwright-core";
+import { createRequire } from "node:module";
 import fs from "node:fs";
 import path from "node:path";
 import { withSmokeBridge } from "./local-bridge-smoke.mjs";
 import { documentOf } from "../project/studioDocument.js";
 
+const {chromium}=createRequire(new URL("../package.json",import.meta.url))("playwright-core");
 const step = "objects/objPattern/Step_0.gml";
 const script = "scripts/scrValue/scrValue.gml";
 const read = (dir,file)=>fs.readFileSync(path.join(dir,file),"utf8");
@@ -36,7 +37,7 @@ function fixture(root,name) {
   return dir;
 }
 
-await withSmokeBridge({cwd:path.resolve(process.argv.find(arg=>arg.startsWith("--client="))?.slice(9) || path.resolve(import.meta.dirname,".."))},async(port,temp)=>{
+await withSmokeBridge({cwd:path.resolve(import.meta.dirname,"..")},async(port,temp)=>{
   const first=fixture(temp,"SharedFirst"),second=fixture(temp,"SharedSecond");
   const origin="http://127.0.0.1:"+port;
   const browser=await chromium.launch({headless:true,channel:process.env.GML_BROWSER_PATH?undefined:"chrome",
@@ -87,11 +88,7 @@ await withSmokeBridge({cwd:path.resolve(process.argv.find(arg=>arg.startsWith("-
     await studio.locator('.shared-toolbar [data-state="저장됨"]').waitFor();
   };
   try {
-    await gma.goto(origin+"/");
-    const studioLink = gma.getByRole("link",{name:"Avoidance Studio 새 탭에서 열기"});
-    assert.equal(await studioLink.getAttribute("href"),"/avoidance/");
-    await studio.goto(origin+"/avoidance");
-    assert.equal(new URL(studio.url()).pathname,"/avoidance/");
+    await Promise.all([gma.goto(origin+"/"),studio.goto(origin+"/avoidance/")]);
     await studio.locator(".project-hub").waitFor();
     await open(gma,first,true);
     await both("SharedFirst");
@@ -120,7 +117,7 @@ await withSmokeBridge({cwd:path.resolve(process.argv.find(arg=>arg.startsWith("-
     const pattern=tree.locator('.gm-resource[title="objPattern"]');
     await pattern.waitFor();
     assert.equal(await studio.getByRole("button",{name:/그래픽 예제 추가/}).count(),0);
-    assert.equal(await studio.locator(".gm-tree-add").count(),3);
+    assert.equal(await studio.locator(".gm-tree-add").count(),1);
     assert.ok(await tree.evaluate(list=>Math.abs(list.parentElement.getBoundingClientRect().bottom-list.getBoundingClientRect().bottom)<2));
     await wave.click();
     await pattern.waitFor({state:"hidden"});

@@ -40,6 +40,14 @@ export class CanvasRenderer implements PreviewRenderer {
     ctx.restore()
   }
   release(id: number) { this.targets.delete(id) }
+  writePixels(id:number,bytes:Uint8Array) {
+    const canvas=this.targets.get(id)!
+    canvas.getContext('2d')!.putImageData(new ImageData(new Uint8ClampedArray(bytes),canvas.width,canvas.height),0,0)
+  }
+  readPixels(id:number,x:number,y:number,w:number,h:number) {
+    const data=this.targets.get(id)!.getContext('2d')!.getImageData(x,y,w,h).data
+    return new Uint8Array(data.buffer,data.byteOffset,data.byteLength)
+  }
   resetSurfaces() {
     this.targets.clear()
     this.targets.set(-1, this.canvas)
@@ -162,7 +170,11 @@ export class CanvasRenderer implements PreviewRenderer {
         else ctx.fillStyle = css(colour)
         previous = colour
       }
-      ctx.setTransform(v[i+2]*sx,v[i+3]*sy,v[i+4]*sx,v[i+5]*sy,(v[i]-x)*sx,(v[i+1]-y)*sy)
+      if (p.world) {
+        const m=p.world
+        ctx.setTransform(m[0]*sx,m[1]*sy,m[4]*sx,m[5]*sy,(m[12]-x)*sx,(m[13]-y)*sy)
+        ctx.transform(v[i+2],v[i+3],v[i+4],v[i+5],v[i],v[i+1])
+      } else ctx.setTransform(v[i+2]*sx,v[i+3]*sy,v[i+4]*sx,v[i+5]*sy,(v[i]-x)*sx,(v[i+1]-y)*sy)
       ctx.globalAlpha = Math.max(0,Math.min(1,v[i+7]))
       if (image) ctx.drawImage(image,0,0,1,1)
       else ctx.fillRect(0,0,1,1)
@@ -175,6 +187,8 @@ export class CanvasRenderer implements PreviewRenderer {
     const [x,y,w,h] = p.view
     const scaleX = canvas.width / w, scaleY = canvas.height / h
     ctx.setTransform(scaleX,0,0,scaleY,-x*scaleX,-y*scaleY)
+    const m=p.world
+    if (m) ctx.transform(m[0],m[1],m[4],m[5],m[12],m[13])
     ctx.globalCompositeOperation = p.blend === 1 ? 'lighter' : p.blend === 2 ? 'lighten' : p.blend === 3 ? 'difference' : 'source-over'
     ctx.imageSmoothingEnabled = p.smooth
     ctx.globalAlpha = Math.max(0, Math.min(1, v[5]))

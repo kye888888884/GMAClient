@@ -47,16 +47,22 @@ export function lazyPanel(load, label, root = false) {
       // model data, chat history, drafts or keys belonging to other tabs.
       const prefix = {
         "GM Studio": /^gm_studio_(activeTab|leftOpen|rightOpen|outputOpen|outputHeight)$/,
-        Sprites: /^gm_sprite_.*width$/, Scripts: /^gm_script_.*width$/,
-        "오브젝트": /^gm_object_.*width$/, "쉐이더": /^gm_shader_(.*width|preview_aspect)$/,
-        "사운드": /^gm_sound_.*width$/, Fonts: /^gm_font_.*width$/,
-        "Included Files": /^gm-included-files-(width|expanded)$/, Paths: /^gm_paths?_.*width$/,
-        "Anim Curves": /^gm_animcurves_.*width$/, Tilesets: /^gm_tilesets?_.*width$/,
-        "타임라인": /^gm_timeline_.*width$/, "익스텐션": /^gm_extension_.*width$/,
-        "Particle Systems": /^gm_particle_(.*width|meta_.*)$/,
-        Sequences: /^gm_sequence_(.*width|.*height|timeline_zoom|track_folded|hidden_tracks|meta_.*)$/,
-        Rooms: /^gm_rooms?_(grid_settings|.*width|.*height|.*ratio|.*collapsed|resource_palette_expanded)$/,
-        "3D Models": /^gm3d\.(left|right|space)$/
+        "스프라이트": /^gm_sprite_.*width$/, Sprites: /^gm_sprite_.*width$/,
+        "스크립트": /^gm_script_.*width$/, Scripts: /^gm_script_.*width$/,
+        "오브젝트": /^gm_object_.*width$/,
+        "셰이더": /^gm_shader_(.*width|preview_aspect)$/, "쉐이더": /^gm_shader_(.*width|preview_aspect)$/,
+        "사운드": /^gm_sound_.*width$/,
+        "폰트": /^gm_font_.*width$/, Fonts: /^gm_font_.*width$/,
+        "포함된 파일": /^gm-included-files-(width|expanded)$/, "Included Files": /^gm-included-files-(width|expanded)$/,
+        "패스": /^gm_paths?_.*width$/, Paths: /^gm_paths?_.*width$/,
+        "애니메이션 커브": /^gm_animcurves_.*width$/, "Anim Curves": /^gm_animcurves_.*width$/,
+        "타일셋": /^gm_tilesets?_.*width$/, Tilesets: /^gm_tilesets?_.*width$/,
+        "타임라인": /^gm_timeline_.*width$/,
+        "익스텐션": /^gm_extension_.*width$/,
+        "파티클": /^gm_particle_(.*width|meta_.*)$/, "Particle Systems": /^gm_particle_(.*width|meta_.*)$/,
+        "시퀀스": /^gm_sequence_(.*width|.*height|timeline_zoom|track_folded|hidden_tracks|meta_.*)$/, Sequences: /^gm_sequence_(.*width|.*height|timeline_zoom|track_folded|hidden_tracks|meta_.*)$/,
+        "룸": /^gm_rooms?_(grid_settings|.*width|.*height|.*ratio|.*collapsed|resource_palette_expanded)$/, Rooms: /^gm_rooms?_(grid_settings|.*width|.*height|.*ratio|.*collapsed|resource_palette_expanded)$/,
+        "3D 모델": /^gm3d\.(left|right|space)$/, "3D Models": /^gm3d\.(left|right|space)$/
       }[label];
       try {
         if (prefix) for (const key of Object.keys(localStorage)) {

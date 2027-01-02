@@ -4,6 +4,7 @@ import { commit } from "./backupManager.js";
 import { parseGmJson } from "./gmYySchema.js";
 
 const DEFAULT_GROUP = "Default";
+export const DEFAULT_3D_TEXTURE_GROUP = "Textures3D";
 const VALID_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
 const RESOURCE_KINDS = [
   { type: "GMSprite", kind: "sprite", dir: "sprites" },
@@ -50,6 +51,26 @@ function defaultGroupObject(name = DEFAULT_GROUP) {
     resourceVersion: "2.0",
     targets: -1
   };
+}
+
+function default3dGroupObject(name = DEFAULT_3D_TEXTURE_GROUP) {
+  return orderGroupObject({
+    $GMTextureGroup: "",
+    "%Name": name,
+    autocrop: false,
+    border: 2,
+    compressFormat: "bz2",
+    customOptions: "",
+    directory: "",
+    groupParent: null,
+    isScaled: false,
+    loadType: "default",
+    mipsToGenerate: 4,
+    name,
+    resourceType: "GMTextureGroup",
+    resourceVersion: "2.0",
+    targets: -1
+  });
 }
 
 function orderGroupObject(group) {
@@ -286,6 +307,25 @@ export function registerTextureGroups(router, ctx) {
       res.json({ ok: true, defaultGroup: DEFAULT_GROUP, groups, assets });
     } catch (error) {
       res.status(error.status || 500).json({ error: error.message || "Texture Groups 조회 실패" });
+    }
+  });
+
+  router.post("/local/texture-groups/ensure-3d", (_req, res) => {
+    try {
+      const { yypPath, raw, groups } = loadContext();
+      const existing = groups.find((g) => g.name.toLowerCase() === DEFAULT_3D_TEXTURE_GROUP.toLowerCase());
+      if (existing) {
+        return res.json({ ok: true, group: existing, groups, created: false });
+      }
+      const created = default3dGroupObject(DEFAULT_3D_TEXTURE_GROUP);
+      const nextGroups = [...groups, created];
+      const updatedYyp = gmCli.replaceYyArrayProperty(raw, "TextureGroups", nextGroups);
+      assertYypTextureGroupsRoundTrip(raw, updatedYyp, nextGroups);
+      commit(projectRoot, new Map([[yypPath, updatedYyp]]));
+      invalidateCaches?.();
+      res.status(201).json({ ok: true, group: created, groups: nextGroups, created: true });
+    } catch (error) {
+      res.status(error.status || 500).json({ error: error.message || "3D Texture Group 생성 실패" });
     }
   });
 

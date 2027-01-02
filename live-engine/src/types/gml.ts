@@ -45,6 +45,13 @@ export const gmlEventLabels: Record<string, string> = {
   Draw_0: 'Draw', Draw_64: 'Draw GUI', Draw_72: 'Draw Begin', Draw_73: 'Draw End',
   Draw_74: 'Draw GUI Begin', Draw_75: 'Draw GUI End', Draw_76: 'Pre Draw', Draw_77: 'Post Draw',
   Other_8: 'End of Path',
+  Other_72: 'Async Save/Load',
+  Mouse_60: 'Mouse Wheel Up', Mouse_61: 'Mouse Wheel Down',
+  ...Object.fromEntries(Array.from({ length: 9 }, (_, i) => [
+    'Mouse_' + (50+i), 'Global ' + ['Left','Right','Middle'][i%3] + ' ' + ['Down','Pressed','Released'][Math.floor(i/3)],
+  ])),
+  ...Object.fromEntries(Array.from({ length: 8 }, (_, i) => ['Other_' + (40+i), 'Outside View ' + i])),
+  ...Object.fromEntries(Array.from({ length: 8 }, (_, i) => ['Other_' + (50+i), 'Boundary View ' + i])),
   Destroy_0: 'Destroy', CleanUp_0: 'Clean Up',
   Other_0: 'Outside Room', Other_1: 'Intersect Boundary', Other_2: 'Game Start', Other_3: 'Game End',
   Other_4: 'Room Start', Other_5: 'Room End', Other_7: 'Animation End',
@@ -76,7 +83,7 @@ export function validateGmlProject(value: unknown, local = false, streamed = fal
   if (!record(value) || value.version !== 1 || !validAssetName(value.room) || !between(value.durationSec, 1, 7200) ||
       !Array.isArray(value.objects) || !Array.isArray(value.scripts) || !Array.isArray(value.shaders) ||
       !Array.isArray(value.instances) || value.objects.length > countLimit || value.scripts.length > countLimit ||
-      value.shaders.length > 64 || value.instances.length > 4096) {
+      value.shaders.length > (streamed ? 512 : 64) || value.instances.length > 4096) {
     throw new Error('GML 프로젝트 형식 또는 리소스 수가 올바르지 않습니다.')
   }
   const names = new Set<string>()

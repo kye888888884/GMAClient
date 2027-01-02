@@ -1185,7 +1185,9 @@ export default function TilesetsTab({ active }) {
         lastSavedSnapshotRef.current.set(name, snapshot);
         if (selectedNameRef.current === name) {
           const latestSnapshot = draftRef.current ? draftSignature(draftRef.current) : "";
-          if (latestSnapshot === snapshot) setAutoSaveStatus("saved");
+          const brushClean = loadedBrushName.current !== name ||
+            brushSavedSnapshotRef.current.get(name) === JSON.stringify(brushBuilderRef.current);
+          if (latestSnapshot === snapshot && brushClean && !brushWrites.current.has(name)) setAutoSaveStatus("saved");
           else setAutoSaveStatus("dirty");
           setDetail((current) => current ? { ...current, ...payload } : current);
           setItems((current) => current.map((item) => item.name === name
@@ -1260,27 +1262,31 @@ export default function TilesetsTab({ active }) {
   }, [updateBrushBuilder]);
 
   const commitBrushHistory = useCallback((before, after) => {
-    if (JSON.stringify(before) === JSON.stringify(after)) return;
-    brushUndoRef.current.push(clone(before));
+    const beforeCells = Array.isArray(before) ? before : (Array.isArray(before?.cells) ? before.cells : []);
+    const afterCells = Array.isArray(after) ? after : (Array.isArray(after?.cells) ? after.cells : []);
+    if (JSON.stringify(beforeCells) === JSON.stringify(afterCells)) return;
+    brushUndoRef.current.push(clone(beforeCells));
     if (brushUndoRef.current.length > 100) brushUndoRef.current.shift();
     brushRedoRef.current = [];
   }, []);
 
   const undoBrushBuilder = useCallback(() => {
-    const before = clone(brushBuilderRef.current);
+    const beforeCells = clone(Array.isArray(brushBuilderRef.current?.cells) ? brushBuilderRef.current.cells : []);
     const previous = brushUndoRef.current.pop();
     if (!previous) return;
-    brushRedoRef.current.push(clone(before));
-    updateBrushBuilder(previous);
-  }, [updateBrushBuilder]);
+    brushRedoRef.current.push(beforeCells);
+    if (Array.isArray(previous)) updateBrushBuilderCells(previous);
+    else updateBrushBuilder(previous);
+  }, [updateBrushBuilder, updateBrushBuilderCells]);
 
   const redoBrushBuilder = useCallback(() => {
-    const before = clone(brushBuilderRef.current);
+    const beforeCells = clone(Array.isArray(brushBuilderRef.current?.cells) ? brushBuilderRef.current.cells : []);
     const next = brushRedoRef.current.pop();
     if (!next) return;
-    brushUndoRef.current.push(clone(before));
-    updateBrushBuilder(next);
-  }, [updateBrushBuilder]);
+    brushUndoRef.current.push(beforeCells);
+    if (Array.isArray(next)) updateBrushBuilderCells(next);
+    else updateBrushBuilder(next);
+  }, [updateBrushBuilder, updateBrushBuilderCells]);
 
   useEffect(() => {
     if (!selectedName || !active || selectedName !== loadedBrushName.current) return;
@@ -1344,9 +1350,32 @@ export default function TilesetsTab({ active }) {
   }, []);
 
   useEffect(() => {
+    const handleBeforeUnload = (event) => {
+      const name = selectedNameRef.current;
+      if (!name || deletingNamesRef.current.has(name)) return;
+      const snapshot = draftRef.current ? draftSignature(draftRef.current) : "";
+      const tilesetDirty = Boolean(snapshot && snapshot !== lastSavedSnapshotRef.current.get(name));
+      const brushPayload = brushBuilderRef.current ? JSON.stringify(brushBuilderRef.current) : "";
+      const brushDirty = Boolean(
+        loadedBrushName.current === name &&
+        brushPayload &&
+        brushPayload !== brushSavedSnapshotRef.current.get(name)
+      );
+      if (!tilesetDirty && !brushDirty && !savingNamesRef.current.has(name) && !brushWrites.current.has(name)) return;
+      if (savingNamesRef.current.has(name) || brushWrites.current.has(name) ||
+          new Blob([snapshot]).size + new Blob([brushPayload]).size > 60_000) {
+        event.preventDefault();
+        return;
+      }
+      flushCurrent();
+    };
     const flushBeforeUnload = () => flushCurrent();
+    window.addEventListener("beforeunload", handleBeforeUnload);
     window.addEventListener("pagehide", flushBeforeUnload);
-    return () => window.removeEventListener("pagehide", flushBeforeUnload);
+    return () => {
+      window.removeEventListener("beforeunload", handleBeforeUnload);
+      window.removeEventListener("pagehide", flushBeforeUnload);
+    };
   }, [flushCurrent]);
 
   useTabEffect(() => {
@@ -1389,7 +1418,7 @@ export default function TilesetsTab({ active }) {
           setBrushRotate((value) => !value);
         }
       }
-      if (event.code === "Space" && !event.repeat) {
+      if (active && !isEditable && event.code === "Space" && !event.repeat) {
         spacePressedRef.current = true;
         setSpacePressed(true);
       }
@@ -2370,7 +2399,10 @@ export default function TilesetsTab({ active }) {
                             });
                           }}
                           onCommitHistory={commitBrushHistory}
-                          onClear={() => updateBrushBuilder((current) => ({ ...current, cells: [], brushes: [], selectedBrushId: null }))}
+                          onClear={() => {
+                            commitBrushHistory(brushBuilderRef.current?.cells || [], []);
+                            updateBrushBuilder((current) => ({ ...current, cells: [], brushes: [], selectedBrushId: null }));
+                          }}
                           onPickTile={(tile) => {
                             setBrushStamp([[tile]]);
                             setBrushTool("brush");

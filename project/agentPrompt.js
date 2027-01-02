@@ -17,7 +17,8 @@ const code = `GML과 리소스
 - 기존 이름·이벤트·상속(event_inherited)을 보존한다. Create 초기화, Step 입력·로직, Draw 렌더, Clean Up 핸들 해제.
 - var _지역변수, function, struct/배열을 우선 쓰고 인스턴스 생존·핸들 유효성을 확인한다. 작은 수정은 patches(vshPatches/fshPatches) 우선.
 - 완료 전 자가 점검: 주석/보고와 수식 일치 여부, 하드코딩 범위의 룸 규모 일치 여부.
-- 렌더·셰이더는 surface/shader/행렬/블렌드/tex_filter_ext 등 보조 상태까지 try/finally로 복원하고 GLSL ES 1.00 및 uniform/sampler 이름을 대조한다.`;
+- 렌더·셰이더는 surface/shader/행렬/블렌드/tex_filter_ext 등 보조 상태까지 try/finally로 복원하고 GLSL ES 1.00 및 uniform/sampler 이름을 대조한다.
+- 그래픽스·좌표계·그림자 버그는 행렬 문법을 갈아엎기 전에 math_eval로 투영·뷰·광원 행렬과 부호 조합(예: viewPos.y, shadowUv.y)을 먼저 수치 검증하고, 확인이 필요하면 사용자가 즉시 구분할 수 있는 최소 디버그 토글(원본 버퍼 뷰·Y 반전 키)을 제시한다.`;
 
 const room = `룸 배치
 - room_inspect로 레이어·인스턴스를 확인하고 위치 변경은 기존 instanceName을 지정한다. 변경 후 다시 조회한다.`;
@@ -33,7 +34,7 @@ const model = zUp => `GMA 3D 런타임
 - Room Start에서 register_room_props() 1회 호출.
 - 로우폴리: ${zUp?"바닥 z=0 윗면 +z":"바닥 y=0 윗면 -y"}, ${zUp?"윗면 nz > 0.7, 앞면 ny < -0.7":"윗면 ny < -0.7, 앞면 nz < -0.7"}. 공은 Sphere(segments 4배수), 단일 무늬 texRepeat=false. model3d_compile_and_inspect 후 model3d_preview로 확인한다.`;
 
-const play = `이번 요청에 한해 플레이 검사가 허용됐다. 구현 후 최종 답변 전에 game_playtest를 1회 호출해 두 화면·변화량·시작 오류를 확인한다. 입력·충돌·전체 플레이는 미검증이며 실패를 성공으로 보고하지 않는다.`;
+const play = `이번 요청에 한해 플레이 검사가 허용됐다. 실행 중인 게임이 있으면 자동 종료 후 실행한다. 구현·진단 후 사용자에게 키 입력/캡처를 요청하기 전에 game_playtest를 1회 호출해 화면·변화량·실행 로그·오류를 확인한다(특정 룸은 room, 다중 상태·키 입력 비교는 captures[{frame,label,keys,gml}]로 1회 실행에 최대 4장 캡처). 전체 플레이는 미검증이며 실패를 성공으로 보고하지 않는다.`;
 
 const existingRenderer = `프로젝트 렌더링 호환 모드
 - renderer3d는 정적 분석 자료다. mixed/partial/unknown/incomplete면 evidence 파일과 호출부를 먼저 대조하고 불명확하면 질문한다.

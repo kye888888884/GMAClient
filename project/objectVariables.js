@@ -252,6 +252,10 @@ export function registerObjectVariables(router, ctx) {
       const name = String(req.params.name ?? "");
       const current = readObjectYy(projectRoot, name, assertSafeProjectPath);
       const existingList = Array.isArray(current.parsed.properties) ? current.parsed.properties : [];
+      const expected = req.body?.expectedProperties;
+      if (expected !== undefined && JSON.stringify(expected) !== JSON.stringify(existingList.map(p => orderProperty({ ...p })))) {
+        throw Object.assign(new Error("다른 편집기에서 오브젝트 변수를 변경했습니다. 초안을 확인해 주세요."), { status: 409 });
+      }
       const normalized = normalizeObjectPropertyList(req.body?.properties ?? [], existingList);
       const updated = replaceObjectPropertiesInYy(current.raw, normalized);
       commit(projectRoot, new Map([[current.yyPath, updated]]));

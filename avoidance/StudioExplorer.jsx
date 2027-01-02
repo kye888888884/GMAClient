@@ -1,52 +1,23 @@
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { ChevronRight, ChevronsDownUp, ChevronsUpDown, Copy, Folder, FolderOpen, History, Plus, Search, Star, X } from 'lucide-react'
-import { newShader } from '../studio/src/gml/defaults'
-import { validAssetName } from '../studio/src/types/gml'
-import { defaultLayer, objectDoc, uniqueName } from '../studio/src/gml/ui/editorModel'
+import { useCallback, useContext, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { ChevronRight, ChevronsDownUp, ChevronsUpDown, Copy, Folder, FolderOpen, FolderPlus, Trash2, History, Plus, Search, Star, X } from 'lucide-react'
+import { objectDoc } from '../studio/src/gml/ui/editorModel'
+import { registry } from '../src/editor-shell/registry'
+import { matches, folderItem, useAssetActions } from './StudioAssetActions'
 import { revealFolder } from '../studio/src/gml/ui/resourceTree'
 import ResourceQuickOpen from '../src/editor-shell/ResourceQuickOpen'
 import { resourceIcons as icons } from '../src/editor-shell/resourceIcons'
 import { clearRecent, useResourceHistory } from '../src/editor-shell/resourceHistory'
-import { placementCenter } from './nativeProject'
-import { buildStudioTree, colors, StudioResourceRow, useStudioResources } from './StudioResources'
-import { menuTrigger, StudioExplorerMenu } from './StudioExplorerMenu'
+import { buildStudioTree, colors, StudioResourceContext, StudioResourceRow, useStudioResources } from './StudioResources'
+import { menuTrigger, ActionMenu } from '../src/components/ActionMenu'
 
-const nouns = { object: '오브젝트', script: '스크립트', shader: '셰이더' }
-const prefixes = { object: 'objBulletPattern', script: 'scrPattern', shader: 'shdEffect' }
 const views = [['all', Folder, '전체'], ['favorites', Star, '즐겨찾기'], ['recent', History, '최근 수정']]
 
-export function Resources({ assets: a, project: p, doc, choose, commit, notice }) {
+export function Resources({ assets: a, project: p, doc, choose, notice }) {
   const { open, entries } = useStudioResources(a, p.timelines, notice)
   const history = useResourceHistory()
   const [view, setView] = useState('all')
   const [menu, setMenu] = useState(null)
-  const layer = defaultLayer(p,a)
   const [search, setSearch] = useState('')
-  const [kind, setKind] = useState()
-  const [name, setName] = useState('')
-  const [place, setPlace] = useState(true)
-  const [message, setMessage] = useState('')
-  function start(type) {
-    setKind(type)
-    setMessage('')
-    setName(uniqueName(p,a,prefixes[type]))
-  }
-  function create() {
-    if (!kind) return
-    const n = name.trim()
-    if (!validAssetName(n)) { setMessage('영문자 또는 _로 시작하는 영문, 숫자, _ 이름을 사용하세요.'); return }
-    if (uniqueName(p,a,n) !== n) { setMessage('이미 사용 중인 리소스 이름입니다.'); return }
-    let ok
-    if (kind === 'object') {
-      const item = { name: n, events: { Create_0: 't = 0;', Step_0: 't += 1;\n' } }
-      const instances = place && layer ? [...p.instances, { room: p.room, object: n, layer, ...placementCenter(p,a) }] : p.instances
-      ok = commit({ ...p, objects: [...p.objects, item], instances }, objectDoc(item))
-    } else if (kind === 'script') {
-      const script = { name: n, code: 'function ' + n + '(_angle, _radius) {\n    return lengthdir_x(_radius, _angle);\n}\n' }
-      ok = commit({ ...p, scripts: [...p.scripts, script] }, { kind, name: n })
-    } else ok = commit({ ...p, shaders: [...p.shaders, newShader(n)] }, { kind, name: n, stage: 'fragment' })
-    if (ok) { setKind(undefined); changeSearch(''); setView('all') }
-  }
   const filter = search.trim().toLowerCase()
   const tree = useMemo(() => buildStudioTree(a,p,entries,filter), [a,p,entries,filter])
   const quickEntries = useCallback(() => {
@@ -59,7 +30,9 @@ export function Resources({ assets: a, project: p, doc, choose, commit, notice }
     return entry?.kind === type ? [entry] : []
   })
   const favorites = useMemo(() => new Set(history.favorites.map(ref => ref.type + '/' + ref.name)), [history.favorites])
-  useLayoutEffect(() => { setMenu(null) }, [tree, history, view])
+  useLayoutEffect(() => {
+    if (menu && !menu.anchor.isConnected) setMenu(null)
+  }, [menu, tree, history, view])
   const selected = doc.id.kind === 'instance' || doc.id.kind === 'room' ? undefined : doc.id.name
   const currentFolder = selected ? tree.entries.get(selected)?.folder : undefined
   const [opened, setOpened] = useState(() => {
@@ -71,7 +44,25 @@ export function Resources({ assets: a, project: p, doc, choose, commit, notice }
   const [revealed,setRevealed] = useState(selected)
   const [hiddenMatches,setHiddenMatches] = useState(new Set())
   const list = useRef(null)
+  const actions = useAssetActions({
+    all: () => filter ? buildStudioTree(a,p,entries,'') : tree, folders: a.virtualFolders ?? [], notice, doc, choose, list,
+    reveal(folder, oldPath, newPath) {
+      changeSearch('')
+      setView('all')
+      setOpened(prev => {
+        if (!oldPath) return revealFolder(prev, folder)
+        const paths = [...prev].map(key => key === oldPath || key.startsWith(oldPath + '/') ? newPath + key.slice(oldPath.length) : key)
+        return revealFolder(new Set(paths), folder)
+      })
+    }
+  })
   const objects = new Map(doc.objects.map(obj => [obj.name,obj]))
+  function openObject(name) {
+    const object = objects.get(name)
+    if (!object) return
+    // Reopening a collapsed panel should keep the event the user was editing.
+    choose(doc.id.kind === 'object' && doc.id.name === name ? doc.id : objectDoc(object))
+  }
   const placed = new Set(p.instances.filter(i => i.room === p.room).map(i => i.object))
   const isOpen = (path) => filter ? !hiddenMatches.has(path) : opened.has(path)
   const expanded = tree.root.children.some(f => isOpen(f.path))
@@ -126,9 +117,11 @@ export function Resources({ assets: a, project: p, doc, choose, commit, notice }
     button?.scrollIntoView({ block: 'nearest' })
     setJump(null)
   }, [jump])
-  function row({ kind, name, folder }) {
-    return <StudioResourceRow key={kind + '/' + name} kind={kind} name={name}
-      selected={doc.id} placed={kind === 'object' && placed.has(name)} object={objects.get(name)}
+  function row(item) {
+    const { kind, name, folder } = item
+    return actions.input(item) || <StudioResourceRow focused={matches(actions.focused,item)} focus={() => actions.focus(item)}
+      rename={() => actions.rename(item)} duplicate={() => actions.create(kind, item)} remove={() => actions.requestRemoval(item)} key={kind + '/' + name} kind={kind} name={name}
+      selected={doc.id} placed={kind === 'object' && placed.has(name)} openObject={openObject}
       choose={choose} open={open} favorite={favorites.has(kind + '/' + name)} setMenu={setMenu} copy={copy}
       reveal={shortcuts && (() => {
         setView('all')
@@ -140,17 +133,23 @@ export function Resources({ assets: a, project: p, doc, choose, commit, notice }
   function branch(node) {
     return <ul className="gm-tree-branch">
       {node.children.map(child => {
+        const item = folderItem(child)
+        const input = actions.input(item)
+        if (input) return input
         const open = isOpen(child.path)
         const Icon = open ? FolderOpen : Folder
         const trigger = menuTrigger(setMenu, [
           [ChevronsUpDown, '하위 폴더 모두 펼치기', () => foldBranch(child.path, true)],
           [ChevronsDownUp, '하위 폴더 모두 접기', () => foldBranch(child.path, false)],
-          [Copy, '폴더 경로 복사', () => copy(child.path)]
+          [Copy, '폴더 경로 복사', () => copy(child.path)],
+          [Trash2, '폴더 제거', () => actions.requestRemoval(item)]
         ])
         return <li key={'folder/' + child.path}>
-          <button type="button" className="gm-folder" aria-expanded={open} title={child.path} {...trigger}
-            onClick={() => toggle(child.path)} onKeyDown={e => {
+          <button type="button" className={'gm-folder' + (matches(actions.focused,item) ? ' selected' : '')}
+            onFocus={() => actions.focus(item)} onContextMenuCapture={() => actions.focus(item)} aria-expanded={open} title={child.path} {...trigger}
+            onClick={() => { actions.focus(item); toggle(child.path) }} onKeyDown={e => {
               trigger.onKeyDown(e)
+              if (e.key === 'F2') { e.preventDefault(); actions.rename(item) }
               if ((e.key === 'ArrowRight' && !open) || (e.key === 'ArrowLeft' && open)) {
                 e.preventDefault()
                 toggle(child.path)
@@ -168,42 +167,41 @@ export function Resources({ assets: a, project: p, doc, choose, commit, notice }
   return <>
     <div className="gm-search"><Search size={14}/><input aria-label="리소스 검색" placeholder="리소스 검색" value={search}
       onChange={e => changeSearch(e.target.value)} onKeyDown={e => { if (e.key === 'Escape') changeSearch('') }} />{search && <button className="gm-icon" aria-label="검색 지우기" onClick={() => changeSearch('')}><X size={13}/></button>}
-      <ResourceQuickOpen getEntries={quickEntries} onOpen={open} className="gm-icon"/>
+      <ResourceQuickOpen getEntries={quickEntries} onOpen={open} onOpenObject={openObject} className="gm-icon"/>
     </div>
     <div className="studio-explorer-views" role="group" aria-label="리소스 보기">
       {views.map(([key, Icon, label]) => <button key={key} type="button" aria-pressed={view === key}
         onClick={() => { setView(key); list.current.scrollTop = 0 }}><Icon size={12}/>{label}</button>)}
     </div>
-    {kind && <form className="gm-create" onSubmit={e => { e.preventDefault(); create() }}>
-      <div className="gm-line"><strong>새 {nouns[kind]}</strong>
-        <button type="button" className="gm-icon" aria-label="취소" onClick={() => setKind(undefined)}><X size={14}/></button></div>
-      <input className="gm-control" aria-label="리소스 이름" autoFocus onFocus={e => e.target.select()} maxLength={96}
-        value={name} onChange={e => setName(e.target.value)} onKeyDown={e => { if (e.key === 'Escape') setKind(undefined) }} />
-      {kind === 'object' && <label><input type="checkbox" disabled={!layer} checked={!!layer && place} onChange={e => setPlace(e.target.checked)}/> 현재 룸에 배치</label>}
-      {message && <div role="alert" className="gm-warn">{message}</div>}
-      <button className="gm-button primary" type="submit">만들기</button>
-    </form>}
+    {actions.dialog}
     <div className="gm-tree-tools">
       <span>{filter ? '검색 결과' : '리소스'} {shortcuts?.length ?? tree.root.count}</span>
       {view === 'recent' && history.recent.length > 0 &&
         <button className="gm-icon" type="button" aria-label="최근 수정 목록 지우기" title="최근 수정 목록 지우기" onClick={clearRecent}><X size={14}/></button>}
-      {(['object','script','shader']).map(type => {
-        const Icon = icons[type]
-        const label = nouns[type] + ' 추가'
-        return <button key={type} type="button" className="gm-icon gm-tree-add" onClick={() => start(type)}
-          aria-label={label} title={label}><Icon size={14} className={colors[type]}/><Plus size={9}/></button>
-      })}
+      <button type="button" className="gm-icon gm-tree-add" aria-label="리소스 추가" title="리소스 추가"
+        aria-haspopup="menu" disabled={actions.busy} onClick={e => {
+          const anchor = e.currentTarget
+          const rect = anchor.getBoundingClientRect()
+          setMenu({ anchor, x: rect.left, y: rect.bottom + 4, actions: Object.values(registry).map(({type, label}) =>
+            [icons[type], label, () => actions.create(type)]) })
+        }}><icons.object size={14} className={colors.object}/><Plus size={9}/></button>
+      <button type="button" className="gm-icon" aria-label="폴더 추가" title="폴더 추가" disabled={actions.busy}
+        onClick={() => actions.create('folder')}><FolderPlus size={15}/></button>
       {!shortcuts && <button type="button" className="gm-icon" onClick={foldAll} disabled={!tree.folders.size} aria-label={foldLabel} title={foldLabel}>
         {expanded ? <ChevronsDownUp size={15}/> : <ChevronsUpDown size={15}/>}
       </button>}
     </div>
-    <div className="gm-resource-list" ref={list}>
+    <div className="gm-resource-list" ref={list} onKeyDown={e => {
+      if (e.key === 'Escape') { actions.focus(null); e.target.blur() }
+    }} onClick={e => {
+      if (!e.target.closest('button,input')) actions.focus(null)
+    }}>
       {shortcuts ? <ul className="gm-tree-branch">{shortcuts.map(row)}</ul> : branch(tree.root)}
-      {!(shortcuts?.length ?? tree.root.count) && <div className="gm-empty">
+      {!(shortcuts?.length ?? (tree.root.count + tree.folders.size)) && <div className="gm-empty">
         {filter ? '일치하는 리소스가 없습니다.' : view === 'favorites' ? '리소스를 우클릭해 즐겨찾기에 추가하세요.'
           : view === 'recent' ? '최근 수정한 리소스가 없습니다.' : '위 버튼으로 리소스를 추가하세요.'}
       </div>}
     </div>
-    {menu && <StudioExplorerMenu menu={menu} setMenu={setMenu}/>}
+    {menu && <ActionMenu menu={menu} setMenu={setMenu} className="studio-explorer-menu" label="탐색기 작업"/>}
   </>
 }

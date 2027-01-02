@@ -1,5 +1,11 @@
 @echo off
-setlocal EnableExtensions EnableDelayedExpansion
+setlocal EnableExtensions DisableDelayedExpansion
+if /i "%~1"=="--project" (
+    if "%~2"=="" exit /b 1
+    set "GM_PROJECT_DIR=%~f2"
+    set "GM_PROJECT_PATH=%~f2"
+)
+setlocal EnableDelayedExpansion
 chcp 65001 >nul
 title GameMaker Assistant Launcher
 
@@ -202,7 +208,7 @@ echo.
 start "" /b powershell -NoProfile -ExecutionPolicy Bypass -Command ^
   "for ($i=0; $i -lt 60; $i++) { Start-Sleep -Milliseconds 500; try { $c = New-Object System.Net.Sockets.TcpClient('127.0.0.1', %PORT%); $c.Close(); Start-Process 'http://localhost:%PORT%'; break } catch {} }"
 
-"%NODE_EXE%" --no-warnings=ExperimentalWarning --experimental-sqlite --experimental-strip-types "%SERVER_ENTRY%" --port %PORT%
+"%NODE_EXE%" --no-warnings=ExperimentalWarning --experimental-sqlite --experimental-strip-types "%SERVER_ENTRY%"
 set "EXIT_CODE=%errorlevel%"
 popd
 

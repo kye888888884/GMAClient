@@ -1,4 +1,5 @@
 import type { MeshState } from './matrices.ts'
+import { gmvbLayout } from './meshLayout.ts'
 
 // Dedicated interleaved VBOs and sampler objects. A mesh never changes the
 // wrap mode of a sprite used by a later 2D batch or by a second shader unit.
@@ -57,14 +58,14 @@ export class MeshBuffers {
     const gl=this.gl
     this.bind(data)
     try {
-      // Shader order is position, UV, colour, normal. GMVB order is XYZ,
-      // normal, RGBA8, UV. Attribute offsets are bytes, not float indices.
-      for (let i=0;i<4;i++) {
-        const attr=attributes[i]
-        if (attr<0) continue
+      const layout=state.layout??gmvbLayout
+      for (const {slot,components,packed,offset} of layout.attributes) {
+        const attr=attributes[slot]
+        if (attr===undefined || attr<0) continue
         gl.enableVertexAttribArray(attr)
-        gl.vertexAttribPointer(attr,i===2?4:i===1?2:3,i===2?gl.UNSIGNED_BYTE:gl.FLOAT,i===2,36,[0,28,24,12][i])
+        gl.vertexAttribPointer(attr,components,packed?gl.UNSIGNED_BYTE:gl.FLOAT,!!packed,layout.stride,offset)
       }
+      if (attributes[2]>=0 && !layout.attributes.some(a=>a.slot===2)) gl.vertexAttrib4f(attributes[2],1,1,1,1)
       if (state.test || state.write) {
         gl.enable(gl.DEPTH_TEST)
         gl.depthFunc(state.test?gl.LEQUAL:gl.ALWAYS)
@@ -76,7 +77,8 @@ export class MeshBuffers {
         gl.cullFace(state.cull===1?gl.BACK:gl.FRONT)
       }
       if (state.repeat) gl.bindSampler(0,this.repeat(smooth))
-      gl.drawArrays(gl.TRIANGLES,0,data.length/36)
+      const modes=[gl.POINTS,gl.LINES,gl.LINE_STRIP,gl.TRIANGLES,gl.TRIANGLE_STRIP,gl.TRIANGLE_FAN]
+      gl.drawArrays(modes[(state.primitive??4)-1],0,data.length/layout.stride)
     } finally {
       if (state.repeat) gl.bindSampler(0,null)
       if (state.cull) {

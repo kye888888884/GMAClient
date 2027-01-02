@@ -1,6 +1,6 @@
 import { Worker } from "node:worker_threads";
 import path from "node:path";
-import { canonical } from "./files.js";
+import { canonical, isIncludedModel } from "./files.js";
 import { excludedFromPreview } from "./gmlive.js";
 import { modelName } from "../models3d/model.js";
 
@@ -185,7 +185,7 @@ export function registerLiveProject(app, {project,workspaceId,writeLock,roomInfo
         if (typeof ids!=="string" || !/^\d{1,6}(?:,\d{1,6}){0,47}$/.test(ids)) throw fail(400,"잘못된 이미지 요청입니다.");
         request.ids=ids.split(",").map(Number);
       } else if (op==="model") {
-        request.name=modelName(name);
+        request.name=isIncludedModel(name) ? name : modelName(name);
       } else {
         if (typeof name!=="string" || !/^\w{1,96}$/.test(name)) throw fail(400,"잘못된 리소스 이름입니다.");
         request.name=name;

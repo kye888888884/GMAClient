@@ -491,6 +491,7 @@ export class ParticleRenderer {
       if (this.vbo) gl.deleteBuffer(this.vbo);
       if (this.ibo) gl.deleteBuffer(this.ibo);
       if (this.program) gl.deleteProgram(this.program);
+      try { gl.getExtension("WEBGL_lose_context")?.loseContext(); } catch {}
     }
     this.textures.clear();
     this.tintCache2d.clear();

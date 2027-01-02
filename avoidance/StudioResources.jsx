@@ -1,16 +1,16 @@
 import { createContext, useContext, useEffect, useMemo, useState } from "react";
-import { CodeXml, Copy, ExternalLink, FolderSearch, Layers, PanelsTopLeft, Star } from "lucide-react";
+import { CodeXml, Copy, ExternalLink, FolderSearch, Layers, PanelsTopLeft, Star, Trash2, CopyPlus } from "lucide-react";
 import { explorerRequest } from "../src/components/resourceExplorerApi";
 import { registry } from "../src/editor-shell/registry";
 import { resourceIcons } from "../src/editor-shell/resourceIcons";
 import { toggleFavorite } from "../src/editor-shell/resourceHistory";
-import { menuTrigger } from "./StudioExplorerMenu";
+import { menuTrigger } from "../src/components/ActionMenu";
 import { resourceTree } from "../studio/src/gml/ui/resourceTree";
-import { objectDoc } from "../studio/src/gml/ui/editorModel";
 
 export const StudioResourceContext = createContext(null);
 
 function folderFor(item, fallback) {
+  if (typeof item?.folderPath === "string") return item.folderPath;
   if (typeof item?.parent?.path !== "string") return fallback;
   const path = item.parent.path.replaceAll("\\", "/");
   if (path?.endsWith(".yyp")) return "";
@@ -48,7 +48,7 @@ function additionalEntries(assets, timelines, extensions) {
 }
 
 export function useStudioResources(assets, timelines, notice) {
-  const open = useContext(StudioResourceContext);
+  const { open } = useContext(StudioResourceContext) ?? {};
   const [extensions, setExtensions] = useState([]);
   useEffect(() => {
     if (!open) return;
@@ -102,43 +102,51 @@ export function buildStudioTree(assets, project, extra, filter) {
 
 export const colors = { object: "gm-teal", script: "gm-blue", shader: "gm-purple" };
 
-export function StudioResourceRow({ kind, name, selected, placed, object, choose, open, favorite, setMenu, copy, reveal }) {
+export function StudioResourceRow({ kind, name, selected, placed, openObject, choose, open, favorite, setMenu, copy, reveal, focused, focus, rename, duplicate, remove }) {
   const Icon = resourceIcons[kind];
   const descriptor = registry[kind];
   const external = descriptor.presentation === "gma-only";
   const Destination = external ? ExternalLink : PanelsTopLeft;
   const action = external ? "GMA에서 열기" : "플로팅 창으로 열기";
-  const inline = kind === "object" || kind === "script" || kind === "shader";
+  const isObject = kind === "object";
   function editCode() {
-    if (kind === "object") choose(objectDoc(object));
+    if (isObject) openObject(name);
     else if (kind === "shader") choose({ kind, name, stage: "fragment" });
     else choose({ kind, name });
   }
   const current = selected.kind === kind && selected.name === name;
-  function activate(event) {
-    if (event?.detail > 1) return;
+  function activate() {
     const subTarget = current && kind === "object" ? selected.event + ".gml"
       : current && kind === "shader" && selected.stage === "vertex" ? "vsh" : undefined;
     void open({ type: kind, name, subTarget });
   }
-  const actions = [[Destination, action, activate]];
-  if (inline) actions.push([CodeXml, "Studio 코드 편집기에서 열기", editCode]);
+  const destination = [Destination, action, activate];
+  const code = [CodeXml, "Studio 코드 편집기에서 열기", editCode];
+  const actions = [destination];
+  if (isObject || kind === "script" || kind === "shader") actions.push(code);
   actions.push([Star, favorite ? "즐겨찾기 해제" : "즐겨찾기에 추가", () => toggleFavorite({ type: kind, name })]);
   if (reveal) actions.push([FolderSearch, "트리에서 보기", reveal]);
   actions.push([Copy, "이름 복사", () => copy(name)]);
-  return <li className="studio-resource-row">
-    <button type="button" className={"gm-resource" + (current ? " selected" : "")}
-      {...menuTrigger(setMenu, actions)} title={name} aria-label={descriptor.label + " " + name + " · " + action}
-      aria-current={current || undefined} data-resource-type={kind} onClick={activate}>
+  actions.push([CopyPlus, "리소스 복제", duplicate], [Trash2, descriptor.label + " 제거", remove]);
+  const trigger = menuTrigger(setMenu, actions);
+  return <li className="studio-resource-row" onFocus={focus} onContextMenuCapture={focus}>
+    <button type="button" className={"gm-resource" + (focused ? " selected" : "")}
+      {...trigger} title={name} aria-label={descriptor.label + " " + name + " · " + action}
+      aria-current={focused || undefined} data-resource-type={kind} onClick={focus} onDoubleClick={activate}
+      onKeyDown={e => {
+        trigger.onKeyDown(e);
+        if (e.key === "F2") { e.preventDefault(); rename(); }
+        if (e.key === "Enter" || e.key === " ") { e.preventDefault(); if (!e.repeat) activate(); }
+      }}>
       <Icon size={14} className={colors[kind] ?? "gm-teal"}/>
       <span className="gm-tree-name"><span>{name.slice(0,-7)}</span>{name.slice(-7)}</span>
       {favorite && <Star size={12} color="#efbf62" fill="currentColor" aria-label="즐겨찾기"/>}
       {placed && <Layers size={12} className="gm-placed" aria-label="룸에 배치됨"/>}
-      <span className="studio-destination" title={action}><Destination size={13}/></span>
     </button>
-    {inline && <button className="gm-icon" type="button" title="Studio 코드 편집기에서 열기"
-      aria-label={name + " Studio 코드 편집기에서 열기"} onClick={editCode}>
-      <CodeXml size={14}/>
-    </button>}
+    <button type="button" className="gm-icon" title={action} aria-label={name + " " + action} onClick={activate}>
+      <Destination size={14}/>
+    </button>
+    {(isObject || kind === "script" || kind === "shader") && <button className="gm-icon" type="button"
+      title={code[1]} aria-label={name + " " + code[1]} onClick={editCode}><CodeXml size={14}/></button>}
   </li>;
 }

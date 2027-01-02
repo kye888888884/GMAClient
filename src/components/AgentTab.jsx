@@ -239,13 +239,45 @@ function MarkdownReply({ reply }) {
   );
 }
 
-function formatTokenCount(totalTokens) {
-  const tokens = Number(totalTokens || 0);
+function formatTokenShort(value) {
+  const tokens = Math.max(0, Number(value || 0));
   if (tokens >= 1000) {
-    const fixed = tokens >= 10000 ? 1 : 1;
-    return `${(tokens / 1000).toFixed(fixed).replace(/\.0$/, "")}k tok`;
+    return `${(tokens / 1000).toFixed(1).replace(/\.0$/, "")}k`;
   }
-  return `${tokens} tok`;
+  return `${tokens}`;
+}
+
+function formatTokenCount(totalTokens) {
+  return `${formatTokenShort(totalTokens)} tok`;
+}
+
+function formatTokenPair(usage) {
+  if (!usage) return "";
+  const prompt = Number(usage.promptTokens || 0);
+  const output = Number(usage.completionTokens || 0);
+  if (prompt > 0 || output > 0) {
+    return `${formatTokenShort(prompt)}/${formatTokenShort(output)} tok`;
+  }
+  if (Number(usage.totalTokens || 0) > 0) return formatTokenCount(usage.totalTokens);
+  return "";
+}
+
+function formatTokenTitle(usage) {
+  if (!usage) return undefined;
+  const prompt = Number(usage.promptTokens || 0);
+  const output = Number(usage.completionTokens || 0);
+  const cached = Number(usage.cachedTokens || 0);
+  const thoughts = Number(usage.thoughtsTokens || 0);
+  const parts = [];
+  if (prompt > 0) {
+    parts.push(`입력 ${formatTokenShort(prompt)}${cached > 0 ? ` (캐시 ${formatTokenShort(cached)})` : ""}`);
+  } else if (cached > 0) {
+    parts.push(`캐시 ${formatTokenShort(cached)}`);
+  }
+  if (output > 0) {
+    parts.push(`출력 ${formatTokenShort(output)}${thoughts > 0 ? ` (사고 ${formatTokenShort(thoughts)})` : ""}`);
+  }
+  return parts.length ? parts.join(" · ") : undefined;
 }
 
 async function copyTextToClipboard(text) {
@@ -316,9 +348,9 @@ function formatTurnForCopy(turn) {
     data.model || "Project Agent",
     level ? level.toUpperCase() : "",
     `${Number(turn.elapsed || 0).toFixed(1)}초`,
-    data.totalUsage?.totalTokens > 0 ? formatTokenCount(data.totalUsage.totalTokens) : "",
-    data.totalUsage?.cachedTokens > 0 ? `캐시 ${formatTokenCount(data.totalUsage.cachedTokens)}` : "",
-    data.totalUsage?.thoughtsTokens > 0 ? `사고 ${formatTokenCount(data.totalUsage.thoughtsTokens)}` : ""
+    formatTokenPair(data.totalUsage),
+    data.totalUsage?.cachedTokens > 0 ? `캐시 ${formatTokenShort(data.totalUsage.cachedTokens)}` : "",
+    data.totalUsage?.thoughtsTokens > 0 ? `사고 ${formatTokenShort(data.totalUsage.thoughtsTokens)}` : ""
   ].filter(Boolean).join(" · ");
   const restored = data.rolledBack || (data.mode === "error" && data.reply?.includes("변경을 자동 복원했습니다."));
   const parts = [`## [Assistant] (${meta})`];
@@ -609,10 +641,10 @@ function ResponseMeta({ turn }) {
       <strong className="text-[#92D8AE]">{data.model || "Project Agent"}</strong>
       {level && <span>{level.toUpperCase()}</span>}
       <span>{Number(turn.elapsed || 0).toFixed(1)}초</span>
-      {data.totalUsage?.totalTokens > 0 && (
-        <span title={data.totalUsage.cachedTokens > 0 ? `캐시 히트 ${formatTokenCount(data.totalUsage.cachedTokens)} 토큰 포함` : undefined}>
-          {formatTokenCount(data.totalUsage.totalTokens)} 토큰
-          {data.totalUsage.cachedTokens > 0 ? ` (캐시 ${formatTokenCount(data.totalUsage.cachedTokens)})` : ""}
+      {(data.totalUsage?.totalTokens > 0 || data.totalUsage?.promptTokens > 0 || data.totalUsage?.completionTokens > 0) && (
+        <span title={formatTokenTitle(data.totalUsage)}>
+          {formatTokenPair(data.totalUsage)}
+          {data.totalUsage.cachedTokens > 0 ? ` (캐시 ${formatTokenShort(data.totalUsage.cachedTokens)})` : ""}
         </span>
       )}
     </div>
@@ -627,7 +659,6 @@ function ResponseMeta({ turn }) {
 }
 
 export default function AgentTab({ planOnly, setPlanOnly, planRevision, initialPrompt = "", initialAttachedPaths = [], onConnectionSettings }) {
-  const [compile, setCompile] = useState(false);
   const [playtest, setPlaytest] = useState(false);
   const [allowPaidAuto, setAllowPaidAuto] = useState(false);
   const [pendingApproval, setPendingApproval] = useState(null);
@@ -882,7 +913,7 @@ export default function AgentTab({ planOnly, setPlanOnly, planRevision, initialP
   }, [model]);
 
   useEffect(() => {
-    localStorage.setItem("gm_agent_thinkingLevel", thinkingLevel);
+    try { localStorage.setItem("gm_agent_thinkingLevel", thinkingLevel); } catch { /* ignore quota */ }
   }, [thinkingLevel]);
 
   useTabEffect(() => {
@@ -896,17 +927,28 @@ export default function AgentTab({ planOnly, setPlanOnly, planRevision, initialP
   useEffect(() => {
     if (!projectChatKey || !sessionHydrated) return;
     if (skipNextPersistenceRef.current) return;
-    const payload = {
-      conversation: chatWindow(conversation, 50),
-      attachedPaths,
-      prompt,
-      suggestion
+    const persistDraft = () => {
+      // Strip large base64 images before writing to localStorage so the 5MB quota is never exhausted.
+      const slimConversation = chatWindow(conversation, 50).map((turn) => {
+        if (!turn || typeof turn !== "object" || !Array.isArray(turn.images) || !turn.images.length) return turn;
+        return { ...turn, images: turn.images.map((img) => (typeof img === "object" && img ? { name: img.name } : undefined)).filter(Boolean) };
+      });
+      const payload = {
+        conversation: slimConversation,
+        attachedPaths,
+        prompt,
+        suggestion
+      };
+      try { localStorage.setItem(projectChatKey, JSON.stringify(payload)); } catch { /* Server history is independent of browser quota. */ }
     };
-    try { localStorage.setItem(projectChatKey, JSON.stringify(payload)); } catch { /* Server history is independent of browser quota. */ }
+    const timer = window.setTimeout(persistDraft, 400);
+    return () => {
+      window.clearTimeout(timer);
+    };
   }, [projectChatKey, sessionHydrated, conversation, attachedPaths, prompt, suggestion]);
 
   useEffect(() => {
-    localStorage.setItem("gm_agent_sessions_open", String(sessionsOpen));
+    try { localStorage.setItem("gm_agent_sessions_open", String(sessionsOpen)); } catch { /* ignore quota */ }
   }, [sessionsOpen]);
 
   useEffect(() => {
@@ -1215,8 +1257,6 @@ export default function AgentTab({ planOnly, setPlanOnly, planRevision, initialP
         }];
     originMessagesRef.current = nextOriginMessages;
     if (!compact) {
-      setCompile(false);
-      setPlaytest(false);
       setConversation(nextOriginMessages);
       setAttachedImages([]);
       setSuggestion(null);
@@ -1260,7 +1300,6 @@ export default function AgentTab({ planOnly, setPlanOnly, planRevision, initialP
             attachedPaths: files,
             ...(outgoingImages.length ? { attachedImages: outgoingImages.map(({ name, data }) => ({ name, data })) } : {}),
             planOnly,
-            compile: compile && !planOnly,
             playtest: playtest && !planOnly,
             allowPaidAuto,
             userMessageId: userId,
@@ -2243,14 +2282,9 @@ export default function AgentTab({ planOnly, setPlanOnly, planRevision, initialP
               <span className={planOnly ? "h-2 w-2 rounded-full bg-[#5CD68D]" : "h-2 w-2 rounded-full border border-[#888]"} />기획만
             </button>
             {!planOnly && <label className="flex h-7 items-center gap-1.5 px-1 text-[11px] text-[#bbb]"
-              title="이번 요청에서 변경된 코드까지 임시 복사본으로 실행합니다. 신뢰하는 게임에만 사용하세요.">
+              title="임시 복사본으로 Windows VM 컴파일과 플레이 화면·로그 검사를 수행합니다(미실행 시 자동으로 VM 컴파일 검증).">
               <input type="checkbox" className="accent-[#368856]" disabled={isLoading || isApplying} checked={playtest}
                 onChange={e=>setPlaytest(e.target.checked)} />플레이 검사
-            </label>}
-            {!planOnly && <label className="flex h-7 items-center gap-1.5 px-1 text-[11px] text-[#bbb]"
-              title="게임 파일 변경 후 로컬 gm-cli로 Windows VM 컴파일을 검사합니다. 신뢰하는 프로젝트에만 사용하세요.">
-              <input type="checkbox" className="accent-[#368856]" disabled={isLoading || isApplying} checked={compile}
-                onChange={e=>setCompile(e.target.checked)} />VM 컴파일
             </label>}
             {!planOnly && <label className="flex h-7 items-center gap-1.5 px-1 text-[11px] text-[#e2c68a]"
               title="이미지·효과음 유료 생성 시 매번 묻지 않고 바로 실행합니다 (현재 브라우저 세션 동안 유지).">
@@ -2264,7 +2298,6 @@ export default function AgentTab({ planOnly, setPlanOnly, planRevision, initialP
               <FileCode2 size={12} /> 최근 수정 파일
             </button>
           </div>
-          {playtest && !planOnly && <p className="mb-2 text-xs text-[#e2b678]">신뢰하는 게임만 선택하세요. 변경된 코드가 PC에서 실행되며 게임 저장 데이터에 영향을 줄 수 있습니다. 축소된 화면 2장은 채팅에 저장되며 이미지와 측정값을 Gemini에 보냅니다.</p>}
           {viewingOtherBusySession && (
             <div role="status" className="mb-2 flex items-center justify-between gap-2 rounded-[4px] border border-[#80683A] bg-[#2F281B] px-3 py-1.5 text-[11px] text-[#F0C66B]">
               <span className="flex items-center gap-1.5">

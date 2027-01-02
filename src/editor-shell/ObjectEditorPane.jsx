@@ -3,18 +3,21 @@ import { resourceItems } from "../utils/resourceItems";
 import { useTabEffect } from "../utils/tabActivity";
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { GripVertical, PictureInPicture2, Settings, SlidersHorizontal, WandSparkles, X } from "lucide-react";
+import { GripVertical, Settings, SlidersHorizontal, WandSparkles, X } from "lucide-react";
+import OpenFloatingButton from "./OpenFloatingButton";
 import CodeSaveControl from "../components/CodeSaveControl";
 import ResourceTreePicker from "../components/ResourceTreePicker";
 import ModelPreviewThumb from "../components/models3d/ModelPreviewThumb";
 import { modelBuiltEvent, modelVersion } from "../components/models3d/buildEvents";
 import GmObjectEventIcon from "../components/GmObjectEventIcon";
-import AddObjectEventModal from "../components/AddObjectEventModal";
+import ObjectEventPicker from "../components/ObjectEventPicker";
+import ObjectEventMenu, { eventMenuTrigger } from "../components/ObjectEventMenu";
 import GmObjectAiPanel from "../components/GmObjectAiPanel";
 import ObjectVariablesPanel from "../components/ObjectVariablesPanel";
 import PanelResizeHandle from "../components/PanelResizeHandle";
 import CodeEditorSettingsPanel from "../components/CodeEditorSettingsPanel";
 import ObjectEventSplitWorkspace from "../components/objects/ObjectEventSplitWorkspace";
+import { ObjectEventSave } from "../components/objects/ObjectEventPane";
 import {
   openFloatingCodeWindow,
   publishFloatingCodeSaved,
@@ -30,7 +33,8 @@ import {
   pickDefaultObjectEvent,
   pruneLayoutToEvents,
   removePane,
-  replacePane
+  replacePane,
+  showEventInPane
 } from "../components/objects/eventSplitLayout";
 import { useCodeEditorSettings } from "../utils/codeEditorSettings";
 import { FloatingEditorRoot, useAutoSaveResource } from "../utils/useAutoSaveResource";
@@ -75,6 +79,8 @@ export default function ObjectEditorPane(props) {
   const [scripts, setScripts] = useState([]);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [addEventModalOpen, setAddEventModalOpen] = useState(false);
+  const [eventMenu, setEventMenu] = useState(null);
+  const [changeFrom, setChangeFrom] = useState(null);
   const [pendingDeleteEvent, setPendingDeleteEvent] = useState(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [aiPanelOpen, setAiPanelOpen] = useState(false);
@@ -83,6 +89,8 @@ export default function ObjectEditorPane(props) {
   const selectedNameRef = useRef("");
   const splitLayoutRef = useRef(splitLayout);
   const activeEventFileNameRef = useRef(null);
+  const editorArea = useRef(null);
+  const [focusRequest, setFocusRequest] = useState(null);
   const eventBuffersRef = useRef(eventBuffers);
   const showVariablesRef = useRef(showVariables);
   const initializedObjectRef = useRef("");
@@ -124,23 +132,18 @@ export default function ObjectEditorPane(props) {
   const openFileNamesKey = openFileNames.join("\0");
   const activeEvent = activeEventFileName ? eventsByFileName.get(activeEventFileName) || null : null;
   const activeBuffer = activeEventFileName ? eventBuffers[activeEventFileName] || null : null;
+  const bufferedFiles = useMemo(() => Object.keys(eventBuffers), [eventBuffers]);
   const dirtyFileNames = useMemo(
-    () => openFileNames.filter((fileName) => {
+    () => bufferedFiles.filter((fileName) => {
       const buffer = eventBuffers[fileName];
       return Boolean(buffer?.loaded && buffer.code !== buffer.originalCode);
     }),
-    [openFileNames, eventBuffers]
+    [bufferedFiles, eventBuffers]
   );
   const dirty = dirtyFileNames.length > 0;
   const activeDirty = Boolean(activeBuffer?.loaded && activeBuffer.code !== activeBuffer.originalCode);
-  const saving = useMemo(
-    () => openFileNames.some((fileName) => Boolean(eventBuffers[fileName]?.saving)),
-    [openFileNames, eventBuffers]
-  );
-  const hasSaveError = useMemo(
-    () => openFileNames.some((fileName) => Boolean(eventBuffers[fileName]?.saveError)),
-    [openFileNames, eventBuffers]
-  );
+  const saving = bufferedFiles.some(fileName => eventBuffers[fileName].saving);
+  const hasSaveError = bufferedFiles.some(fileName => eventBuffers[fileName].saveError);
   const codeSaveStatus = saving ? "saving" : hasSaveError ? "error" : dirty ? "dirty" : "saved";
 
   const [blockedEvents, setBlockedEvents] = useState(new Map());
@@ -156,11 +159,11 @@ export default function ObjectEditorPane(props) {
     });
   }, []);
 
-  const flushEvent = useCallback(async (fileName) => {
+  const flushEvent = useCallback(async (fileName, mode) => {
     if (!fileName) return true;
     const flush = paneFlushRefs.current.get(fileName);
     if (!flush) return true;
-    return await flush();
+    return await flush(mode);
   }, []);
 
   const flushAllEvents = useCallback(async (mode) => {
@@ -279,6 +282,13 @@ export default function ObjectEditorPane(props) {
       setFloatingCodeDrag(null);
     }
   }, [active]);
+
+  useEffect(() => {
+    setEventMenu(null);
+    setChangeFrom(null);
+    setAddEventModalOpen(false);
+    setPendingDeleteEvent(null);
+  }, [selectedName, active]);
 
   useEffect(() => {
     if (!selectedName) {
@@ -542,37 +552,28 @@ export default function ObjectEditorPane(props) {
     }
   }, [eventsByFileName, showNotice]);
 
-  const switchEvent = async (event) => {
-    if (!event?.fileName || !await flushObject()) return;
-    if (showVariables) {
-      setShowVariables(false);
-      const currentLayout = splitLayoutRef.current;
-      if (findPanePosition(currentLayout, event.fileName)) {
-        setActiveEventFileName(event.fileName);
-      } else {
-        setSplitLayout(createSinglePaneLayout(event.fileName));
-        setActiveEventFileName(event.fileName);
-      }
-      fetchEventCode(selectedNameRef.current, event.fileName);
-      return true;
+  useEffect(() => {
+    if (!focusRequest) return;
+    if (focusRequest.button === document.activeElement && activeEventFileName === focusRequest.fileName) {
+      if (!activeBuffer || activeBuffer.loading) return;
+      const panes = editorArea.current?.querySelectorAll("[data-event-pane-file]") ?? [];
+      const target = Array.from(panes).find(node => node.dataset.eventPaneFile === activeEventFileName);
+      target?.querySelector(".cm-content")?.focus({ preventScroll: true });
     }
+    setFocusRequest(null);
+  }, [focusRequest, activeEventFileName, activeBuffer]);
 
-    const currentLayout = splitLayoutRef.current;
-    if (findPanePosition(currentLayout, event.fileName)) {
-      setActiveEventFileName(event.fileName);
-      return true;
-    }
-
-    if (currentLayout.rows.length === 0) {
-      setSplitLayout(createSinglePaneLayout(event.fileName));
-      setActiveEventFileName(event.fileName);
-      fetchEventCode(selectedNameRef.current, event.fileName);
-      return true;
-    }
-
-    const targetToReplace = activeEventFileNameRef.current ?? flattenLayout(currentLayout)[0];
-    setSplitLayout((prev) => replacePane(prev, targetToReplace, event.fileName));
+  const switchEvent = async (event, button) => {
+    if (!event?.fileName) return;
+    // Changing the displayed file stays within this object's draft session.
+    // Only a separate variables form needs to commit before it unmounts.
+    if (showVariables && variablesFlushRef.current && !await variablesFlushRef.current()) return;
+    if (selectedNameRef.current !== selectedName) return;
+    const target = activeEventFileNameRef.current;
+    setShowVariables(false);
+    setSplitLayout(layout => showEventInPane(layout, target, event.fileName));
     setActiveEventFileName(event.fileName);
+    if (button) setFocusRequest({ button, fileName: event.fileName });
     fetchEventCode(selectedNameRef.current, event.fileName);
     return true;
   };
@@ -606,7 +607,6 @@ export default function ObjectEditorPane(props) {
     };
     try {
       dragEvent.dataTransfer.setData("application/x-gma-object-event", JSON.stringify(payload));
-      dragEvent.dataTransfer.setData("text/plain", event.fileName);
       dragEvent.dataTransfer.effectAllowed = source === "pane" ? "move" : "copyMove";
     } catch {}
     setDraggingEvent(payload);
@@ -1098,8 +1098,47 @@ export default function ObjectEditorPane(props) {
     }
   };
 
+  const changeEvent = async (eventType, eventNum, collisionObjectName) => {
+    const name = selectedName;
+    const fileName = changeFrom.fileName;
+    if (!await flushEvent(fileName)) {
+      showNotice(changeFrom.label + " 코드를 먼저 저장해 주세요.");
+      return;
+    }
+    if (selectedNameRef.current !== name) return;
+    try {
+      const buffer = eventBuffersRef.current[fileName];
+      const data = await explorerRequest(`/local/objects/${encodeURIComponent(name)}/event/change`, {
+        fileName, eventType, eventNum, collisionObjectName, expected: buffer?.loaded ? buffer.code : undefined
+      });
+      if (selectedNameRef.current !== name) return;
+      const next = data.event;
+      eventFetchControllersRef.current.get(name + ":" + fileName)?.abort();
+      eventCodeOverrideRef.current = null;
+      setEventBuffers(current => {
+        const buffers = { ...current };
+        delete buffers[fileName];
+        return buffers;
+      });
+      const eventList = sortObjectEvents(data.eventList);
+      setDetail(current => current && { ...current, eventList });
+      publish({ eventList });
+      const layout = splitLayoutRef.current;
+      const target = findPanePosition(layout, fileName) ? fileName : activeEventFileNameRef.current;
+      setSplitLayout(showEventInPane(layout, target, next.fileName));
+      setShowVariables(false);
+      setActiveEventFileName(next.fileName);
+      fetchEventCode(name, next.fileName, { force: true });
+      setLintRefreshKey(current => current + 1);
+      void loadProjectSymbols(true);
+      showNotice(`${changeFrom.label} → ${next.label} 이벤트로 변경했습니다.`);
+    } catch (error) {
+      showNotice(error.message);
+    }
+  };
+
   const deleteEvent = async (event) => {
-    if (openFileNameSet.has(event.fileName) && !await flushEvent(event.fileName)) return;
+    if (!await flushEvent(event.fileName)) return;
     const name = selectedName;
     setDeleteBusy(true);
     try {
@@ -1180,15 +1219,25 @@ export default function ObjectEditorPane(props) {
 
   return (
     <>
+        {detail?.name === selectedName && bufferedFiles.map(fileName => {
+          const buffer = eventBuffers[fileName];
+          if (!buffer.saving && (!buffer.loaded || buffer.code === buffer.originalCode)) return null;
+          return <ObjectEventSave key={selectedName + ":" + fileName}
+            active={active} objectName={selectedName} fileName={fileName} buffer={buffer}
+            autoSaveEnabled={codeEditorSettings.autoSave} autoSaveIntervalSec={codeEditorSettings.autoSaveIntervalSec}
+            onSave={saveEventFile} onError={showNotice} registerFlush={registerFlush} />;
+        })}
         {selected ? (
           <CompoundPane pane={props} onSave={() => flushObject("manual")}>
             <section
               className="pane-inspector object-inspector shrink-0 overflow-y-auto overscroll-contain border-l border-[#141414] bg-[#232323]"
               style={{ width: inspectorWidth }}
             >
-              <header className="sticky top-0 z-10 border-b border-[#141414] bg-[#292929] px-3 py-2">
-                <h2 className="truncate text-[13px] font-bold text-[#EFEFEF]">{selected.name}</h2>
-                <p className="truncate text-[10px] text-[#9E9E9E]">{detail?.folderPath || selected.folderPath || "(루트)"}</p>
+              <header className="sticky top-0 z-10 flex items-center gap-2 border-b border-[#141414] bg-[#292929] px-3 py-2">
+                <div className="min-w-0">
+                  <h2 className="truncate text-[13px] font-bold text-[#EFEFEF]" title={selected.name}>{selected.name}</h2>
+                  <p className="truncate text-[10px] text-[#9E9E9E]">{detail?.folderPath || selected.folderPath || "(루트)"}</p>
+                </div>
                 <OpenPaneButton pane={props} type="object" subTarget={activeEventFileName} flush={flushObject}/>
               </header>
 
@@ -1394,8 +1443,9 @@ export default function ObjectEditorPane(props) {
                           >
                             <button
                               type="button"
+                              {...eventMenuTrigger(setEventMenu, () => setPendingDeleteEvent(event), () => setChangeFrom(event))}
                               className="box-border flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 px-2.5 py-2 text-left"
-                              onClick={() => void switchEvent(event)}
+                              onClick={click => void switchEvent(event, click.currentTarget)}
                             >
                               <GmObjectEventIcon eventType={event.eventType} size={14} />
                               <span className="truncate text-[11px] text-[#DCDCDC]">{event.label}</span>
@@ -1438,7 +1488,7 @@ export default function ObjectEditorPane(props) {
               onResizeEnd={() => window.dispatchEvent(new CustomEvent("gm-code-editor-resize"))}
             />
 
-            <section className="relative flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[#202020]">
+            <section ref={editorArea} className="relative flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[#202020]">
               {showVariables ? (
                 <ObjectVariablesPanel
                   key={selectedName}
@@ -1486,14 +1536,8 @@ export default function ObjectEditorPane(props) {
                       </div>
                     </div>
                     {activeEvent && (
-                      <button
-                        type="button"
-                        onClick={() => { void floatEvent(activeEvent.fileName); }}
-                        className="secondary-button ml-auto !h-8 !min-h-8 !px-2 text-[10px]"
-                        title="현재 이벤트를 플로팅 창으로 띄우기"
-                      >
-                        <PictureInPicture2 size={13} /> 플로팅
-                      </button>
+                      <OpenFloatingButton codeOnly className="ml-auto" title="현재 이벤트를 플로팅 창으로 띄우기"
+                        onClick={() => floatEvent(activeEvent.fileName)}/>
                     )}
                     <button type="button" onClick={() => setSettingsOpen(true)} className={`secondary-button !h-8 !min-h-8 !px-2 text-[10px] ${activeEvent ? "" : "ml-auto"}`}>
                       <Settings size={13} /> 에디터 설정
@@ -1520,7 +1564,6 @@ export default function ObjectEditorPane(props) {
                   <div className="pane-code relative flex h-full min-h-0 min-w-0 flex-1 overflow-hidden">
                     <div className="flex min-h-0 min-w-0 flex-1" style={{ minWidth: aiPanelOpen ? 400 : undefined }}>
                       <ObjectEventSplitWorkspace
-                        active={active}
                         objectName={selectedName}
                         eventsByFileName={eventsByFileName}
                         layout={splitLayout}
@@ -1528,21 +1571,18 @@ export default function ObjectEditorPane(props) {
                         activeEventFileName={activeEventFileName}
                         draggingEvent={draggingEvent}
                         autoSaveEnabled={codeEditorSettings.autoSave}
-                        autoSaveIntervalSec={codeEditorSettings.autoSaveIntervalSec}
                         lintRefreshKey={lintRefreshKey}
                         objects={completionObjects}
                         sprites={completionSprites}
                         onActivatePane={setActiveEventFileName}
                         onChangeCode={handleEventCodeChange}
-                        onSaveEvent={saveEventFile}
+                        onSaveEvent={flushEvent}
                         onFloatPane={(fileName) => { void floatEvent(fileName); }}
                         onClosePane={(fileName) => { void closePane(fileName); }}
                         onLayoutChange={setSplitLayout}
                         onDropEvent={handleDropEventOnLayout}
                         onStartPaneDrag={(event, dragEvent) => startEventDrag(event, dragEvent, "pane")}
                         onEndEventDrag={endEventDrag}
-                        onError={showNotice}
-                        registerFlush={registerFlush}
                       />
                     </div>
                     {aiPanelOpen && (
@@ -1677,16 +1717,16 @@ export default function ObjectEditorPane(props) {
       )}
 
       {notice && <div role="status" className="fixed bottom-4 right-4 z-[10060] rounded-[3px] border border-[#36A364] bg-[#252525] px-3 py-2 text-[11px] text-[#DCDCDC] shadow-lg">{notice}</div>}
-      {active && addEventModalOpen && detail && (
-        <AddObjectEventModal
+      {active && eventMenu && <ObjectEventMenu menu={eventMenu} setMenu={setEventMenu}/>}
+      {active && (addEventModalOpen || changeFrom) && detail && (
+        <ObjectEventPicker
+          changeFrom={changeFrom?.label}
           objectName={selectedName}
           objectItems={items}
           folders={folders}
-          existingEvents={detail.eventList || []}
-          onClose={() => setAddEventModalOpen(false)}
-          onAdd={async (eventType, eventNum, collisionObjectNameValue) => {
-            await addEvent(eventType, eventNum, collisionObjectNameValue);
-          }}
+          hasEvent={fileName => eventsByFileName.has(fileName)}
+          onClose={() => { setAddEventModalOpen(false); setChangeFrom(null); }}
+          onSelect={changeFrom ? changeEvent : addEvent}
         />
       )}
     </>

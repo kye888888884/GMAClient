@@ -554,62 +554,63 @@ export function createInlineSuggestExtension(options: InlineSuggestOptions): Ext
     }
   ]));
 
-  const theme = EditorView.theme({
-    ".cm-ai-diff-loading": {
-      background: "rgba(246, 246, 246, 0.08)"
-    },
-    ".cm-ai-diff-remove": {
-      background: "rgba(248, 81, 73, 0.18)",
-      textDecoration: "line-through",
-      opacity: "0.7"
-    },
-    ".cm-inline-ai-diff-add": {
-      display: "inline",
-      whiteSpace: "pre",
-      lineHeight: "var(--gm-code-line-height)",
-      background: "rgba(46, 160, 97, 0.22)",
-      borderLeft: "2px solid #3fb950",
-      pointerEvents: "auto",
-      userSelect: "none",
-      fontFamily: "var(--gm-code-font-family)",
-      fontSize: "var(--gm-code-font-size)",
-      fontWeight: "var(--gm-code-font-weight)"
-    },
-    ".cm-inline-ai-diff-actions": {
-      display: "inline",
-      marginLeft: "6px"
-    },
-    ".cm-inline-ai-diff-action": {
-      border: "1px solid #5b8d63",
-      borderRadius: "3px",
-      background: "#26372b",
-      color: "#b8dfc0",
-      padding: "1px 4px",
-      marginLeft: "3px",
-      fontFamily: "var(--gm-code-font-family)",
-      fontSize: "10px",
-      cursor: "pointer"
-    },
-    ".cm-inline-ai-loading": {
-      opacity: "0.55",
-      fontStyle: "italic",
-      pointerEvents: "none",
-      userSelect: "none"
-    },
-    ".cm-inline-ai-ghost": {
-      display: "inline",
-      whiteSpace: "pre",
-      lineHeight: "var(--gm-code-line-height)",
-      overflowWrap: "normal",
-      verticalAlign: "baseline",
-      opacity: "0.45",
-      pointerEvents: "none",
-      userSelect: "none",
-      fontFamily: "var(--gm-code-font-family)",
-      fontSize: "var(--gm-code-font-size)",
-      fontWeight: "var(--gm-code-font-weight)"
-    }
-  });
-
-  return [inlineSuggestStateField, decorations, updateListener, viewPlugin, ghostKeymap, theme];
+  return [inlineSuggestStateField, decorations, updateListener, viewPlugin, ghostKeymap, inlineSuggestTheme];
 }
+
+// Sharing the style module prevents one permanent stylesheet entry per editor.
+const inlineSuggestTheme = EditorView.theme({
+  ".cm-ai-diff-loading": {
+    background: "rgba(246, 246, 246, 0.08)"
+  },
+  ".cm-ai-diff-remove": {
+    background: "rgba(248, 81, 73, 0.18)",
+    textDecoration: "line-through",
+    opacity: "0.7"
+  },
+  ".cm-inline-ai-diff-add": {
+    display: "inline",
+    whiteSpace: "pre",
+    lineHeight: "var(--gm-code-line-height)",
+    background: "rgba(46, 160, 97, 0.22)",
+    borderLeft: "2px solid #3fb950",
+    pointerEvents: "auto",
+    userSelect: "none",
+    fontFamily: "var(--gm-code-font-family)",
+    fontSize: "var(--gm-code-font-size)",
+    fontWeight: "var(--gm-code-font-weight)"
+  },
+  ".cm-inline-ai-diff-actions": {
+    display: "inline",
+    marginLeft: "6px"
+  },
+  ".cm-inline-ai-diff-action": {
+    border: "1px solid #5b8d63",
+    borderRadius: "3px",
+    background: "var(--ui-selected, #26372b)",
+    color: "var(--ui-accent, #b8dfc0)",
+    padding: "1px 4px",
+    marginLeft: "3px",
+    fontFamily: "var(--gm-code-font-family)",
+    fontSize: "10px",
+    cursor: "pointer"
+  },
+  ".cm-inline-ai-loading": {
+    opacity: "0.55",
+    fontStyle: "italic",
+    pointerEvents: "none",
+    userSelect: "none"
+  },
+  ".cm-inline-ai-ghost": {
+    display: "inline",
+    whiteSpace: "pre",
+    lineHeight: "var(--gm-code-line-height)",
+    overflowWrap: "normal",
+    verticalAlign: "baseline",
+    opacity: "0.45",
+    pointerEvents: "none",
+    userSelect: "none",
+    fontFamily: "var(--gm-code-font-family)",
+    fontSize: "var(--gm-code-font-size)",
+    fontWeight: "var(--gm-code-font-weight)"
+  }
+});

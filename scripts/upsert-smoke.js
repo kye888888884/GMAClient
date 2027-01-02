@@ -1,12 +1,12 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { selectedProject } from "./selectedProject.mjs";
 import { GmCliBridge, resolveObjectEventSpec, buildMissingRoomToolResult } from "../project/gmCliBridge.js";
 
 const stripTrailingCommas = (text) => text.replace(/,\s*([}\]])/g, "$1");
 
-const sourceRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+const { rootPath: sourceRoot } = selectedProject();
 const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "gm-upsert-smoke-"));
 
 try {
@@ -19,9 +19,10 @@ try {
     path.join(sourceRoot, "objects", "objT1Manager", "Create_0.gml"),
     path.join(tempRoot, "objects", "objT1Manager", "Create_0.gml")
   );
-  fs.writeFileSync(path.join(tempRoot, "YoYoYo_GM.yyp"), `{
+  fs.writeFileSync(path.join(tempRoot, "UpsertSmoke.yyp"), `{
   "$GMProject":"v1",
-  "%Name":"YoYoYo_GM",
+  "resourceType":"GMProject",
+  "%Name":"UpsertSmoke",
   "resources":[
     {"id":{"name":"objT1Manager","path":"objects/objT1Manager/objT1Manager.yy",},},
   ],
@@ -70,8 +71,16 @@ try {
   const normalizedDrawGui = resolveObjectEventSpec("DrawGUI").normalizedName;
   const normalizedDraw64 = resolveObjectEventSpec("Draw_64").normalizedName;
   const normalizedAlarm = resolveObjectEventSpec("alarm0").normalizedName;
+  const normalizedCleanUp0 = resolveObjectEventSpec("CleanUp_0").normalizedName;
+  const normalizedCreate0 = resolveObjectEventSpec("Create_0").normalizedName;
   if (normalizedDrawGui !== "Draw_GUI" || normalizedDraw64 !== "Draw_GUI") throw new Error("Draw GUI event normalization mismatch");
   if (normalizedAlarm !== "Alarm_0") throw new Error("Alarm event normalization mismatch");
+  if (normalizedCleanUp0 !== "CleanUp" || normalizedCreate0 !== "Create") throw new Error("CleanUp_0/Create_0 event normalization mismatch");
+  let invalidEventError = "";
+  try { resolveObjectEventSpec("TotallyInvalidEvent"); } catch (error) { invalidEventError = String(error?.message || ""); }
+  if (!invalidEventError.includes("Supported names:") || !invalidEventError.includes("CleanUp")) {
+    throw new Error("Invalid event error hint mismatch: " + invalidEventError);
+  }
   const missingRoom = buildMissingRoomToolResult("rDoesNotExist", ["rTest01", "rTest"]);
   if (missingRoom.ok !== false || !missingRoom.error.includes("rDoesNotExist") || !missingRoom.hint.includes("rTest01")) {
     throw new Error("Missing room structured recovery mismatch");

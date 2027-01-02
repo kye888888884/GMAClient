@@ -75,10 +75,10 @@ async function waitForServer() {
     await import("../src/utils/animCurveColor.js");
   writeFixture();
   server = spawn(process.execPath, ["localServer.js"], {
-    cwd: process.cwd(),
+    cwd: path.resolve(__dirname, ".."),
     env: {
       ...process.env,
-      GM_PROJECT_PATH: tempRoot,
+      GM_PROJECT_DIR: "", GMA_DATA_DIR: path.join(tempRoot, ".test-data"), GM_PROJECT_PATH: tempRoot,
       PORT: String(port)
     },
     stdio: ["ignore", serverLog, serverLog]

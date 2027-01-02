@@ -91,7 +91,10 @@ export function encodeTileCompressedData(data) {
       if (literals.length >= 2147483647) break;
     }
     if (literals.length) {
-      output.push(literals.length, ...literals.map(toTileJsonValue));
+      output.push(literals.length);
+      for (const literal of literals) {
+        output.push(toTileJsonValue(literal));
+      }
     }
   }
   return output;

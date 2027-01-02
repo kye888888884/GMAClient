@@ -9,6 +9,7 @@ const yypPath = path.join(tempRoot, "PathSmoke.yyp");
 let server = null;
 
 fs.writeFileSync(yypPath, `${JSON.stringify({
+  resourceType: "GMProject",
   name: "PathSmoke",
   resourceVersion: "2.0",
   resources: [],
@@ -44,7 +45,7 @@ async function main() {
     cwd: clientRoot,
     env: {
       ...process.env,
-      GM_PROJECT_PATH: yypPath,
+      GM_PROJECT_DIR: "", GMA_DATA_DIR: path.join(tempRoot, ".test-data"), GM_PROJECT_PATH: yypPath,
       PORT: "4999"
     },
     stdio: ["ignore", "pipe", "pipe"]

@@ -78,7 +78,7 @@ export function ProjectHub({ initial, onCancel, studio = false, flush = saveEdit
           <p className="text-xs text-[#ababab]">GMAssistant</p>
           <h1 id="hub-heading" className="text-xl font-semibold">{active ? "프로젝트 전환" : "프로젝트 허브"}</h1>
         </div>
-        {!studio && <AvoidanceLink />}
+        {studio ? <a className="hub-library" href="?library" target="_blank" rel="noreferrer">브라우저 보관함</a> : <AvoidanceLink />}
         {active && <button disabled={!!busy} onClick={onCancel} title={active.rootPath}>
           <span className="max-w-[30vw] truncate">{active.name}</span> 돌아가기 <X size={14} />
         </button>}

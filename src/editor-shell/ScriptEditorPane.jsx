@@ -1,6 +1,7 @@
 import { useAgentResource } from "../utils/agentChanges";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { FileCode2, PictureInPicture2, Settings, WandSparkles, X } from "lucide-react";
+import { FileCode2, Settings, WandSparkles, X } from "lucide-react";
+import OpenFloatingButton from "./OpenFloatingButton";
 import CodeSaveControl from "../components/CodeSaveControl";
 import { GmGmlEditor } from "../components/GmGmlEditor";
 import GmGmlAiPanel from "../components/GmGmlAiPanel";
@@ -210,18 +211,12 @@ export default function ScriptEditorPane(props) {
                 </div>
               </div>
               <GmlBadge />
-              {hostMode === "embedded" && <button type="button" className="secondary-button ml-auto !h-8 !min-h-8 !px-2 text-[10px]"
-                disabled={detail?.name !== selectedName} onClick={async () => {
+              {hostMode === "embedded" && <>
+                <OpenFloatingButton className="ml-auto" disabled={detail?.name !== selectedName} onClick={async () => {
                   if (await flushCode()) props.onRequestOpenResource?.({ type: "script", name: selectedName });
-                }}><PictureInPicture2 size={13}/> 플로팅 창으로 열기</button>}
-              {hostMode === "embedded" && <button
-                type="button"
-                onClick={() => { void floatCurrentScript(); }}
-                className="secondary-button ml-auto !h-8 !min-h-8 !px-2 text-[10px]"
-                title="스크립트를 플로팅 창으로 띄우기"
-              >
-                <PictureInPicture2 size={13} /> 코드만
-              </button>}
+                }}/>
+                <OpenFloatingButton codeOnly title="스크립트 코드만 플로팅 창으로 띄우기" onClick={floatCurrentScript}/>
+              </>}
               <button type="button" onClick={() => setSettingsOpen(true)} className="secondary-button !h-8 !min-h-8 !px-2 text-[10px]" title="코드 에디터 설정">
                 <Settings size={13} /> 에디터 설정
               </button>

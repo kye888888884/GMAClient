@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import { resolveObjectEventSpec } from "../gmCliBridge.js";
 
-export const version = 5;
+export const version = 6;
 export const parent = { name: "GMA_3D", path: "folders/GMA_3D.yy" };
 const resource = resourceType => ({ resourceType, resourceVersion: "2.0" });
 const marker = "/// @gma_runtime_version " + version;
@@ -49,23 +49,29 @@ function scriptTemplate(script) {
   };
 }
 
-function runtimeTemplates(zUp) {
-  const main = scriptTemplate("scr_gma_3d");
-  if (!zUp) main.files["scr_gma_3d.gml"] = main.files["scr_gma_3d.gml"].replace("#macro GMA_Z_UP true", "#macro GMA_Z_UP false");
-  const prop = object("obj_gma_3d_prop", [
-    property("model", "", 2), property("z", 0), property("rotX", 0), property("rotY", 0), property("scaleZ", 1),
-    property("collider", "aabb", 2)
-  ], {
-    Create: `if (collider != "aabb" && collider != "mesh") collider = "none";
+export function propPropertyDefs(defaultModel = "", defaultCollider = "aabb") {
+  return [
+    property("model", defaultModel, 2), property("z", 0), property("rotX", 0), property("rotY", 0), property("scaleZ", 1),
+    property("collider", defaultCollider, 2)
+  ];
+}
+
+export const propEventCode = {
+  Create: `if (collider != "aabb" && collider != "mesh") collider = "none";
 gma_model = model == "" ? undefined : gma_3d_model_get(model, collider == "mesh");
 gma_draw_model = function() {
     if (is_struct(gma_model)) {
         gma_model.submit(x, y, z, rotX, rotY, image_angle, image_xscale, image_yscale, scaleZ);
     }
 };`,
-    Draw: `// The surface camera submits visible props itself.
+  Draw: `// The surface camera submits visible props itself.
 if (!gma_3d_draw_pass().onSurface) gma_draw_model();`
-  });
+};
+
+function runtimeTemplates(zUp) {
+  const main = scriptTemplate("scr_gma_3d");
+  if (!zUp) main.files["scr_gma_3d.gml"] = main.files["scr_gma_3d.gml"].replace("#macro GMA_Z_UP true", "#macro GMA_Z_UP false");
+  const prop = object("obj_gma_3d_prop", propPropertyDefs(), propEventCode);
   const camera = object("obj_gma_3d_camera", [
     property("z", zUp ? 256 : -256), property("yaw", zUp ? 0 : 180), property("pitch", zUp ? -45 : 0), property("fov", 60),
     property("znear", 1), property("zfar", 16000), property("autoApply", true, 3),
@@ -127,8 +133,8 @@ if (gma_surface_camera == -1) gma_surface_camera = camera_create();
 gma_camera.set_projection(fov, _w / _h, znear, zfar);
 if (gma_camera.begin_surface(gma_surface, gma_surface_camera)) {
     try {
-        with (obj_gma_3d_prop) {
-            if (visible && (layer == -1 || layer_get_visible(layer))) gma_draw_model();
+        with (all) {
+            if (variable_instance_exists(id, "gma_draw_model") && visible && (layer == -1 || layer_get_visible(layer))) gma_draw_model();
         }
     } finally {
         gma_camera.end_surface();

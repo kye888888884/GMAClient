@@ -18,6 +18,12 @@ export type InstanceFields = Vars & {
 }
 export class Instance extends Struct {
   declare placement?: string
+  // Runtime event bookkeeping is deliberately outside the GML variable table.
+  outsideRoom = false
+  drawOrder = 0
+  collisionRank = 0
+  collisionSlot = -1
+  motionStamp = 0
   declare id: number
   declare fields: InstanceFields
   active = true
@@ -111,7 +117,10 @@ export function bounds(i: Instance, sprites: SpriteAsset[], x = i.fields.x, y = 
   const box: HitBox = {
     x, y, sx, sy, c, s, sprite, simple: true, frame: 0, left: x, right: x, top: y, bottom: y,
   }
-  if (sprite && sx && sy) {
+  // A rectangular mask scaled to zero on one axis can be a horizontal
+  // floor or a vertical barrier. Keep its remaining span and represent the
+  // boundary pixel using our half-open bounds. A point has no area.
+  if (sprite && (sx && sy || sprite.kind === 1 && (sx || sy))) {
     const w = (sprite.right + 1 - sprite.left) * sx, h = (sprite.bottom + 1 - sprite.top) * sy
     const a = (sprite.left - sprite.ox) * sx + w / 2, b = (sprite.top - sprite.oy) * sy + h / 2
     const cx = x + c * a + s * b, cy = y - s * a + c * b
@@ -120,6 +129,10 @@ export function bounds(i: Instance, sprites: SpriteAsset[], x = i.fields.x, y = 
     box.right = Math.ceil(cx + rx - 1e-8)
     box.top = Math.floor(cy - ry + 1e-8)
     box.bottom = Math.ceil(cy + ry - 1e-8)
+    if (!sx || !sy) {
+      box.right = Math.max(box.right, box.left + 1)
+      box.bottom = Math.max(box.bottom, box.top + 1)
+    }
     box.simple = sprite.kind === 1 || sprite.kind === 5 && !s
     if (sprite.masks) box.frame = frameOf(f.image_index, sprite.masks.length)
   }

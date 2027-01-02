@@ -310,6 +310,40 @@ export default function useModels(active,flushRef,resetRef) {
     const row=models.find(m=>m.name===name);
     select(next,geometry,row?.state==="built" && row.registered);
   });
+async function ensure3dGroup() {
+  const result = await request("/local/texture-groups/ensure-3d", "POST", {});
+  if (result?.created) window.dispatchEvent(new CustomEvent("gma-texture-groups-changed"));
+  return {
+    groupName: result?.group?.name || "Textures3D",
+    createdGroup: Boolean(result?.created)
+  };
+}
+
+async function apply3dSpriteSettings(spriteName, currentSprite, { groupName } = {}) {
+  const ensured = groupName ? { groupName, createdGroup: false } : await ensure3dGroup();
+  const targetGroup = ensured.groupName;
+  const currentGroup = currentSprite?.textureGroupId?.name || "Default";
+  const patch = {};
+  if (!currentSprite || currentSprite.For3D !== true) patch.For3D = true;
+  if (!currentSprite || currentGroup === "Default") {
+    if (!currentSprite || currentGroup !== targetGroup) {
+      patch.textureGroupId = { name: targetGroup, path: `texturegroups/${targetGroup}` };
+    }
+  }
+  if (!Object.keys(patch).length) {
+    return { item: currentSprite, groupName: currentGroup, createdGroup: ensured.createdGroup, movedGroup: false, enabledFor3D: false };
+  }
+  const item = await request("/local/sprites/" + encodeURIComponent(spriteName), "PATCH", patch);
+  if (patch.textureGroupId) window.dispatchEvent(new CustomEvent("gma-texture-groups-changed"));
+  return {
+    item,
+    groupName: targetGroup,
+    createdGroup: ensured.createdGroup,
+    movedGroup: Boolean(patch.textureGroupId),
+    enabledFor3D: Boolean(patch.For3D)
+  };
+}
+
 async function syncSmfTextures(modelName, files, importedMeshes, existingMaterials, existingSprites) {
   const textures = await extractSmfTextures(files);
   if (!textures.length) return null;
@@ -318,6 +352,11 @@ async function syncSmfTextures(modelName, files, importedMeshes, existingMateria
   const usedNames = new Set();
   const spriteByTexture = new Map();
   const materials = { ...(existingMaterials || {}) };
+  let ensuredGroupName = null;
+  const get3dGroupName = async () => {
+    if (!ensuredGroupName) ensuredGroupName = (await ensure3dGroup()).groupName;
+    return ensuredGroupName;
+  };
   let createdCount = 0;
   let mappedCount = 0;
   for (let i = 0; i < importedMeshes.length; i++) {
@@ -335,7 +374,7 @@ async function syncSmfTextures(modelName, files, importedMeshes, existingMateria
         await request("/local/sprites/" + encodeURIComponent(spriteName) + "/frames", "PUT", {
           frames: [{ index: 0, flattenedPng: dataUrl }]
         });
-        await request("/local/sprites/" + encodeURIComponent(spriteName), "PATCH", { For3D: true });
+        await apply3dSpriteSettings(spriteName, null, { groupName: await get3dGroupName() });
         createdCount++;
       };
       const isBrokenOrBlank = async () => {
@@ -489,7 +528,7 @@ async function imageFileToPng(file, maxSize = 2048) {
     await request("/local/sprites/" + encodeURIComponent(spriteName) + "/frames", "PUT", {
       frames: [{ index: 0, flattenedPng: dataUrl }]
     });
-    await request("/local/sprites/" + encodeURIComponent(spriteName), "PATCH", { For3D: true });
+    const { groupName } = await apply3dSpriteSettings(spriteName, null);
     const loaded = await loadSprites();
     applySpriteData(loaded);
     doc.preview = { ...doc.preview, sprites: loaded.sprites };
@@ -500,7 +539,7 @@ async function imageFileToPng(file, maxSize = 2048) {
       doc.redo = [];
       apply({ ...current, ...patch });
     }
-    setMessage(`${spriteName} (${width}×${height}) 스프라이트 생성 및 적용 완료`);
+    setMessage(`${spriteName} (${width}×${height}) 생성 · Separate Texture Page · ${groupName} 그룹 적용 완료`);
   });
   const convertToBlock = () => perform(async () => {
     const current = doc.current;
@@ -570,10 +609,45 @@ async function imageFileToPng(file, maxSize = 2048) {
     await list();
   });
   const compile = () => flush(true);
+  const pending3dSprites = useRef(new Set());
+  const format3dNotice = (name, result) => {
+    const notes = [];
+    if (result.enabledFor3D) notes.push("Separate Texture Page 활성화");
+    if (result.movedGroup) notes.push(`${result.groupName} 그룹${result.createdGroup ? " 생성 및 " : " "}이동`);
+    return notes.length ? `${name} · ${notes.join(" · ")}` : `${name} · 이미 3D 텍스처 설정됨`;
+  };
+  const ensure3dTexture = useCallback(async (name) => {
+    if (!name || pending3dSprites.current.has(name)) return;
+    const currentSprite = doc.preview?.sprites?.get(name) ?? sprites.get(name);
+    if (!currentSprite) return;
+    const currentGroup = currentSprite.textureGroupId?.name || "Default";
+    if (currentSprite.For3D === true && currentGroup !== "Default") return;
+    pending3dSprites.current.add(name);
+    try {
+      const result = await apply3dSpriteSettings(name, currentSprite);
+      if (result.enabledFor3D || result.movedGroup) {
+        setSprites(prev => {
+          const next = new Map(prev).set(name, result.item);
+          if (doc.preview) doc.preview = { ...doc.preview, sprites: next };
+          return next;
+        });
+        setMessage(format3dNotice(name, result));
+      }
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      pending3dSprites.current.delete(name);
+    }
+  }, [doc, sprites]);
   const enable = name => perform(async()=>{
-    const item = await request("/local/sprites/"+encodeURIComponent(name),"PATCH",{For3D:true});
-    setSprites(prev=>new Map(prev).set(name,item));
-    setMessage(name+" · Separate Texture Page 활성화 완료");
+    const currentSprite = doc.preview?.sprites?.get(name) ?? sprites.get(name);
+    const result = await apply3dSpriteSettings(name, currentSprite);
+    setSprites(prev => {
+      const next = new Map(prev).set(name, result.item);
+      if (doc.preview) doc.preview = { ...doc.preview, sprites: next };
+      return next;
+    });
+    setMessage(format3dNotice(name, result));
   });
   const install = includeCamera => perform(async()=>{
     const conflicts = runtime.resources.filter(r=>r.overwriteRequired && (includeCamera || r.name!=="obj_gma_3d_camera"));
@@ -588,7 +662,7 @@ async function imageFileToPng(file, maxSize = 2048) {
     select(editable(await request(base+"/unit_cube")),[],true);
     await list();
   });
-  return { model,models,meshes,open,create,rename,remove,compile,enable,install,sample,change,sprites,spriteFolders,runtime,
+  return { model,models,meshes,open,create,rename,remove,compile,enable,ensure3dTexture,install,sample,change,sprites,spriteFolders,runtime,
     canApplySmfTextures,applySmfTextures,uploadTexture,convertToBlock,
     selection,setSelection,mode,objectSelection,
     status,busy,message,error,part,setPart,flush,history,undo:doc.undo.length,redo:doc.redo.length,reload:()=>perform(reload) };

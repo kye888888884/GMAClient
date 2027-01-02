@@ -89,7 +89,7 @@ export function chooseGroups(body, message) {
 
 export function groupOf(name) {
   if (name==="game_playtest") return "play";
-  if (/^(project_|game_plan_|resource_|load_tool_group|step_plan$)/.test(name)) return "core";
+  if (/^(project_|game_plan_|resource_|load_tool_group|step_plan$|math_eval$)/.test(name)) return "core";
   if (/^(script_|object_|gml_)/.test(name)) return "code";
   if (name.startsWith("room_")) return "room";
   if (name.startsWith("model3d_")) return "model";

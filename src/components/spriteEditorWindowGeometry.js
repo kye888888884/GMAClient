@@ -27,9 +27,11 @@ export function saveEditorWindowSize({ width, height }) {
   }
 }
 
-export function fitEditorWindow(rect, viewport) {
-  const width = clamp(rect.width, MIN_WIDTH, viewport.width);
-  const height = clamp(rect.height, MIN_HEIGHT, viewport.height);
+const spriteMinimum = { width: MIN_WIDTH, height: MIN_HEIGHT };
+
+export function fitEditorWindow(rect, viewport, minimum = spriteMinimum) {
+  const width = clamp(rect.width, minimum.width, viewport.width);
+  const height = clamp(rect.height, minimum.height, viewport.height);
   return {
     x: clamp(rect.x, 0, viewport.width - width),
     y: clamp(rect.y, 0, viewport.height - height),
@@ -38,10 +40,10 @@ export function fitEditorWindow(rect, viewport) {
   };
 }
 
-export function resizeEditorWindow(rect, edge, dx, dy, viewport) {
-  const start = fitEditorWindow(rect, viewport);
-  const minWidth = Math.min(MIN_WIDTH, viewport.width);
-  const minHeight = Math.min(MIN_HEIGHT, viewport.height);
+export function resizeEditorWindow(rect, edge, dx, dy, viewport, minimum = spriteMinimum) {
+  const start = fitEditorWindow(rect, viewport, minimum);
+  const minWidth = Math.min(minimum.width, viewport.width);
+  const minHeight = Math.min(minimum.height, viewport.height);
   let { x, y, width, height } = start;
   if (edge.includes("w")) {
     x = clamp(start.x + dx, 0, start.x + width - minWidth);

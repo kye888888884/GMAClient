@@ -1,6 +1,8 @@
+import { useResourceEditor } from "./editor-shell/ResourceEditorContext";
 import { GmaOpenContext } from "./editor-shell/GmaOpenContext";
-import { gmaTabs, parseGmaLink } from "./editor-shell/registry";
-import AvoidanceLink from "./components/AvoidanceLink";
+import ResourceQuickOpen from "./editor-shell/ResourceQuickOpen";
+import { projectEntries } from "./editor-shell/resourceSearch";
+import { registry, gmaTabs, parseGmaLink } from "./editor-shell/registry";
 import Workspace from "./components/ProjectHub";
 import { publishAgentChange } from "./utils/agentChanges";
 import { beforeChange, flushWorkspace, useSaveStatus } from "./utils/useAutoSaveResource";
@@ -9,7 +11,7 @@ import { backgroundJson, monitorGame, pollVisible, subscribeProject } from "./ut
 import { initialAssetUrl } from "./utils/assetUrl";
 import { TabActivity } from "./utils/tabActivity";
 import { useStableHandlers } from "./utils/useStableHandlers";
-import { memo, useMemo, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { lazyPanel } from "./components/lazyPanel";
 import {
   AudioLines,
@@ -19,8 +21,10 @@ import {
   ChevronDown,
   ChevronRight,
   CircleDot,
+  Hammer,
   Image,
   Layers,
+  Package,
   Settings,
   Wrench,
   Bot,
@@ -48,12 +52,15 @@ import {
 } from "lucide-react";
 import GamePlanPanel from "./components/GamePlanPanel";
 import CodeEditorSettingsPanel from "./components/CodeEditorSettingsPanel";
+import ColorThemePicker from "./components/ColorThemePicker";
+import { saveTheme, savedTheme } from "./utils/colorThemes";
 import Axis3DSettings from "./components/Axis3DSettings";
 import GeminiSettings from "./components/GeminiSettings";
 import { saveGeminiSettings } from "./auth/gemini";
 import { useAuth } from "./auth/AuthContext";
 import { centralUrl } from "./auth/remote";
 import AuthHeader from "./components/AuthHeader";
+import AvoidanceLink from "./components/AvoidanceLink";
 import TextureGroupsModal from "./components/TextureGroupsModal";
 import FloatingCodeHost from "./components/floatingCode/FloatingCodeHost";
 import { formatGmFileLabel } from "./utils/gmFileLabel";
@@ -93,8 +100,9 @@ const SequencesTab = lazyPanel(() => import("./components/SequencesTab"), "시�
 const Models3DTab = lazyPanel(() => import("./components/Models3DTab"), "3D 모델");
 const IncludedFilesTab = lazyPanel(() => import("./components/IncludedFilesTab"), "포함된 파일");
 const AgentTab = lazyPanel(() => import("./components/AgentTab"), "프로젝트 에이전트");
+const PackageManagerModal = lazyPanel(() => import("./components/PackageManagerModal"), "패키지 매니저");
+const WindowsBuildModal = lazyPanel(() => import("./components/WindowsBuildModal"), "Windows 빌드");
 const LivePreview = import.meta.env.GMA_LIVE ? lazyPanel(() => import("./live/LivePreview"), "라이브 미리보기") : null;
-const SpriteEditorWindow = lazyPanel(() => import("./components/SpriteEditorWindow"), "스프라이트 편집기");
 
 // Defer the first mount, then retain each tab's draft, selection and undo history.
 // Only the old and new tabs receive a changed active prop on navigation.
@@ -102,7 +110,7 @@ function WorkspaceSaveStatus() {
   const status = useSaveStatus();
   if (status === "idle") return null;
   return <button type="button" className="gm-save-status" data-state={status}
-    aria-live="polite" title="지금 저장 (Ctrl+S)" onClick={() => void flushWorkspace()}>
+    aria-live="polite" title="지금 저장 (Ctrl+S)" onClick={() => void flushWorkspace("manual")}>
     {{ dirty: "수정됨", saving: "저장 중...", saved: "저장됨", error: "저장 실패 · 재시도" }[status]}
   </button>;
 }
@@ -194,10 +202,13 @@ export default function App() {
 }
 
 function Editor({ workspace, switchProject }) {
-  const [liveWindow, setLiveWindow] = useState("closed");
   const [stale, setStale] = useState(false);
+  const [catalog, setCatalog] = useState(null);
+  const quickEntries = useCallback(() => catalog && projectEntries(catalog), [catalog]);
+  const [liveWindow, setLiveWindow] = useState("closed");
   const modelFlush = useRef(null);
   const roomFlush = useRef(null);
+  const editors = useResourceEditor();
   const [request, setRequest] = useState(() => parseGmaLink(new URL(location.href)));
   const complete = useCallback(target => {
     const url = new URL(location.href);
@@ -220,7 +231,6 @@ function Editor({ workspace, switchProject }) {
   useEffect(() => {
     if (request && gmaTabs[request.type] !== activeTab) complete(request);
   }, [request, activeTab, complete]);
-  const openContext = useMemo(() => ({ request, complete }), [request, complete]);
   const [openObjectRequest, setOpenObjectRequest] = useState(null);
   const [openModelRequest, setOpenModelRequest] = useState(null);
   async function setActiveTab(next) {
@@ -232,7 +242,12 @@ function Editor({ workspace, switchProject }) {
       if (!tab || !name) return;
       if (!(await beforeChange())) return;
       const req = { name, nonce: Date.now() + Math.random() };
-      if (tab === "objects") {
+      if (event.detail.fromShell) {
+        const type = Object.keys(gmaTabs).find(key => gmaTabs[key] === tab);
+        if (!type || !await editors.minimize()) return;
+        setRequest({ type, name, subTarget: event.detail.subTarget });
+        activateTab(tab);
+      } else if (tab === "objects") {
         setOpenObjectRequest(req);
         activateTab("objects");
       } else if (tab === "models3d") {
@@ -242,7 +257,7 @@ function Editor({ workspace, switchProject }) {
     }
     window.addEventListener("gma-open-resource", onOpenResource);
     return () => window.removeEventListener("gma-open-resource", onOpenResource);
-  }, []);
+  }, [editors]);
   const { authenticated, loading: checkingLogin } = useAuth();
   const [serverUrl, setServerUrl] = useState(() =>
     initialAssetUrl(localStorage.getItem("gm_asset_serverUrl"), centralUrl)
@@ -251,6 +266,8 @@ function Editor({ workspace, switchProject }) {
   const [showSettings, setShowSettings] = useState(false);
   const [showToolsMenu, setShowToolsMenu] = useState(false);
   const [showTextureGroups, setShowTextureGroups] = useState(false);
+  const [showPackageManager, setShowPackageManager] = useState(false);
+  const [showWindowsBuild, setShowWindowsBuild] = useState(false);
   const toolsMenuRef = useRef(null);
   useEffect(() => {
     if (!showToolsMenu) return;
@@ -275,17 +292,33 @@ function Editor({ workspace, switchProject }) {
       label: "Texture Groups",
       icon: Layers,
       action: () => setShowTextureGroups(true)
+    },
+    {
+      id: "package-manager",
+      label: "Package Manager",
+      icon: Package,
+      action: async () => {
+        if (await beforeChange()) setShowPackageManager(true);
+      }
     }
   ];
   const planModeKey = "gm_plan_only_" + workspace.workspaceId;
-  const [planOnly, setPlanOnly] = useState(() => sessionStorage.getItem(planModeKey) === "true");
-  useEffect(() => sessionStorage.setItem(planModeKey, String(planOnly)), [planModeKey, planOnly]);
+  const [planOnly, setPlanOnly] = useState(() => {
+    try { return sessionStorage.getItem(planModeKey) === "true"; } catch { return false; }
+  });
+  useEffect(() => {
+    try { sessionStorage.setItem(planModeKey, String(planOnly)); } catch { /* ignore */ }
+  }, [planModeKey, planOnly]);
   const [planRevision, setPlanRevision] = useState("");
   const [syncStatus, setSyncStatus] = useState("Synchronizing...");
   const [recentFile, setRecentFile] = useState("");
   const [gmCliStatus, setGmCliStatus] = useState(null);
-  const [leftOpen, setLeftOpen] = useState(() => localStorage.getItem("gm_studio_leftOpen") !== "false");
-  const [rightOpen, setRightOpen] = useState(() => (localStorage.getItem("gm_studio_planOpen") ?? String(window.innerWidth >= 1180)) !== "false");
+  const [leftOpen, setLeftOpen] = useState(() => {
+    try { return localStorage.getItem("gm_studio_leftOpen") !== "false"; } catch { return true; }
+  });
+  const [rightOpen, setRightOpen] = useState(() => {
+    try { return (localStorage.getItem("gm_studio_planOpen") ?? String(window.innerWidth >= 1180)) !== "false"; } catch { return window.innerWidth >= 1180; }
+  });
   const [gameStatus, setGameStatus] = useState({ status: "idle", lastExitCode: null, pid: null });
   const [gameLogs, setGameLogs] = useState([]);
   const [cleaning, setCleaning] = useState(false);
@@ -293,7 +326,9 @@ function Editor({ workspace, switchProject }) {
   const [cleanToastClosing, setCleanToastClosing] = useState(false);
   const cleanToastTimerRef = useRef(null);
   const cleanToastFadeTimerRef = useRef(null);
-  const [outputOpen, setOutputOpen] = useState(() => (localStorage.getItem("gm_studio_outputOpen") ?? String(window.innerHeight > 860)) !== "false");
+  const [outputOpen, setOutputOpen] = useState(() => {
+    try { return (localStorage.getItem("gm_studio_outputOpen") ?? String(window.innerHeight > 860)) !== "false"; } catch { return window.innerHeight > 860; }
+  });
   const [outputHeight, setOutputHeight] = useState(() => {
     try {
       const saved = localStorage.getItem("gm_studio_outputHeight");
@@ -309,20 +344,16 @@ function Editor({ workspace, switchProject }) {
   const [showErrorModal, setShowErrorModal] = useState(false);
   const [dismissedErrorKey, setDismissedErrorKey] = useState("");
   const [showScrollBottom, setShowScrollBottom] = useState(false);
-  const [spriteEditorRequest, setSpriteEditorRequest] = useState(null);
   useEffect(() => {
     function save(event) {
-      if (spriteEditorRequest && spriteFocusRef.current === "editor") return;
       if (hasEditingFocus(event) || !(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "s" ||
         event.shiftKey || event.altKey || document.querySelector("dialog[open],[aria-modal=true]")) return;
       event.preventDefault();
-      void flushWorkspace();
+      void flushWorkspace("manual");
     }
     window.addEventListener("keydown", save);
     return () => window.removeEventListener("keydown", save);
-  }, [spriteEditorRequest]);
-  const spriteFocusRef = useRef("inspector");
-  const closeSpriteEditor = useCallback(() => setSpriteEditorRequest(null), []);
+  }, []);
   const outputEndRef = useRef(null);
   const outputContainerRef = useRef(null);
   const workspaceColumnRef = useRef(null);
@@ -331,16 +362,21 @@ function Editor({ workspace, switchProject }) {
   const previousLogsRef = useRef([]);
 
   const baseUrl = serverUrl.trim().replace(/\/+$/, "");
+  const modalOpen = showSettings || showErrorModal || showTextureGroups || showPackageManager || showWindowsBuild;
+  useEffect(() => {
+    editors.setSpriteOptions({ baseUrl, apiKey, modalOpen });
+    return () => editors.setSpriteOptions(null);
+  }, [editors, baseUrl, apiKey, modalOpen]);
 
-  useEffect(() => localStorage.setItem("gm_studio_leftOpen", String(leftOpen)), [leftOpen]);
-  useEffect(() => localStorage.setItem("gm_studio_planOpen", String(rightOpen)), [rightOpen]);
-  useEffect(() => localStorage.setItem("gm_studio_outputOpen", String(outputOpen)), [outputOpen]);
+  useEffect(() => { try { localStorage.setItem("gm_studio_leftOpen", String(leftOpen)); } catch {} }, [leftOpen]);
+  useEffect(() => { try { localStorage.setItem("gm_studio_planOpen", String(rightOpen)); } catch {} }, [rightOpen]);
+  useEffect(() => { try { localStorage.setItem("gm_studio_outputOpen", String(outputOpen)); } catch {} }, [outputOpen]);
   useEffect(() => {
     try {
       localStorage.setItem("gm_studio_outputHeight", String(outputHeight));
     } catch { /* Storage may be disabled. */ }
   }, [outputHeight]);
-  useEffect(() => localStorage.setItem("gm_studio_activeTab", activeTab), [activeTab]);
+  useEffect(() => { try { localStorage.setItem("gm_studio_activeTab", activeTab); } catch {} }, [activeTab]);
 
   useEffect(() => {
     const updateMaxHeight = () => {
@@ -440,14 +476,25 @@ function Editor({ workspace, switchProject }) {
   async function saveSettings(event) {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
+    const theme = form.get("colorTheme");
+    if (theme !== savedTheme().id) {
+      saveTheme(theme);
+      // Changing only the local palette must not write project or connection settings.
+      if (!event.currentTarget.dataset.settingsChanged) {
+        setShowSettings(false);
+        return;
+      }
+    }
     if (!checkingLogin) saveGeminiSettings(form, authenticated);
     const url = String(form.get("serverUrl")).trim().replace(/\/+$/, "");
     const key = String(form.get("apiKey")).trim();
     const upAxis = form.get("upAxis3d");
     setServerUrl(url);
     setApiKey(key);
-    localStorage.setItem("gm_asset_serverUrl", url);
-    localStorage.setItem("gm_asset_apiKey", key);
+    try {
+      localStorage.setItem("gm_asset_serverUrl", url);
+      localStorage.setItem("gm_asset_apiKey", key);
+    } catch { /* Storage may be disabled or full. */ }
     if (upAxis === "+Z" || upAxis === "-Y") {
       try {
         const res = await fetch("/local/models3d/settings", {
@@ -479,6 +526,7 @@ function Editor({ workspace, switchProject }) {
 
   useEffect(() => subscribeProject(state => {
     if (state.workspaceId !== workspace.workspaceId) { setStale(true); return; }
+    if (state.projectMap?.resources) setCatalog(state.projectMap.resources);
     publishAgentChange(state);
     if (state.planRevision) setPlanRevision(state.planRevision);
     else if (state.agentChange?.id) setPlanRevision(state.agentChange.id);
@@ -662,20 +710,21 @@ function Editor({ workspace, switchProject }) {
     setActiveTab("agent");
   }
 
+  async function quickOpen(ref) {
+    // GMA-only navigation already calls beforeChange in onOpenResource.
+    if (registry[ref.type].presentation === "floating" && !await beforeChange()) return;
+    return editors.openResource(ref);
+  }
+
   async function openSpriteEditor(sprite) {
     if (!sprite?.name || !await beforeChange()) return;
-    spriteFocusRef.current = "editor";
-    setSpriteEditorRequest({
-      id: `${Date.now()}-${sprite.name}`,
-      name: sprite.name,
-      width: sprite.width,
-      height: sprite.height,
-      frameCount: sprite.frameCount,
-      mtime: sprite.mtime
-    });
+    return editors.openResource({ type: "sprite", name: sprite.name });
   }
 
   const spriteActions = useStableHandlers({ attachSpriteToAgent, openSpriteEditor });
+  const openConnectionSettings = useCallback(() => setShowSettings(true), []);
+  const closePlanPanel = useCallback(() => setRightOpen(false), []);
+  const openContext = useMemo(() => ({ request, complete }), [request, complete]);
   const activeTabMeta = tabs.find((tab) => tab.id === activeTab) || tabs[0];
 
   return (
@@ -703,6 +752,8 @@ function Editor({ workspace, switchProject }) {
             >
               <span className="truncate">{workspace.activeProject.name}</span>
             </button>
+            <ResourceQuickOpen getEntries={quickEntries} onOpen={quickOpen} disabled={stale || modalOpen}
+              className="grid h-7 w-7 place-items-center rounded-[3px] text-[#BEBEBE] hover:bg-[#383838] hover:text-[#5CD68D]"/>
           </div>
           {gameStatus.status === "building" || gameStatus.status === "cleaning" ? (
             <button type="button" disabled aria-label={gameStatus.status === "cleaning" ? "정리 중" : "빌드 중"} className="flex h-7 items-center gap-1 rounded-[3px] border border-[#424242] bg-[#333333] px-2 text-[11px] leading-none text-[#9E9E9E]">
@@ -717,6 +768,23 @@ function Editor({ workspace, switchProject }) {
               <Play size={12} fill="currentColor" /><span className="hidden md:inline">게임 실행</span>
             </button>
           )}
+          <button
+            type="button"
+            onClick={async () => { if (await beforeChange()) setShowWindowsBuild(true); }}
+            disabled={gmCliStatus?.available === false || gmCliStatus?.yypPath == null}
+            aria-label="빌드"
+            title="Windows 빌드 (ZIP / NSIS 설치 파일 생성)"
+            className={`flex h-7 items-center gap-1 rounded-[3px] border px-2 text-[11px] leading-none disabled:cursor-not-allowed disabled:opacity-50 ${
+              gameStatus.status === "building" && gameStatus.mode === "package"
+                ? "border-[#36A364] bg-[#20352A] text-[#9DE0B8]"
+                : "border-[#424242] bg-[#333333] text-[#DCDCDC] hover:bg-[#3D3D3D]"
+            }`}
+          >
+            {gameStatus.status === "building" && gameStatus.mode === "package"
+              ? <Loader2 size={12} className="animate-spin text-[#5CD68D]" />
+              : <Hammer size={12} className="text-[#5CD68D]" />}
+            <span className="hidden md:inline">빌드</span>
+          </button>
           <button
             type="button"
             aria-label="Clean" onClick={cleanBuildCache}
@@ -797,7 +865,7 @@ function Editor({ workspace, switchProject }) {
           <button type="button" onClick={() => setRightOpen(open => !open)} aria-expanded={rightOpen}
             aria-label="기획" title={rightOpen ? "기획 패널 접기" : "기획 패널 펼치기"}
             className="flex h-7 items-center gap-1 rounded-[3px] border border-[#424242] bg-[#333] px-2 text-[11px] leading-none hover:bg-[#3D3D3D] aria-expanded:border-[#407b56] aria-expanded:text-[#83dfa7]">
-            {rightOpen ? <PanelRightClose size={13} /> : <PanelRightOpen size={13} />}<span className="hidden md:inline">기획</span>
+                {rightOpen ? <PanelRightClose size={13} /> : <PanelRightOpen size={13} />}<span className="hidden md:inline">기획</span>
           </button>
           <button onClick={() => setShowSettings(true)} className="grid h-7 w-7 place-items-center rounded-[3px] border border-[#424242] bg-[#333333] text-[#9E9E9E] hover:bg-[#3D3D3D] hover:text-[#DCDCDC]" title="Settings">
             <Settings size={14} />
@@ -850,34 +918,32 @@ function Editor({ workspace, switchProject }) {
           </nav>
         </aside>
 
-        <main onPointerDownCapture={() => { spriteFocusRef.current = "inspector"; }} className="min-h-0 min-w-0 flex-1 overflow-hidden border-l border-[#141414] bg-[#1B1B1B] p-3">
+        <main className="min-h-0 min-w-0 flex-1 overflow-hidden border-l border-[#141414] bg-[#1B1B1B] p-3">
           <GmaOpenContext.Provider value={openContext}>
-          <div className={activeTab === "sprites" ? "h-full" : "hidden h-full"}
-            onPointerDownCapture={() => { spriteFocusRef.current = "inspector"; }}
-            onFocusCapture={() => { spriteFocusRef.current = "inspector"; }}>
-            <WorkspaceTab component={SpritesTab} {...spriteActions} active={activeTab === "sprites"} />
-          </div>
-          <div className={activeTab === "scripts" ? "h-full" : "hidden h-full"}><WorkspaceTab component={ScriptsTab} active={activeTab === "scripts"} /></div>
-          <div className={activeTab === "objects" ? "h-full" : "hidden h-full"}><WorkspaceTab component={ObjectsTab} active={activeTab === "objects"} openRequest={openObjectRequest} /></div>
-          <div className={activeTab === "shaders" ? "h-full" : "hidden h-full"}><WorkspaceTab component={ShadersTab} active={activeTab === "shaders"} /></div>
-          <div className={activeTab === "sounds" ? "h-full" : "hidden h-full"}><WorkspaceTab component={SoundsTab} active={activeTab === "sounds"} /></div>
-          <div className={activeTab === "fonts" ? "h-full" : "hidden h-full"}><WorkspaceTab component={FontsTab} active={activeTab === "fonts"} /></div>
-          <div className={activeTab === "included-files" ? "h-full" : "hidden h-full"}><WorkspaceTab component={IncludedFilesTab} active={activeTab === "included-files"} /></div>
-          <div className={activeTab === "paths" ? "h-full" : "hidden h-full"}><WorkspaceTab component={PathsTab} active={activeTab === "paths"} /></div>
-          <div className={activeTab === "animcurves" ? "h-full" : "hidden h-full"}><WorkspaceTab component={AnimCurvesTab} active={activeTab === "animcurves"} /></div>
-          <div className={activeTab === "tilesets" ? "h-full" : "hidden h-full"}><WorkspaceTab component={TilesetsTab} active={activeTab === "tilesets"} /></div>
-          <div className={activeTab === "timelines" ? "h-full" : "hidden h-full"}><WorkspaceTab component={TimelinesTab} active={activeTab === "timelines"} /></div>
-          <div className={activeTab === "extensions" ? "h-full w-full min-w-0 overflow-hidden" : "hidden h-full w-full min-w-0"}><WorkspaceTab component={ExtensionsTab} active={activeTab === "extensions"} /></div>
-          <div className={activeTab === "particles" ? "h-full w-full min-w-0 overflow-hidden" : "hidden h-full w-full min-w-0"}><WorkspaceTab component={ParticleSystemsTab} active={activeTab === "particles"} /></div>
-          <div className={activeTab === "sequences" ? "h-full w-full min-w-0 overflow-hidden" : "hidden h-full w-full min-w-0"}><WorkspaceTab component={SequencesTab} active={activeTab === "sequences"} /></div>
-          <div className={activeTab === "models3d" ? "h-full w-full min-w-0 overflow-hidden" : "hidden h-full w-full min-w-0"}><WorkspaceTab component={Models3DTab} active={activeTab === "models3d"} flushRef={modelFlush} openRequest={openModelRequest} /></div>
-          <div className={activeTab === "rooms" ? "h-full" : "hidden h-full"}><WorkspaceTab component={RoomsTab} active={activeTab === "rooms"} flushRef={roomFlush} /></div>
-          {PIXEL_ART_TAB_ENABLED && <div className={activeTab === "pixel" ? "h-full" : "hidden h-full"}><WorkspaceTab component={PixelArtTab} active={activeTab === "pixel"} baseUrl={baseUrl} apiKey={apiKey} {...spriteActions} /></div>}
-          <div className={activeTab === "agent" ? "h-full" : "hidden h-full"}><WorkspaceTab component={AgentTab} planOnly={planOnly} setPlanOnly={setPlanOnly} planRevision={planRevision} active={activeTab === "agent"} initialPrompt={agentPrompt} initialAttachedPaths={agentInitialAttachedPaths} onConnectionSettings={() => setShowSettings(true)} /></div>
+            <div className={activeTab === "sprites" ? "h-full" : "hidden h-full"}>
+              <WorkspaceTab component={SpritesTab} {...spriteActions} active={activeTab === "sprites"} />
+            </div>
+            <div className={activeTab === "scripts" ? "h-full" : "hidden h-full"}><WorkspaceTab component={ScriptsTab} active={activeTab === "scripts"} /></div>
+            <div className={activeTab === "objects" ? "h-full" : "hidden h-full"}><WorkspaceTab component={ObjectsTab} active={activeTab === "objects"} openRequest={openObjectRequest} /></div>
+            <div className={activeTab === "shaders" ? "h-full" : "hidden h-full"}><WorkspaceTab component={ShadersTab} active={activeTab === "shaders"} /></div>
+            <div className={activeTab === "sounds" ? "h-full" : "hidden h-full"}><WorkspaceTab component={SoundsTab} active={activeTab === "sounds"} /></div>
+            <div className={activeTab === "fonts" ? "h-full" : "hidden h-full"}><WorkspaceTab component={FontsTab} active={activeTab === "fonts"} /></div>
+            <div className={activeTab === "included-files" ? "h-full" : "hidden h-full"}><WorkspaceTab component={IncludedFilesTab} active={activeTab === "included-files"} /></div>
+            <div className={activeTab === "paths" ? "h-full" : "hidden h-full"}><WorkspaceTab component={PathsTab} active={activeTab === "paths"} /></div>
+            <div className={activeTab === "animcurves" ? "h-full" : "hidden h-full"}><WorkspaceTab component={AnimCurvesTab} active={activeTab === "animcurves"} /></div>
+            <div className={activeTab === "tilesets" ? "h-full" : "hidden h-full"}><WorkspaceTab component={TilesetsTab} active={activeTab === "tilesets"} /></div>
+            <div className={activeTab === "timelines" ? "h-full" : "hidden h-full"}><WorkspaceTab component={TimelinesTab} active={activeTab === "timelines"} /></div>
+            <div className={activeTab === "extensions" ? "h-full w-full min-w-0 overflow-hidden" : "hidden h-full w-full min-w-0"}><WorkspaceTab component={ExtensionsTab} active={activeTab === "extensions"} /></div>
+            <div className={activeTab === "particles" ? "h-full w-full min-w-0 overflow-hidden" : "hidden h-full w-full min-w-0"}><WorkspaceTab component={ParticleSystemsTab} active={activeTab === "particles"} /></div>
+            <div className={activeTab === "sequences" ? "h-full w-full min-w-0 overflow-hidden" : "hidden h-full w-full min-w-0"}><WorkspaceTab component={SequencesTab} active={activeTab === "sequences"} /></div>
+            <div className={activeTab === "models3d" ? "h-full w-full min-w-0 overflow-hidden" : "hidden h-full w-full min-w-0"}><WorkspaceTab component={Models3DTab} active={activeTab === "models3d"} flushRef={modelFlush} openRequest={openModelRequest} /></div>
+            <div className={activeTab === "rooms" ? "h-full" : "hidden h-full"}><WorkspaceTab component={RoomsTab} active={activeTab === "rooms"} flushRef={roomFlush} /></div>
+            {PIXEL_ART_TAB_ENABLED && <div className={activeTab === "pixel" ? "h-full" : "hidden h-full"}><WorkspaceTab component={PixelArtTab} active={activeTab === "pixel"} baseUrl={baseUrl} apiKey={apiKey} {...spriteActions} /></div>}
+            <div className={activeTab === "agent" ? "h-full" : "hidden h-full"}><WorkspaceTab component={AgentTab} planOnly={planOnly} setPlanOnly={setPlanOnly} planRevision={planRevision} active={activeTab === "agent"} initialPrompt={agentPrompt} initialAttachedPaths={agentInitialAttachedPaths} onConnectionSettings={openConnectionSettings} /></div>
           </GmaOpenContext.Provider>
         </main>
 
-        {rightOpen && <GamePlanPanel project={workspace.activeProject.name} revision={planRevision} onPlan={startPlanning} onClose={() => setRightOpen(false)} />}
+          {rightOpen && <GamePlanPanel project={workspace.activeProject.name} revision={planRevision} onPlan={startPlanning} onClose={closePlanPanel} />}
         </div>
 
         {outputOpen && (
@@ -923,9 +989,13 @@ function Editor({ workspace, switchProject }) {
               >
                 {gameLogs.length === 0 ? (
                   <p className="text-[#6E6E6E]">게임 빌드 및 실행 로그가 여기에 표시됩니다.</p>
-                ) : gameLogs.map((line, index) => (
-                  <div key={`${index}-${line}`} className={/\[stderr\]|error|fatal|failed|exception|compile|push\s*::|at gml_/i.test(line) ? "text-[#F28B82] bg-[#3A2222]/60" : ""}>{line}</div>
-                ))}
+                ) : gameLogs.map((line, index) => {
+                  const isErrorLine = /\[stderr\]|compile\s+errors?|compilation\s+failed|\b(?:fatal|failed|exception)\b|push\s*::|at gml_/i.test(line)
+                    || (/\berror\b/i.test(line) && !/\b0\s+error(?:\(s\)|s)?\b/i.test(line));
+                  return (
+                    <div key={`${index}-${line}`} className={isErrorLine ? "text-[#F28B82] bg-[#3A2222]/60" : ""}>{line}</div>
+                  );
+                })}
                 <div ref={outputEndRef} />
                 {showScrollBottom && (
                   <button
@@ -1011,33 +1081,50 @@ function Editor({ workspace, switchProject }) {
         </div>
       )}
 
-      {spriteEditorRequest && (
-        <Suspense fallback={null}>
-          <SpriteEditorWindow
-            baseUrl={baseUrl}
-            apiKey={apiKey}
-            openRequest={spriteEditorRequest}
-            onCloseRequest={closeSpriteEditor}
-            focusAreaRef={spriteFocusRef}
-            modalOpen={showSettings || showErrorModal || showTextureGroups}
-          />
-        </Suspense>
-      )}
 
       <TextureGroupsModal
         open={showTextureGroups}
         onClose={() => setShowTextureGroups(false)}
       />
 
-      <FloatingCodeHost />
+      {showPackageManager && (
+        <Suspense fallback={null}>
+          <PackageManagerModal
+            open={showPackageManager}
+            onClose={() => setShowPackageManager(false)}
+          />
+        </Suspense>
+      )}
 
+      {showWindowsBuild && (
+        <Suspense fallback={null}>
+          <WindowsBuildModal
+            open={showWindowsBuild}
+            onClose={() => setShowWindowsBuild(false)}
+            gameStatus={gameStatus}
+            gmCliAvailable={gmCliStatus?.available}
+            onBuildStarted={() => {
+              setDismissedErrorKey("");
+              setShowErrorModal(false);
+            }}
+            onStatusChange={(next) => { if (next?.status) setGameStatus(next); }}
+            onOpenOutput={() => setOutputOpen(true)}
+          />
+        </Suspense>
+      )}
+
+      <FloatingCodeHost />
       {liveWindow !== "closed" && !stale && LivePreview && <Suspense fallback={null}>
         <LivePreview workspace={workspace} minimized={liveWindow === "minimized"} setWindow={setLiveWindow}
-          modalOpen={showSettings || showErrorModal || showTextureGroups} />
+          modalOpen={modalOpen} />
       </Suspense>}
+
       {showSettings && (
-        <div className="fixed inset-0 z-50 grid place-items-center bg-[#141414]/80 p-4">
-          <form onSubmit={saveSettings} className="max-h-[94dvh] w-full max-w-[760px] overflow-y-auto rounded-[4px] border border-[#424242] bg-[#282828] p-5">
+        <div className="fixed inset-0 z-50 grid place-items-center p-4" style={{ background: "var(--ui-backdrop, #141414cc)" }}>
+          <form onSubmit={saveSettings} onChange={event => {
+            if (event.target.name !== "colorTheme") event.currentTarget.dataset.settingsChanged = "true";
+          }} className="max-h-[94dvh] w-full max-w-[760px] overflow-y-auto rounded-[4px] border border-[#424242] bg-[#282828] p-5">
+            <ColorThemePicker />
             <h2 className="mb-4 flex items-center gap-2 text-lg font-semibold"><CircleDot size={17} /> Connection settings</h2>
             <label className="mb-3 block text-xs font-bold text-[#9E9E9E]">SERVER_URL
               <input className="field mt-2" name="serverUrl" defaultValue={serverUrl} type="url" required />

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import {chromium} from "playwright-core";
+import {createRequire} from "node:module";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
@@ -11,6 +11,7 @@ import {createRoomLayer} from "../src/shared/roomLayers.js";
 import {newPart,buildMeshes,compileMeshes} from "../src/components/models3d/geometry.js";
 import {Float32BufferAttribute} from "three";
 
+const {chromium}=createRequire(new URL("../package.json",import.meta.url))("playwright-core");
 const root=fs.mkdtempSync(path.join(os.tmpdir(),"gma-room-planes-"));
 const resources=[];
 function put(file,value) {
@@ -131,7 +132,7 @@ async function verify(port) {
 }
 try {
   fixture();
-  await withSmokeBridge({cwd:path.resolve(process.argv.find(arg=>arg.startsWith("--client="))?.slice(9) || path.resolve(import.meta.dirname,"..")),env:{GM_PROJECT_PATH:root}},verify);
+  await withSmokeBridge({cwd:path.resolve(import.meta.dirname,".."),env:{GM_PROJECT_DIR:root}},verify);
 } finally {
   fs.rmSync(root,{recursive:true,force:true,maxRetries:3});
 }

@@ -1,5 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Loader2, Plus, Save, SlidersHorizontal, Trash2 } from "lucide-react";
+import { useLayoutEffect, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { Check, Loader2, Plus, Save, SlidersHorizontal, Trash2 } from "lucide-react";
+import { TabActivity } from "../utils/tabActivity";
+import { FloatingEditorRoot, useWorkspaceSave } from "../utils/useAutoSaveResource";
 
 export const GM_VAR_TYPES = [
   { value: 0, label: "Real" },
@@ -58,6 +60,7 @@ export default function ObjectVariablesPanel({
   objectName,
   sprites = [],
   flushRef,
+  onStatusChange,
   onCountChange,
   showNotice
 }) {
@@ -67,6 +70,7 @@ export default function ObjectVariablesPanel({
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const expectedProperties = useRef([]);
   const rowsRef = useRef(rows);
   const dirtyRef = useRef(false);
   rowsRef.current = rows;
@@ -89,7 +93,8 @@ export default function ObjectVariablesPanel({
       const data = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(data.error || "정의된 변수를 불러오지 못했습니다.");
       if (signal?.aborted) return;
-      const own = (Array.isArray(data.properties) ? data.properties : []).map(cloneRow);
+      expectedProperties.current = Array.isArray(data.properties) ? data.properties : [];
+      const own = expectedProperties.current.map(cloneRow);
       setRows(own);
       setSavedSnapshot(serializeForCompare(own));
       setInherited(Array.isArray(data.inheritedProperties) ? data.inheritedProperties : []);
@@ -107,9 +112,12 @@ export default function ObjectVariablesPanel({
     return () => controller.abort();
   }, [load]);
 
+  const active = useContext(TabActivity);
+
   const save = useCallback(async ({ silent = false } = {}) => {
     if (!objectName || saving) return false;
     if (!dirtyRef.current) return true;
+    const sentSnapshot = serializeForCompare(rowsRef.current);
     setSaving(true);
     setError("");
     try {
@@ -129,18 +137,22 @@ export default function ObjectVariablesPanel({
       const response = await fetch(`/local/objects/${encodeURIComponent(objectName)}/variables`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ properties: payload })
+        body: JSON.stringify({ properties: payload, expectedProperties: expectedProperties.current })
       });
       const data = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(data.error || "정의된 변수를 저장하지 못했습니다.");
-      const own = (Array.isArray(data.properties) ? data.properties : []).map(cloneRow);
-      setRows(own);
+      expectedProperties.current = Array.isArray(data.properties) ? data.properties : [];
+      const own = expectedProperties.current.map(cloneRow);
+      // Only overwrite local rows if the user has not edited them while the PUT was in flight.
+      if (serializeForCompare(rowsRef.current) === sentSnapshot) {
+        setRows(own);
+      }
       setSavedSnapshot(serializeForCompare(own));
       setInherited(Array.isArray(data.inheritedProperties) ? data.inheritedProperties : []);
       onCountChange?.(own.length);
       window.dispatchEvent(new CustomEvent("gma-object-variables-changed", { detail: { objectName } }));
       if (!silent) showNotice?.("정의된 변수를 저장했습니다.");
-      return true;
+      return serializeForCompare(rowsRef.current) === sentSnapshot;
     } catch (err) {
       setError(err.message);
       if (!silent) showNotice?.(err.message);
@@ -149,6 +161,12 @@ export default function ObjectVariablesPanel({
       setSaving(false);
     }
   }, [objectName, onCountChange, saving, showNotice]);
+
+  const portal = useContext(FloatingEditorRoot);
+  useLayoutEffect(() => {
+    onStatusChange?.({ dirty, saving, error });
+  }, [dirty, saving, error, onStatusChange]);
+  useWorkspaceSave(() => save({ silent: true }), saving ? "saving" : error ? "error" : dirty ? "dirty" : "saved");
 
   useEffect(() => {
     if (!flushRef) return;
@@ -159,15 +177,17 @@ export default function ObjectVariablesPanel({
   }, [flushRef, save]);
 
   useEffect(() => {
+    if (!active) return;
     function onKey(event) {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
         event.preventDefault();
         void save();
       }
     }
+    if (portal) return;
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [save]);
+  }, [active, save, portal]);
 
   const addVariable = () => {
     const existing = new Set(rows.map((r) => r.name.trim()));
@@ -236,7 +256,13 @@ export default function ObjectVariablesPanel({
           className="primary-button !h-8 !min-h-8 !px-3 text-[10px]"
           title="Ctrl+S"
         >
-          <Save size={13} /> {saving ? "저장 중" : "저장 (Ctrl+S)"}
+          {saving ? (
+            <><Loader2 size={13} className="animate-spin" /> 저장 중...</>
+          ) : dirty ? (
+            <><Save size={13} /> 저장 (Ctrl+S)</>
+          ) : (
+            <><Check size={13} /> 저장됨</>
+          )}
         </button>
       </header>
 

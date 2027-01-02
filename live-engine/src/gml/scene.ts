@@ -40,7 +40,7 @@ export class RoomScene {
       }
       if (l.map) { layer.map=l.map; layer.tileset=rt.id(l.tilesetId?.name) }
       if (l.pathId) { layer.path=rt.id(l.pathId.name); layer.colour=l.colour??0xff0000ff }
-      if (l.effectType) {
+      if (l.effectType && l.effectType!=='none') {
         if (l.resourceType==='GMREffectLayer') layer.effect=roomEffect(l)
         layer.effectEnabled=l.effectEnabled!==false
         if (!layer.effect && layer.effectEnabled) rt.log(l.name+' · 지원하지 않는 레이어 효과 '+l.effectType)
